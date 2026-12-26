@@ -231,22 +231,45 @@ pub(super) async fn public_by_domain(
     if sites.len() != 1 {
         return not_found();
     }
-    public_entry(&state.pool, sites[0].get("id"), uri.path()).await
+    public_entry(&state.pool, sites[0].get("id"), uri.path(), &headers).await
 }
 
-async fn preview_home(State(state): State<AppState>, Path(workspace_id): Path<u64>) -> Response {
-    public_entry(&state.pool, workspace_id, "/").await
+pub(super) async fn public_home(
+    state: &AppState,
+    headers: &HeaderMap,
+    uri: &Uri,
+) -> Option<Response> {
+    let domain = host(headers, uri)?;
+    let sites = sqlx::query("SELECT id FROM workspaces WHERE domain = ? LIMIT 2")
+        .bind(domain)
+        .fetch_all(&state.pool)
+        .await
+        .ok()?;
+    Some(match sites.as_slice() {
+        [site] => public_entry(&state.pool, site.get("id"), "/", headers).await,
+        [] => return None,
+        _ => not_found(),
+    })
+}
+
+async fn preview_home(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(workspace_id): Path<u64>,
+) -> Response {
+    public_entry(&state.pool, workspace_id, "/", &headers).await
 }
 
 async fn public_preview(
     State(state): State<AppState>,
     Path((workspace_id, path)): Path<(u64, String)>,
+    headers: HeaderMap,
     uri: Uri,
 ) -> Response {
     if uri.path().contains('%') {
         return not_found();
     }
-    public_entry(&state.pool, workspace_id, &format!("/{path}")).await
+    public_entry(&state.pool, workspace_id, &format!("/{path}"), &headers).await
 }
 
 fn split_path(path: &str) -> Option<(String, &str)> {
@@ -255,7 +278,12 @@ fn split_path(path: &str) -> Option<(String, &str)> {
     (valid_pattern(&pattern) && valid_slug(slug)).then_some((pattern, slug))
 }
 
-async fn public_entry(pool: &MySqlPool, workspace_id: u64, path: &str) -> Response {
+async fn public_entry(
+    pool: &MySqlPool,
+    workspace_id: u64,
+    path: &str,
+    headers: &HeaderMap,
+) -> Response {
     let (row, pattern) = if path == "/" {
         let homepage: Option<u64> =
             match sqlx::query_scalar("SELECT homepage_entry_id FROM workspaces WHERE id = ?")
@@ -269,7 +297,7 @@ async fn public_entry(pool: &MySqlPool, workspace_id: u64, path: &str) -> Respon
         let Some(entry_id) = homepage else {
             return not_found();
         };
-        let row = match sqlx::query("SELECT e.title, CAST(e.data AS CHAR) AS data, e.slug, t.id AS collection_id, t.theme AS collection_theme, t.permalink_pattern, w.site_title, w.site_language, w.noindex, w.domain FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE e.id = ? AND t.workspace_id = ? AND e.status = 'published'")
+        let row = match sqlx::query("SELECT e.id AS entry_id, e.title, CAST(e.data AS CHAR) AS data, e.slug, t.id AS collection_id, t.theme AS collection_theme, t.permalink_pattern, w.site_title, w.site_language, w.noindex, w.domain FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE e.id = ? AND t.workspace_id = ? AND e.status = 'published'")
             .bind(entry_id).bind(workspace_id).fetch_optional(pool).await {
             Ok(Some(row)) => row,
             Ok(None) => return not_found(),
@@ -283,7 +311,7 @@ async fn public_entry(pool: &MySqlPool, workspace_id: u64, path: &str) -> Respon
         let Some((pattern, slug)) = split_path(path) else {
             return not_found();
         };
-        let row = match sqlx::query("SELECT e.title, CAST(e.data AS CHAR) AS data, e.slug, t.id AS collection_id, t.theme AS collection_theme, w.site_title, w.site_language, w.noindex, w.domain FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE w.id = ? AND t.permalink_pattern = ? AND e.slug = ? AND e.status = 'published'")
+        let row = match sqlx::query("SELECT e.id AS entry_id, e.title, CAST(e.data AS CHAR) AS data, e.slug, t.id AS collection_id, t.theme AS collection_theme, w.site_title, w.site_language, w.noindex, w.domain FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE w.id = ? AND t.permalink_pattern = ? AND e.slug = ? AND e.status = 'published'")
             .bind(workspace_id).bind(&pattern).bind(slug).fetch_optional(pool).await {
             Ok(Some(row)) => row,
             Ok(None) => return not_found(),
@@ -338,7 +366,7 @@ async fn public_entry(pool: &MySqlPool, workspace_id: u64, path: &str) -> Respon
     } else {
         ""
     };
-    if let Some(theme) = super::themes::resolved_theme(
+    let page = if let Some(theme) = super::themes::resolved_theme(
         pool,
         workspace_id,
         row.get::<Option<String>, _>("collection_theme"),
@@ -370,9 +398,9 @@ async fn public_entry(pool: &MySqlPool, workspace_id: u64, path: &str) -> Respon
             })
             .collect();
         let vars = HashMap::from([
-            ("title".into(), title),
-            ("site_title".into(), site),
-            ("language".into(), language),
+            ("title".into(), title.clone()),
+            ("site_title".into(), site.clone()),
+            ("language".into(), language.clone()),
             ("robots".into(), robots.into()),
             ("slug".into(), web::escape(row.get::<&str, _>("slug"))),
             ("url".into(), web::escape(path)),
@@ -381,7 +409,7 @@ async fn public_entry(pool: &MySqlPool, workspace_id: u64, path: &str) -> Respon
         let menus = super::menus::rendered_menus(pool, workspace_id).await;
         let (site_values, site_html_fields) =
             super::customizer::site_values(pool, workspace_id).await;
-        return Html(super::themes::render_entry(
+        super::themes::render_entry(
             &theme,
             &vars,
             &body,
@@ -391,10 +419,61 @@ async fn public_entry(pool: &MySqlPool, workspace_id: u64, path: &str) -> Respon
             &menus,
             &site_values,
             &site_html_fields,
-        ))
-        .into_response();
+        )
+    } else {
+        format!(
+            r#"<!doctype html><html lang="{language}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">{robots}<title>{title} · {site}</title><link rel="stylesheet" href="/assets/site.css"></head><body><main class="public-main"><article class="card public-article"><p class="eyebrow">{site}</p><h1>{title}</h1><dl>{body}</dl></article></main></body></html>"#
+        )
+    };
+    let page = match admin_bar(pool, headers, workspace_id, &site, &row).await {
+        Some(bar) => inject_admin_bar(&page, &bar),
+        None => page,
+    };
+    Html(page).into_response()
+}
+
+async fn admin_bar(
+    pool: &MySqlPool,
+    headers: &HeaderMap,
+    workspace_id: u64,
+    site_title: &str,
+    row: &sqlx::mysql::MySqlRow,
+) -> Option<String> {
+    let token = super::session_token(headers)?;
+    let active: Option<i64> = sqlx::query_scalar("SELECT IFNULL(u.current_workspace_id = w.id, 0) FROM sessions s JOIN users u ON u.id = s.user_id JOIN workspaces w ON w.owner_id = u.id WHERE s.token_hash = ? AND s.expires_at > UTC_TIMESTAMP() AND w.id = ?")
+        .bind(super::token_hash(token)).bind(workspace_id).fetch_optional(pool).await.ok().flatten();
+    let active = active? != 0;
+    let go = |path: String| {
+        if active {
+            path
+        } else {
+            format!("/workspaces/{workspace_id}?next={path}")
+        }
+    };
+    let edit = go(format!(
+        "/content-types/{}/entries/{}/edit",
+        row.get::<u64, _>("collection_id"),
+        row.get::<u64, _>("entry_id")
+    ));
+    let customizer = go("/customizer".into());
+    let settings = go(format!("/workspaces/{workspace_id}/edit"));
+    let dashboard = go("/".into());
+    Some(format!(
+        r#"<link rel="stylesheet" href="/assets/admin-bar.css"><div id="ord-admin-bar"><span class="ord-admin-brand">{site_title}</span><a href="{edit}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg>Edit entry</a><a href="{customizer}">Customizer</a><a href="{settings}">Site settings</a><span class="ord-admin-spacer"></span><a href="{dashboard}">Dashboard</a></div><div id="ord-admin-spacer" aria-hidden="true"></div>"#
+    ))
+}
+
+fn inject_admin_bar(page: &str, bar: &str) -> String {
+    if let Some(index) = page.find("<body") {
+        let next = page.as_bytes().get(index + 5).copied().unwrap_or_default();
+        if matches!(next, b'>' | b' ' | b'\t' | b'\n' | b'\r')
+            && let Some(end) = page[index..].find('>')
+        {
+            let at = index + end + 1;
+            return format!("{}{}{}", &page[..at], bar, &page[at..]);
+        }
     }
-    Html(format!(r#"<!doctype html><html lang="{language}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">{robots}<title>{title} · {site}</title><link rel="stylesheet" href="/assets/site.css"></head><body><main class="public-main"><article class="card public-article"><p class="eyebrow">{site}</p><h1>{title}</h1><dl>{body}</dl></article></main></body></html>"#)).into_response()
+    format!("{bar}{page}")
 }
 
 #[cfg(test)]
@@ -441,6 +520,29 @@ mod tests {
         assert_eq!(
             preview_path(4, "/blog/{slug}", "first-post"),
             Some("/sites/4/blog/first-post".into())
+        );
+    }
+
+    #[test]
+    fn admin_bar_injects_after_body_tag() {
+        let page =
+            r#"<!doctype html><html><head></head><body class="dark"><h1>Hi</h1></body></html>"#;
+        let out = inject_admin_bar(page, "BAR");
+        assert_eq!(
+            out,
+            r#"<!doctype html><html><head></head><body class="dark">BAR<h1>Hi</h1></body></html>"#
+        );
+        assert_eq!(
+            inject_admin_bar("<body>x</body>", "BAR"),
+            "<body>BARx</body>"
+        );
+        assert_eq!(
+            inject_admin_bar("<p>no body</p>", "BAR"),
+            "BAR<p>no body</p>"
+        );
+        assert_eq!(
+            inject_admin_bar("<bodyguard>x</bodyguard>", "BAR"),
+            "BAR<bodyguard>x</bodyguard>"
         );
     }
 

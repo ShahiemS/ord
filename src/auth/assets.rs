@@ -10,6 +10,7 @@ use axum::{
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/assets/site.css", get(stylesheet))
+        .route("/assets/admin-bar.css", get(admin_bar_stylesheet))
         .route("/assets/htmx-2.0.4.min.js", get(htmx_script))
         .route("/assets/site.js", get(site_script))
         .route("/assets/menus.js", get(menus_script))
@@ -116,5 +117,12 @@ async fn stylesheet() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
         include_str!("../assets/css/site.css"),
+    )
+}
+
+async fn admin_bar_stylesheet() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        include_str!("../assets/css/admin-bar.css"),
     )
 }

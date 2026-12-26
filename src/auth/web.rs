@@ -2,7 +2,7 @@ use super::{AppState, Login, Register, User, new_token};
 use axum::{
     Form, Json, Router,
     extract::{Query, Request, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
     middleware::Next,
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
@@ -810,7 +810,12 @@ pub(super) async fn update_account(
     }
 }
 
-async fn dashboard(State(state): State<AppState>, headers: HeaderMap) -> Response {
+async fn dashboard(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
+    if uri.path() == "/"
+        && let Some(response) = super::permalinks::public_home(&state, &headers, &uri).await
+    {
+        return response;
+    }
     match super::me(State(state.clone()), headers.clone()).await {
         Ok(Json(user)) => {
             let token = csrf_token(&headers, state.secure_cookies);

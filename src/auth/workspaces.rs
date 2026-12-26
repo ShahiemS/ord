@@ -1,9 +1,9 @@
 use super::{AppState, User, permalinks, web};
 use axum::{
     Json, Router,
-    extract::{Multipart, Path, State},
+    extract::{Multipart, Path, Query, State},
     http::{HeaderMap, StatusCode, header},
-    response::{Html, IntoResponse, Response},
+    response::{Html, IntoResponse, Redirect, Response},
     routing::get,
 };
 use image::{ImageFormat, ImageReader, Limits};
@@ -840,7 +840,12 @@ async fn list(State(state): State<AppState>, headers: HeaderMap) -> Response {
     render(&state, &headers, &user, "Workspaces", &body, StatusCode::OK).await
 }
 
-async fn show(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<u64>) -> Response {
+async fn show(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<u64>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
     let user = match authenticated(&state, &headers).await {
         Ok(user) => user,
         Err(response) => return response,
@@ -850,6 +855,15 @@ async fn show(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<
     };
     if !set_current_workspace(&state, user.id, Some(id)).await {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    if let Some(next) = query.get("next")
+        && next.starts_with('/')
+        && !next.starts_with("//")
+        && next
+            .bytes()
+            .all(|c| c.is_ascii() && !c.is_ascii_control() && c != b'\\')
+    {
+        return Redirect::to(next).into_response();
     }
     let title = web::escape(row.get::<&str, _>("site_title"));
     let domain = web::escape(row.get::<&str, _>("domain"));

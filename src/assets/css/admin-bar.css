@@ -1,0 +1,80 @@
+#ord-admin-bar,
+#ord-admin-bar * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+}
+
+#ord-admin-bar {
+    position: fixed !important;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 2147483647;
+    display: flex !important;
+    align-items: center;
+    gap: 4px;
+    height: 40px;
+    padding: 0 16px !important;
+    background: #0f172a;
+    color: #e2e8f0;
+    font-family: "Open Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.4;
+    box-shadow: 0 1px 6px rgb(0 0 0 / 35%);
+}
+
+#ord-admin-bar .ord-admin-brand {
+    max-width: 30vw;
+    margin-right: 8px;
+    overflow: hidden;
+    color: #fff;
+    font-weight: 700;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+#ord-admin-bar a {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 10px !important;
+    border: 0 !important;
+    border-radius: 6px;
+    background: transparent !important;
+    color: #cbd5e1 !important;
+    font: inherit;
+    text-decoration: none !important;
+    white-space: nowrap;
+}
+
+#ord-admin-bar a:hover {
+    background: #1e293b !important;
+    color: #fff !important;
+}
+
+#ord-admin-bar a svg {
+    width: 14px;
+    height: 14px;
+    fill: none;
+    stroke: currentcolor;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-width: 1.8;
+}
+
+#ord-admin-bar .ord-admin-spacer {
+    flex: 1;
+}
+
+#ord-admin-spacer {
+    height: 40px !important;
+}
+
+@media (width <= 640px) {
+    #ord-admin-bar .ord-admin-brand {
+        display: none;
+    }
+}
