@@ -50,7 +50,7 @@
       grid.setAttribute('aria-busy', 'true');
       status.textContent = 'Loading media...';
       status.dataset.state = 'loading';
-      const url = new URL('/media/picker', window.location.origin);
+      const url = new URL('/ord-manage/media/picker', window.location.origin);
       url.searchParams.set('workspace_id', active.workspace);
       url.searchParams.set('q', search.value.trim());
       url.searchParams.set('page', String(page));
@@ -410,7 +410,7 @@
           body.append('csrf', form.querySelector('[name="csrf"]').value);
           body.append('workspace_id', form.querySelector('[name="workspace_id"]').value);
           body.append('file', file);
-          const result = await mediaResponse(await fetch('/media/upload', {
+          const result = await mediaResponse(await fetch('/ord-manage/media/upload', {
             method: 'POST',
             headers: { Accept: 'application/json' },
             credentials: 'same-origin',

@@ -47,11 +47,14 @@ pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
-        .route("/menus", get(list))
-        .route("/menus/new", get(new_menu).post(create))
-        .route("/menus/{id}", get(edit_page))
-        .route("/menus/{id}/edit", get(edit_page).post(update))
-        .route("/menus/{id}/delete", get(confirm_delete).post(delete))
+        .route("/ord-manage/menus", get(list))
+        .route("/ord-manage/menus/new", get(new_menu).post(create))
+        .route("/ord-manage/menus/{id}", get(edit_page))
+        .route("/ord-manage/menus/{id}/edit", get(edit_page).post(update))
+        .route(
+            "/ord-manage/menus/{id}/delete",
+            get(confirm_delete).post(delete),
+        )
         .layer(DefaultBodyLimit::max(262144))
 }
 
@@ -310,17 +313,17 @@ fn menu_form(
             } else {
                 name.clone()
             },
-            format!("/menus/{id}/edit"),
+            format!("/ord-manage/menus/{id}/edit"),
             "Save menu",
             "",
             format!(
-                r#"<a class="menu-overview-delete" href="/menus/{id}/delete"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V4h6v2M5 6l1 14h12l1-14M10 10v6m4-6v6"/></svg>Delete menu</a>"#
+                r#"<a class="menu-overview-delete" href="/ord-manage/menus/{id}/delete"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V4h6v2M5 6l1 14h12l1-14M10 10v6m4-6v6"/></svg>Delete menu</a>"#
             ),
         )
     } else {
         (
             "New menu".into(),
-            "/menus/new".into(),
+            "/ord-manage/menus/new".into(),
             "Create menu",
             " data-slug-auto",
             String::new(),
@@ -462,13 +465,13 @@ async fn list(State(state): State<AppState>, headers: HeaderMap) -> PageResult {
         let name = web::escape(row.get::<&str, _>("name"));
         let slug = web::escape(row.get::<&str, _>("slug"));
         let count: i64 = row.get("count");
-        cards.push_str(&format!(r#"<a class="card site-card" href="/menus/{id}"><span class="workspace-avatar">M</span><div class="min-w-0"><h2>{name}</h2><p>{{{{menu:{slug}}}}} · {count} items</p></div><span class="site-open">Open →</span></a>"#));
+        cards.push_str(&format!(r#"<a class="card site-card" href="/ord-manage/menus/{id}"><span class="workspace-avatar">M</span><div class="min-w-0"><h2>{name}</h2><p>{{{{menu:{slug}}}}} · {count} items</p></div><span class="site-open">Open →</span></a>"#));
     }
     if cards.is_empty() {
         cards = "<section class=\"card\"><h2>No menus yet</h2><p>Create a menu, then render it in a theme with <code>{{menu:slug}}</code>.</p></section>".into();
     }
     let body = format!(
-        r#"<section class="dashboard"><div class="dashboard-heading"><div><p class="eyebrow">NAVIGATION</p><h1>Menus</h1><p class="intro">Link lists for this site’s themes.</p></div><a class="site-action" href="/menus/new">+ New menu</a></div><div class="grid gap-4">{cards}</div></section>"#
+        r#"<section class="dashboard"><div class="dashboard-heading"><div><p class="eyebrow">NAVIGATION</p><h1>Menus</h1><p class="intro">Link lists for this site’s themes.</p></div><a class="site-action" href="/ord-manage/menus/new">+ New menu</a></div><div class="grid gap-4">{cards}</div></section>"#
     );
     Ok(menu_page(
         &state,
@@ -547,7 +550,7 @@ async fn create(
     match result {
         Ok(result) => Ok(web::redirect(
             &headers,
-            &format!("/menus/{}", result.last_insert_id()),
+            &format!("/ord-manage/menus/{}", result.last_insert_id()),
         )),
         Err(error)
             if error
@@ -703,7 +706,7 @@ async fn update(
         .bind(id).bind(ctx.workspace_id).execute(&state.pool).await;
     match result {
         Ok(result) if result.rows_affected() == 1 => {
-            Ok(web::redirect(&headers, &format!("/menus/{id}")))
+            Ok(web::redirect(&headers, &format!("/ord-manage/menus/{id}")))
         }
         Ok(_) => Err(failure(StatusCode::NOT_FOUND, "Menu not found.")),
         Err(error)
@@ -746,7 +749,7 @@ async fn confirm_delete(
     let name = web::escape(&menu.name);
     let hidden = hidden(&state, &headers, &ctx);
     let body = format!(
-        r#"<section class="card w-full"><p class="eyebrow">DELETE MENU</p><h1>Delete “{name}”?</h1><p class="intro">Themes using this menu will render nothing in its place. This cannot be undone.</p><form method="post" action="/menus/{id}/delete">{hidden}<button class="primary entry-delete-confirm" type="submit">Delete menu</button></form><p class="alternate"><a href="/menus/{id}">Cancel</a></p></section>"#
+        r#"<section class="card w-full"><p class="eyebrow">DELETE MENU</p><h1>Delete “{name}”?</h1><p class="intro">Themes using this menu will render nothing in its place. This cannot be undone.</p><form method="post" action="/ord-manage/menus/{id}/delete">{hidden}<button class="primary entry-delete-confirm" type="submit">Delete menu</button></form><p class="alternate"><a href="/ord-manage/menus/{id}">Cancel</a></p></section>"#
     );
     Ok(menu_page(
         &state,
@@ -776,7 +779,7 @@ async fn delete(
             .execute(&state.pool)
             .await,
     )?;
-    Ok(web::redirect(&headers, "/menus"))
+    Ok(web::redirect(&headers, "/ord-manage/menus"))
 }
 
 #[cfg(test)]

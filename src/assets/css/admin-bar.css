@@ -16,8 +16,8 @@
     gap: 4px;
     height: 40px;
     padding: 0 16px !important;
-    background: #0f172a;
-    color: #e2e8f0;
+    background: #5955da;
+    color: #e6e4ff;
     font-family: "Open Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     font-size: 13px;
     font-weight: 500;
@@ -44,15 +44,27 @@
     border: 0 !important;
     border-radius: 6px;
     background: transparent !important;
-    color: #cbd5e1 !important;
+    color: #e6e4ff !important;
     font: inherit;
     text-decoration: none !important;
     white-space: nowrap;
 }
 
 #ord-admin-bar a:hover {
-    background: #1e293b !important;
+    background: #4b46c8 !important;
     color: #fff !important;
+}
+
+#ord-admin-bar .ord-admin-flag {
+    padding: 3px 9px;
+    border-radius: 99px;
+    background: #fbbf24;
+    color: #1f2937;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    white-space: nowrap;
 }
 
 #ord-admin-bar a svg {

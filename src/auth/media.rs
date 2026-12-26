@@ -65,24 +65,27 @@ pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
-        .route("/media", get(library))
-        .route("/media/picker", get(picker))
+        .route("/ord-manage/media", get(library))
+        .route("/ord-manage/media/picker", get(picker))
         .route(
-            "/media/upload",
+            "/ord-manage/media/upload",
             post(upload).layer(DefaultBodyLimit::max(MAX_BATCH + 131072)),
         )
         .route(
-            "/media/{id}",
+            "/ord-manage/media/{id}",
             get(detail)
                 .post(update_details)
                 .layer(DefaultBodyLimit::max(16384)),
         )
         .route(
-            "/media/{id}/replace",
+            "/ord-manage/media/{id}/replace",
             post(replace_image).layer(DefaultBodyLimit::max(MAX_FILE + 16384)),
         )
-        .route("/media/delete", post(bulk_delete))
-        .route("/media/{id}/delete", get(confirm_delete).post(delete))
+        .route("/ord-manage/media/delete", post(bulk_delete))
+        .route(
+            "/ord-manage/media/{id}/delete",
+            get(confirm_delete).post(delete),
+        )
         .route("/uploads/{key}/thumbnail", get(thumbnail))
         .route("/uploads/{key}/{filename}", get(download))
 }
@@ -97,7 +100,7 @@ async fn context(state: &AppState, headers: &HeaderMap) -> Result<Context, Respo
     let user = match super::me(State(state.clone()), headers.clone()).await {
         Ok(Json(user)) => user,
         Err(error) if error.0 == StatusCode::UNAUTHORIZED => {
-            return Err(web::redirect(headers, "/login"));
+            return Err(web::redirect(headers, "/ord-manage/login"));
         }
         Err(_) => {
             return Err(failure(
@@ -108,7 +111,7 @@ async fn context(state: &AppState, headers: &HeaderMap) -> Result<Context, Respo
     };
     let site = workspaces::current_workspace(state, user.id)
         .await
-        .ok_or_else(|| web::redirect(headers, "/workspaces"))?;
+        .ok_or_else(|| web::redirect(headers, "/ord-manage/workspaces"))?;
     Ok(Context {
         user,
         workspace_id: site.id,
@@ -119,7 +122,7 @@ async fn context(state: &AppState, headers: &HeaderMap) -> Result<Context, Respo
 fn failure(status: StatusCode, message: &str) -> Response {
     let message = web::escape(message);
     (status, Html(web::document("Media", "workspace-page", &format!(
-        r#"<main><section class="mx-auto w-full rounded-xl border border-slate-200 bg-white p-8"><h1>Media</h1><p class="my-5 text-red-700" role="alert">{message}</p><a href="/media">Back to media</a></section></main>"#
+        r#"<main><section class="mx-auto w-full rounded-xl border border-slate-200 bg-white p-8"><h1>Media</h1><p class="my-5 text-red-700" role="alert">{message}</p><a href="/ord-manage/media">Back to media</a></section></main>"#
     )))).into_response()
 }
 
@@ -462,7 +465,10 @@ fn upload_response(headers: &HeaderMap, assets: Vec<UploadedAsset>) -> Response 
         )
             .into_response()
     } else {
-        web::redirect(headers, &format!("/media?uploaded={}", assets.len()))
+        web::redirect(
+            headers,
+            &format!("/ord-manage/media?uploaded={}", assets.len()),
+        )
     }
 }
 
@@ -631,7 +637,7 @@ fn upload_form(ctx: &Context) -> String {
     let hidden = hidden(ctx);
     format!(
         r#"<dialog id="media-upload-dialog" data-media-dialog class="fixed inset-0 m-auto max-h-[90dvh] w-[calc(100%-2rem)] max-w-2xl overflow-y-auto rounded-xl border border-slate-200 bg-white p-5 text-[var(--ink)] shadow-xl backdrop:bg-slate-950/50 sm:p-7" aria-labelledby="upload-heading"><div class="mb-5 flex items-center justify-between gap-4"><h2 class="m-0 text-xl" id="upload-heading">Upload media</h2><form method="dialog"><button class="grid size-9 place-items-center rounded-md p-0 text-slate-500 hover:bg-slate-100" aria-label="Close upload" type="submit"><svg class="size-5" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></form></div>
-<form method="post" action="/media/upload" enctype="multipart/form-data" data-media-upload>{hidden}
+<form method="post" action="/ord-manage/media/upload" enctype="multipart/form-data" data-media-upload>{hidden}
 <label class="mt-0 flex cursor-pointer flex-col items-center gap-3 rounded-xl border-2 border-dashed border-slate-200 bg-slate-50 px-5 py-8 text-center transition-colors hover:border-brand/50 focus-within:ring-2 focus-within:ring-brand data-[dragging=true]:border-brand data-[dragging=true]:bg-brand/10" data-media-dropzone>
 <input class="sr-only" type="file" name="file" id="media-file" accept="{ACCEPT}" multiple required data-media-file aria-describedby="media-upload-help media-file-status">
 <span class="grid size-12 place-items-center rounded-xl bg-brand/10 text-brand"><svg class="size-6" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5"/></svg></span>
@@ -664,7 +670,7 @@ fn asset_card(asset: &Asset) -> String {
     };
     let size = size_label(asset.size);
     format!(
-        r#"<article class="relative overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm"><label class="absolute left-3 top-3 z-10 grid size-7 cursor-pointer place-items-center rounded-md border border-slate-300 bg-white/95 has-checked:border-brand has-checked:bg-brand" title="Select {name}"><input class="peer sr-only" type="checkbox" name="media_{id}" value="1" data-media-check aria-label="Select {name}"><svg class="size-4 text-transparent peer-checked:text-white" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg></label><a class="flex h-44 items-center justify-center bg-slate-50" href="/media/{id}" aria-label="Edit media: {name}">{preview}</a><div class="p-4"><a class="block truncate font-semibold text-[var(--ink)] hover:text-brand" href="/media/{id}" title="{name}">{name}</a><p class="mt-1 truncate text-xs text-slate-500">{size} · {kind}</p><div class="mt-4 flex items-center justify-between gap-3 text-sm"><a class="font-semibold" href="/media/{id}">Details &amp; URL</a><a class="text-red-700 hover:text-red-800" href="/media/{id}/delete">Delete</a></div></div></article>"#
+        r#"<article class="relative overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm"><label class="absolute left-3 top-3 z-10 grid size-7 cursor-pointer place-items-center rounded-md border border-slate-300 bg-white/95 has-checked:border-brand has-checked:bg-brand" title="Select {name}"><input class="peer sr-only" type="checkbox" name="media_{id}" value="1" data-media-check aria-label="Select {name}"><svg class="size-4 text-transparent peer-checked:text-white" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg></label><a class="flex h-44 items-center justify-center bg-slate-50" href="/ord-manage/media/{id}" aria-label="Edit media: {name}">{preview}</a><div class="p-4"><a class="block truncate font-semibold text-[var(--ink)] hover:text-brand" href="/ord-manage/media/{id}" title="{name}">{name}</a><p class="mt-1 truncate text-xs text-slate-500">{size} · {kind}</p><div class="mt-4 flex items-center justify-between gap-3 text-sm"><a class="font-semibold" href="/ord-manage/media/{id}">Details &amp; URL</a><a class="text-red-700 hover:text-red-800" href="/ord-manage/media/{id}/delete">Delete</a></div></div></article>"#
     )
 }
 
@@ -758,13 +764,13 @@ async fn library(
     let mut pagination = String::new();
     if current > 1 {
         pagination.push_str(&format!(
-            r#"<a href="/media?page={}">Previous</a>"#,
+            r#"<a href="/ord-manage/media?page={}">Previous</a>"#,
             current - 1
         ));
     }
     if current < pages {
         pagination.push_str(&format!(
-            r#"<a class="ml-auto" href="/media?page={}">Next</a>"#,
+            r#"<a class="ml-auto" href="/ord-manage/media?page={}">Next</a>"#,
             current + 1
         ));
     }
@@ -801,7 +807,7 @@ async fn library(
     };
     let hidden = hidden(&ctx);
     let body = format!(
-        r#"<section class="w-full"><header class="mb-6 flex flex-wrap items-start justify-between gap-4"><div><h1>Media library</h1><p class="text-slate-500">Your workspace's images, documents, and useful little extras.</p></div><a class="inline-flex shrink-0 items-center gap-2 rounded-md bg-brand px-4 py-3 font-semibold text-white hover:bg-brand-dark hover:text-white" href="/media?upload=1" data-open-media-upload aria-controls="media-upload-dialog" aria-haspopup="dialog"><svg class="size-5" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Upload media</a></header>{message}{upload}<div class="mb-4 flex items-center justify-between gap-4"><h2 class="m-0 text-xl">Your media</h2><span class="text-sm text-slate-500">{total} files · Page {current} of {pages}</span></div><form method="post" action="/media/delete">{hidden}<div class="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3" data-media-bulk><label class="flex cursor-pointer items-center gap-2 text-sm font-semibold"><input class="size-4 accent-brand" type="checkbox" data-media-select-all>Select all</label><span class="text-sm text-slate-500" data-media-bulk-count></span><button class="ml-auto inline-flex items-center gap-2 rounded-md border border-red-200 bg-white px-3 py-2 text-sm font-semibold text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50" type="submit" data-media-bulk-delete disabled><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg>Delete selected</button></div><div class="grid grid-cols-1 gap-5 min-[500px]:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">{cards}</div></form><nav class="mt-6 flex gap-4" aria-label="Media pages">{pagination}</nav><script src="/assets/media.js" defer></script></section>"#
+        r#"<section class="w-full"><header class="mb-6 flex flex-wrap items-start justify-between gap-4"><div><h1>Media library</h1><p class="text-slate-500">Your workspace's images, documents, and useful little extras.</p></div><a class="inline-flex shrink-0 items-center gap-2 rounded-md bg-brand px-4 py-3 font-semibold text-white hover:bg-brand-dark hover:text-white" href="/ord-manage/media?upload=1" data-open-media-upload aria-controls="media-upload-dialog" aria-haspopup="dialog"><svg class="size-5" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Upload media</a></header>{message}{upload}<div class="mb-4 flex items-center justify-between gap-4"><h2 class="m-0 text-xl">Your media</h2><span class="text-sm text-slate-500">{total} files · Page {current} of {pages}</span></div><form method="post" action="/ord-manage/media/delete">{hidden}<div class="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3" data-media-bulk><label class="flex cursor-pointer items-center gap-2 text-sm font-semibold"><input class="size-4 accent-brand" type="checkbox" data-media-select-all>Select all</label><span class="text-sm text-slate-500" data-media-bulk-count></span><button class="ml-auto inline-flex items-center gap-2 rounded-md border border-red-200 bg-white px-3 py-2 text-sm font-semibold text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50" type="submit" data-media-bulk-delete disabled><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg>Delete selected</button></div><div class="grid grid-cols-1 gap-5 min-[500px]:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">{cards}</div></form><nav class="mt-6 flex gap-4" aria-label="Media pages">{pagination}</nav><script src="/assets/media.js" defer></script></section>"#
     );
     Ok(page(&state, &ctx, "Media", &body).await)
 }
@@ -814,7 +820,7 @@ fn replacement_form(asset: &Asset, ctx: &Context) -> String {
         r#"<dialog id="media-replace-dialog" data-media-dialog class="fixed inset-0 m-auto max-h-[90dvh] w-[calc(100%-2rem)] max-w-2xl overflow-y-auto rounded-xl border border-slate-200 bg-white p-5 text-[var(--ink)] shadow-xl backdrop:bg-slate-950/50 sm:p-7" aria-labelledby="replace-heading">
 <div class="mb-5 flex items-center justify-between gap-4"><h2 class="m-0 text-xl" id="replace-heading">Replace image</h2><form method="dialog"><button class="grid size-9 place-items-center rounded-md p-0 text-slate-500 hover:bg-slate-100" aria-label="Close replacement" type="submit"><svg class="size-5" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></form></div>
 <p class="mb-5 text-sm text-slate-600 [overflow-wrap:anywhere]">Replace <strong>{name}</strong> everywhere it is used. Its name and alt text are preserved. Changing image format updates the extension; previous URLs keep working.</p>
-<form method="post" action="/media/{id}/replace" enctype="multipart/form-data" data-media-upload data-media-replace data-max-files="1" data-max-bytes="{MAX_FILE}">{hidden}
+<form method="post" action="/ord-manage/media/{id}/replace" enctype="multipart/form-data" data-media-upload data-media-replace data-max-files="1" data-max-bytes="{MAX_FILE}">{hidden}
 <label class="mt-0 flex cursor-pointer flex-col items-center gap-3 rounded-xl border-2 border-dashed border-slate-200 bg-slate-50 px-5 py-8 text-center transition-colors hover:border-brand/50 focus-within:ring-2 focus-within:ring-brand data-[dragging=true]:border-brand data-[dragging=true]:bg-brand/10" data-media-dropzone>
 <input class="sr-only" type="file" name="file" id="replacement-file" accept=".png,.jpg,.jpeg,.webp,.gif" required data-media-file aria-describedby="replacement-help replacement-status">
 <svg class="size-8 text-brand" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5"/></svg><span class="font-semibold text-brand">Choose a new image or drop it here</span></label>
@@ -849,7 +855,7 @@ fn detail_body(asset: &Asset, ctx: &Context, notice: &str) -> String {
     let (replace_button, replace_dialog) = if asset.image() {
         (
             format!(
-                r#"<a class="mt-5 inline-flex items-center gap-2 rounded-md border border-brand/25 px-4 py-3 text-sm font-semibold text-brand hover:bg-brand/5" href="/media/{id}?replace=1" data-open-media-upload aria-controls="media-replace-dialog" aria-haspopup="dialog"><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7h-9m5-4 4 4-4 4M4 17h9m-5 4-4-4 4-4"/></svg>Replace image</a>"#
+                r#"<a class="mt-5 inline-flex items-center gap-2 rounded-md border border-brand/25 px-4 py-3 text-sm font-semibold text-brand hover:bg-brand/5" href="/ord-manage/media/{id}?replace=1" data-open-media-upload aria-controls="media-replace-dialog" aria-haspopup="dialog"><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7h-9m5-4 4 4-4 4M4 17h9m-5 4-4-4 4-4"/></svg>Replace image</a>"#
             ),
             replacement_form(asset, ctx),
         )
@@ -857,13 +863,13 @@ fn detail_body(asset: &Asset, ctx: &Context, notice: &str) -> String {
         (String::new(), String::new())
     };
     format!(
-        r#"<section class="w-full"><nav class="mb-5 text-sm" aria-label="Breadcrumb"><a href="/media">Media</a><span class="px-2 text-slate-400">/</span><span class="text-slate-500">File details</span></nav>{notice}<h1 class="mb-6 [overflow-wrap:anywhere]">{name}</h1>
+        r#"<section class="w-full"><nav class="mb-5 text-sm" aria-label="Breadcrumb"><a href="/ord-manage/media">Media</a><span class="px-2 text-slate-400">/</span><span class="text-slate-500">File details</span></nav>{notice}<h1 class="mb-6 [overflow-wrap:anywhere]">{name}</h1>
 <div class="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_340px]"><div class="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white p-5">{preview}{replace_button}</div>
 <aside class="min-w-0 rounded-xl border border-slate-200 bg-white p-5"><p class="text-sm text-slate-500 [overflow-wrap:anywhere]">{mime} · {size}{dimensions}</p>
 <label for="media-url-{id}">Media URL</label><input class="text-sm!" id="media-url-{id}" readonly value="{url}" data-media-url="{url}"><button class="mt-3 inline-flex items-center gap-2 rounded-md border border-slate-200 px-3 py-2 text-sm font-semibold text-brand hover:bg-brand/5" type="button" data-copy-media-url aria-controls="media-url-{id}"><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V3H3v13h5"/></svg>Copy URL</button><p class="mt-2 text-sm text-brand" data-copy-status role="status"></p><a class="mt-3 block text-sm" href="{url}" target="_blank" rel="noopener noreferrer">Open original file</a>
-<form method="post" action="/media/{id}" class="mt-5 border-t border-slate-200 pt-1">{hidden}<label for="media-filename">File name</label><input id="media-filename" name="filename" value="{name}" maxlength="180" required aria-describedby="filename-help"><p class="mt-2 text-xs leading-relaxed text-slate-500" id="filename-help">Keep the file type unchanged. Spaces are replaced in the URL, and previous URLs keep working.</p>
+<form method="post" action="/ord-manage/media/{id}" class="mt-5 border-t border-slate-200 pt-1">{hidden}<label for="media-filename">File name</label><input id="media-filename" name="filename" value="{name}" maxlength="180" required aria-describedby="filename-help"><p class="mt-2 text-xs leading-relaxed text-slate-500" id="filename-help">Keep the file type unchanged. Spaces are replaced in the URL, and previous URLs keep working.</p>
 <label for="media-alt">Alt text</label><input id="media-alt" name="alt_text" value="{alt}" maxlength="500" aria-describedby="alt-help"><p class="mt-2 text-xs leading-relaxed text-slate-500" id="alt-help">For images, describe what's shown for screen readers. Leave blank for a purely decorative image.</p><button class="mt-4 rounded-md bg-brand px-4 py-3 font-semibold text-white hover:bg-brand-dark" type="submit">Save</button></form>
-<a class="mt-6 block border-t border-slate-200 pt-4 text-sm font-semibold text-red-700 hover:text-red-800" href="/media/{id}/delete">Delete media</a></aside></div>{replace_dialog}<script src="/assets/media.js" defer></script></section>"#
+<a class="mt-6 block border-t border-slate-200 pt-4 text-sm font-semibold text-red-700 hover:text-red-800" href="/ord-manage/media/{id}/delete">Delete media</a></aside></div>{replace_dialog}<script src="/assets/media.js" defer></script></section>"#
     )
 }
 
@@ -944,7 +950,10 @@ async fn update_details(
     database(sqlx::query("UPDATE media_assets SET filename = ?, original_name = ?, alt_text = ?, updated_at = UTC_TIMESTAMP() WHERE id = ? AND workspace_id = ?")
         .bind(filename).bind(name).bind(alt).bind(id).bind(ctx.workspace_id).execute(&mut *tx).await)?;
     database(tx.commit().await)?;
-    Ok(web::redirect(&headers, &format!("/media/{id}?saved=1")))
+    Ok(web::redirect(
+        &headers,
+        &format!("/ord-manage/media/{id}?saved=1"),
+    ))
 }
 
 async fn replace_image(
@@ -1021,7 +1030,10 @@ async fn replace_image(
         .bind(prepared.width).bind(prepared.height).bind(prepared.data).bind(prepared.thumbnail)
         .bind(id).bind(ctx.workspace_id).execute(&mut *tx).await)?;
     database(tx.commit().await)?;
-    Ok(web::redirect(&headers, &format!("/media/{id}?replaced=1")))
+    Ok(web::redirect(
+        &headers,
+        &format!("/ord-manage/media/{id}?replaced=1"),
+    ))
 }
 
 async fn confirm_delete(
@@ -1034,7 +1046,7 @@ async fn confirm_delete(
     let name = web::escape(&asset.name);
     let hidden = hidden(&ctx);
     let body = format!(
-        r#"<section class="w-full rounded-xl border border-slate-200 bg-white p-7"><h1>Delete media?</h1><p class="my-5 text-slate-600 [overflow-wrap:anywhere]">Permanently delete <strong>{name}</strong>? Its media URL will stop working, including links already used in your content. This cannot be undone.</p><form method="post" action="/media/{id}/delete">{hidden}<input type="hidden" name="confirm" value="delete"><div class="flex flex-wrap items-center gap-5"><button class="rounded-md bg-red-700 px-4 py-3 font-semibold text-white hover:bg-red-800" type="submit">Delete permanently</button><a href="/media/{id}">Cancel</a></div></form></section>"#
+        r#"<section class="w-full rounded-xl border border-slate-200 bg-white p-7"><h1>Delete media?</h1><p class="my-5 text-slate-600 [overflow-wrap:anywhere]">Permanently delete <strong>{name}</strong>? Its media URL will stop working, including links already used in your content. This cannot be undone.</p><form method="post" action="/ord-manage/media/{id}/delete">{hidden}<input type="hidden" name="confirm" value="delete"><div class="flex flex-wrap items-center gap-5"><button class="rounded-md bg-red-700 px-4 py-3 font-semibold text-white hover:bg-red-800" type="submit">Delete permanently</button><a href="/ord-manage/media/{id}">Cancel</a></div></form></section>"#
     );
     Ok(page(&state, &ctx, "Delete media", &body).await)
 }
@@ -1068,7 +1080,7 @@ async fn delete(
     if result.rows_affected() == 0 {
         return Err(failure(StatusCode::NOT_FOUND, "Media not found."));
     }
-    Ok(web::redirect(&headers, "/media?deleted=1"))
+    Ok(web::redirect(&headers, "/ord-manage/media?deleted=1"))
 }
 
 async fn bulk_delete(
@@ -1105,7 +1117,7 @@ async fn bulk_delete(
             .collect::<String>();
         let hidden = hidden(&ctx);
         let body = format!(
-            r#"<section class="w-full rounded-xl border border-slate-200 bg-white p-7"><h1>Delete {count} media {files}?</h1><p class="my-5 text-slate-600">Permanently delete the selected {files}? Their media URLs will stop working, including links already used in your content. This cannot be undone.</p><form method="post" action="/media/delete">{hidden}{boxes}<input type="hidden" name="confirm" value="delete"><div class="flex flex-wrap items-center gap-5"><button class="rounded-md bg-red-700 px-4 py-3 font-semibold text-white hover:bg-red-800" type="submit">Delete permanently</button><a href="/media">Cancel</a></div></form></section>"#
+            r#"<section class="w-full rounded-xl border border-slate-200 bg-white p-7"><h1>Delete {count} media {files}?</h1><p class="my-5 text-slate-600">Permanently delete the selected {files}? Their media URLs will stop working, including links already used in your content. This cannot be undone.</p><form method="post" action="/ord-manage/media/delete">{hidden}{boxes}<input type="hidden" name="confirm" value="delete"><div class="flex flex-wrap items-center gap-5"><button class="rounded-md bg-red-700 px-4 py-3 font-semibold text-white hover:bg-red-800" type="submit">Delete permanently</button><a href="/ord-manage/media">Cancel</a></div></form></section>"#
         );
         return Ok(page(&state, &ctx, "Delete media", &body).await);
     }
@@ -1120,7 +1132,7 @@ async fn bulk_delete(
     let result = database(query.execute(&state.pool).await)?;
     Ok(web::redirect(
         &headers,
-        &format!("/media?deleted={}", result.rows_affected()),
+        &format!("/ord-manage/media?deleted={}", result.rows_affected()),
     ))
 }
 
@@ -1240,7 +1252,10 @@ mod tests {
         let mut headers = HeaderMap::new();
         let response = upload_response(&headers, assets());
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
-        assert_eq!(response.headers()[header::LOCATION], "/media?uploaded=1");
+        assert_eq!(
+            response.headers()[header::LOCATION],
+            "/ord-manage/media?uploaded=1"
+        );
 
         headers.insert(header::ACCEPT, "application/json".parse().unwrap());
         let response = upload_response(&headers, assets());
@@ -1326,7 +1341,9 @@ mod tests {
         assert!(!valid_key("../../secret"));
         assert!(!valid_key(&"A".repeat(64)));
         assert!(!super::super::permalinks::valid_pattern("/uploads/{slug}"));
-        assert!(!super::super::permalinks::valid_pattern("/media/{slug}"));
+        assert!(!super::super::permalinks::valid_pattern(
+            "/ord-manage/media/{slug}"
+        ));
     }
 
     #[test]
@@ -1444,7 +1461,7 @@ mod tests {
             request(
                 app,
                 "POST",
-                "/auth/register",
+                "/ord-manage/auth/register",
                 body.into_bytes(),
                 "",
                 "application/json"
@@ -1458,7 +1475,7 @@ mod tests {
         let (_, headers, _) = request(
             app,
             "POST",
-            "/auth/login",
+            "/ord-manage/auth/login",
             login.into_bytes(),
             "",
             "application/json",
@@ -1478,7 +1495,8 @@ mod tests {
             .execute(pool)
             .await
             .unwrap();
-        let (status, headers, body) = request(app, "GET", "/media", vec![], &session, "").await;
+        let (status, headers, body) =
+            request(app, "GET", "/ord-manage/media", vec![], &session, "").await;
         assert_eq!(status, StatusCode::OK);
         let csrf_cookie = cookie(&headers, "__Host-ord_csrf=");
         let csrf = csrf_cookie.split_once('=').unwrap().1.to_owned();
@@ -1516,7 +1534,7 @@ mod tests {
             request(
                 &app,
                 "POST",
-                "/media/upload",
+                "/ord-manage/media/upload",
                 multipart(&upload_fields, "Original picture.png", &original),
                 &cookies,
                 multipart_type
@@ -1534,8 +1552,8 @@ mod tests {
         .unwrap();
         let initial = stored_asset(&pool, id).await;
         let original_url = initial.url();
-        let detail_path = format!("/media/{id}");
-        let replace_path = format!("/media/{id}/replace");
+        let detail_path = format!("/ord-manage/media/{id}");
+        let replace_path = format!("/ord-manage/media/{id}/replace");
         let thumb_url = format!("/uploads/{}/thumbnail", initial.key);
         let initial_thumb = request(&app, "GET", &thumb_url, vec![], "", "").await.2;
         let bob_form = format!("csrf={bob_csrf}&workspace_id={bob_site}&filename=stolen.png");
@@ -1747,7 +1765,7 @@ mod tests {
         request(
             &app,
             "GET",
-            &format!("/workspaces/{second_site}"),
+            &format!("/ord-manage/workspaces/{second_site}"),
             vec![],
             &cookies,
             "",
@@ -1788,7 +1806,7 @@ mod tests {
         request(
             &app,
             "GET",
-            &format!("/workspaces/{site}"),
+            &format!("/ord-manage/workspaces/{site}"),
             vec![],
             &cookies,
             "",
@@ -1798,7 +1816,7 @@ mod tests {
             request(
                 &app,
                 "POST",
-                "/media/upload",
+                "/ord-manage/media/upload",
                 multipart(&fields, "quota.txt", b"quota"),
                 &cookies,
                 multipart_type
@@ -1813,7 +1831,7 @@ mod tests {
             request(
                 &app,
                 "POST",
-                &format!("/media/{quota_id}/replace"),
+                &format!("/ord-manage/media/{quota_id}/replace"),
                 multipart(&fields, "new.png", &original),
                 &cookies,
                 multipart_type
@@ -1943,7 +1961,7 @@ mod tests {
             request(
                 &app,
                 "POST",
-                "/media/upload",
+                "/ord-manage/media/upload",
                 multipart_many(&fields, &invalid),
                 &cookies,
                 content_type
@@ -1959,7 +1977,7 @@ mod tests {
             request(
                 &app,
                 "POST",
-                "/media/upload",
+                "/ord-manage/media/upload",
                 multipart_many(&fields, &too_many),
                 &cookies,
                 content_type
@@ -1972,7 +1990,7 @@ mod tests {
             request(
                 &app,
                 "POST",
-                "/media/upload",
+                "/ord-manage/media/upload",
                 multipart_many(&fields, &[]),
                 &cookies,
                 content_type
@@ -1995,14 +2013,14 @@ mod tests {
         let (status, headers, _) = request(
             &app,
             "POST",
-            "/media/upload",
+            "/ord-manage/media/upload",
             multipart_many(&fields, &files),
             &cookies,
             content_type,
         )
         .await;
         assert_eq!(status, StatusCode::SEE_OTHER);
-        assert_eq!(headers[header::LOCATION], "/media?uploaded=2");
+        assert_eq!(headers[header::LOCATION], "/ord-manage/media?uploaded=2");
         let count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM media_assets WHERE workspace_id = ? AND alt_text = 'Batch alt'",
         )
@@ -2011,8 +2029,15 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(count, 2);
-        let (status, _, body) =
-            request(&app, "GET", "/media?uploaded=2", vec![], &cookies, "").await;
+        let (status, _, body) = request(
+            &app,
+            "GET",
+            "/ord-manage/media?uploaded=2",
+            vec![],
+            &cookies,
+            "",
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         let html = String::from_utf8_lossy(&body);
         assert!(html.contains("2 files uploaded."));
@@ -2026,7 +2051,7 @@ mod tests {
             request(
                 &app,
                 "POST",
-                "/media/upload",
+                "/ord-manage/media/upload",
                 multipart_many(&fields, &files),
                 &cookies,
                 content_type
@@ -2061,7 +2086,9 @@ mod tests {
         let upload_type = "multipart/form-data; boundary=ORDMediaTestBoundary";
         let form_type = "application/x-www-form-urlencoded";
         assert_eq!(
-            request(&app, "GET", "/media", vec![], "", "").await.0,
+            request(&app, "GET", "/ord-manage/media", vec![], "", "")
+                .await
+                .0,
             StatusCode::SEE_OTHER
         );
         let (alice, site, cookies, csrf) = test_user(&app, &pool).await;
@@ -2078,7 +2105,7 @@ mod tests {
             request(
                 &app,
                 "POST",
-                "/media/upload",
+                "/ord-manage/media/upload",
                 upload.clone(),
                 "",
                 upload_type
@@ -2093,7 +2120,7 @@ mod tests {
             request(
                 &app,
                 "POST",
-                "/media/upload",
+                "/ord-manage/media/upload",
                 multipart(&missing_csrf, "photo.png", &png),
                 &cookies,
                 upload_type
@@ -2102,10 +2129,17 @@ mod tests {
             .0,
             StatusCode::FORBIDDEN
         );
-        let (status, headers, _) =
-            request(&app, "POST", "/media/upload", upload, &cookies, upload_type).await;
+        let (status, headers, _) = request(
+            &app,
+            "POST",
+            "/ord-manage/media/upload",
+            upload,
+            &cookies,
+            upload_type,
+        )
+        .await;
         assert_eq!(status, StatusCode::SEE_OTHER);
-        assert_eq!(headers[header::LOCATION], "/media?uploaded=1");
+        assert_eq!(headers[header::LOCATION], "/ord-manage/media?uploaded=1");
         let id: u64 = sqlx::query_scalar(
             "SELECT id FROM media_assets WHERE workspace_id = ? ORDER BY id DESC LIMIT 1",
         )
@@ -2113,7 +2147,7 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        let detail = format!("/media/{id}");
+        let detail = format!("/ord-manage/media/{id}");
         let row =
             sqlx::query("SELECT CAST(public_key AS CHAR CHARACTER SET utf8mb4) AS public_key, filename, alt_text FROM media_assets WHERE id = ?")
                 .bind(id)
@@ -2124,7 +2158,7 @@ mod tests {
         assert_eq!(row.get::<String, _>("alt_text"), "Blue sky");
         let url = format!("/uploads/{key}/{}", row.get::<String, _>("filename"));
         let thumb = format!("/uploads/{key}/thumbnail");
-        let picker_url = format!("/media/picker?workspace_id={site}&q=Summer");
+        let picker_url = format!("/ord-manage/media/picker?workspace_id={site}&q=Summer");
         let (status, _, bytes) = request(&app, "GET", &picker_url, vec![], &cookies, "").await;
         assert_eq!(status, StatusCode::OK);
         let picker: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -2141,7 +2175,7 @@ mod tests {
         let (_, _, bytes) = request(
             &app,
             "GET",
-            &format!("/media/picker?workspace_id={bob_site}"),
+            &format!("/ord-manage/media/picker?workspace_id={bob_site}"),
             vec![],
             &bob_cookies,
             "",
@@ -2152,7 +2186,7 @@ mod tests {
         let (_, _, bytes) = request(
             &app,
             "GET",
-            &format!("/media/picker?workspace_id={site}&q=%25"),
+            &format!("/ord-manage/media/picker?workspace_id={site}&q=%25"),
             vec![],
             &cookies,
             "",
@@ -2195,9 +2229,10 @@ mod tests {
                 .0,
             StatusCode::NOT_FOUND
         );
-        let (_, _, body) = request(&app, "GET", "/media", vec![], &cookies, "").await;
+        let (_, _, body) = request(&app, "GET", "/ord-manage/media", vec![], &cookies, "").await;
         assert!(String::from_utf8_lossy(&body).contains("Summer photo.png"));
-        let (_, _, body) = request(&app, "GET", "/media", vec![], &bob_cookies, "").await;
+        let (_, _, body) =
+            request(&app, "GET", "/ord-manage/media", vec![], &bob_cookies, "").await;
         assert!(!String::from_utf8_lossy(&body).contains("Summer photo.png"));
         let bob_form = format!("csrf={bob_csrf}&workspace_id={bob_site}&alt_text=stolen");
         for path in [&detail, &format!("{detail}/delete")] {
@@ -2302,7 +2337,7 @@ mod tests {
                 request(
                     &app,
                     "POST",
-                    "/media/upload",
+                    "/ord-manage/media/upload",
                     multipart(&fields, name, &data),
                     &cookies,
                     upload_type
@@ -2316,7 +2351,7 @@ mod tests {
             request(
                 &app,
                 "POST",
-                "/media/upload",
+                "/ord-manage/media/upload",
                 multipart(&fields, "huge.txt", &vec![b'a'; MAX_FILE + 1]),
                 &cookies,
                 upload_type
@@ -2330,13 +2365,13 @@ mod tests {
         let (_, headers, _) = request(
             &app,
             "POST",
-            "/media/upload",
+            "/ord-manage/media/upload",
             multipart(&fields, "guide.pdf", &pdf),
             &cookies,
             upload_type,
         )
         .await;
-        assert_eq!(headers[header::LOCATION], "/media?uploaded=1");
+        assert_eq!(headers[header::LOCATION], "/ord-manage/media?uploaded=1");
         let pdf_id: u64 = sqlx::query_scalar("SELECT id FROM media_assets WHERE workspace_id = ? AND original_name = 'guide.pdf' ORDER BY id DESC LIMIT 1")
             .bind(site).fetch_one(&pool).await.unwrap();
         let pdf_key: String = sqlx::query_scalar(
@@ -2374,7 +2409,7 @@ mod tests {
         request(
             &app,
             "GET",
-            &format!("/workspaces/{second_site}"),
+            &format!("/ord-manage/workspaces/{second_site}"),
             vec![],
             &cookies,
             "",
@@ -2388,7 +2423,7 @@ mod tests {
             request(
                 &app,
                 "POST",
-                "/media/upload",
+                "/ord-manage/media/upload",
                 multipart(&fields, "photo.png", &png),
                 &cookies,
                 upload_type
@@ -2440,7 +2475,7 @@ mod tests {
             request(
                 &app,
                 "POST",
-                "/media/upload",
+                "/ord-manage/media/upload",
                 multipart(&second_fields, "second.png", &png),
                 &cookies,
                 upload_type
@@ -2458,7 +2493,7 @@ mod tests {
         request(
             &app,
             "GET",
-            &format!("/workspaces/{site}"),
+            &format!("/ord-manage/workspaces/{site}"),
             vec![],
             &cookies,
             "",
@@ -2513,7 +2548,7 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::SEE_OTHER);
-        assert_eq!(headers[header::LOCATION], "/media?deleted=1");
+        assert_eq!(headers[header::LOCATION], "/ord-manage/media?deleted=1");
         for path in [&url, &thumb, &detail] {
             assert_eq!(
                 request(&app, "GET", path, vec![], &cookies, "").await.0,

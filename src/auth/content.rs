@@ -63,29 +63,32 @@ pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
-        .route("/content-types", get(list))
+        .route("/ord-manage/content-types", get(list))
         .route(
-            "/content-types/new",
+            "/ord-manage/content-types/new",
             get(new_collection).post(create_collection),
         )
-        .route("/content-types/{id}", get(collection))
+        .route("/ord-manage/content-types/{id}", get(collection))
         .route(
-            "/content-types/{id}/delete",
+            "/ord-manage/content-types/{id}/delete",
             get(confirm_delete_collection).post(delete_collection),
         )
-        .route("/content-types/{id}/fields", post(add_field))
-        .route("/content-types/{id}/permalink", post(save_permalink))
-        .route("/content-types/{id}/entries", get(entries))
+        .route("/ord-manage/content-types/{id}/fields", post(add_field))
         .route(
-            "/content-types/{id}/entries/new",
+            "/ord-manage/content-types/{id}/permalink",
+            post(save_permalink),
+        )
+        .route("/ord-manage/content-types/{id}/entries", get(entries))
+        .route(
+            "/ord-manage/content-types/{id}/entries/new",
             get(new_entry).post(create_entry),
         )
         .route(
-            "/content-types/{id}/entries/{entry_id}/edit",
+            "/ord-manage/content-types/{id}/entries/{entry_id}/edit",
             get(edit_entry).post(update_entry),
         )
         .route(
-            "/content-types/{id}/entries/{entry_id}/delete",
+            "/ord-manage/content-types/{id}/entries/{entry_id}/delete",
             get(confirm_delete_entry).post(delete_entry),
         )
         .layer(DefaultBodyLimit::max(262144))
@@ -115,13 +118,13 @@ async fn context(state: &AppState, headers: &HeaderMap) -> Result<Context, Respo
     let user = match super::me(State(state.clone()), headers.clone()).await {
         Ok(Json(user)) => user,
         Err(error) if error.0 == StatusCode::UNAUTHORIZED => {
-            return Err(web::redirect(headers, "/login"));
+            return Err(web::redirect(headers, "/ord-manage/login"));
         }
         Err(_) => return Err(StatusCode::INTERNAL_SERVER_ERROR.into_response()),
     };
     let site = workspaces::current_workspace(state, user.id)
         .await
-        .ok_or_else(|| web::redirect(headers, "/workspaces"))?;
+        .ok_or_else(|| web::redirect(headers, "/ord-manage/workspaces"))?;
     Ok(Context {
         user,
         workspace_id: site.id,
@@ -149,7 +152,7 @@ fn database<T>(result: Result<T, sqlx::Error>) -> Result<T, Response> {
 
 fn failure(status: StatusCode, message: &str) -> Response {
     (status, Html(web::document("Content types", "workspace-page", &format!(
-        r#"<main><section class="card w-full"><h1>Content types</h1><p class="message error" role="alert">{}</p><p><a href="/content-types">Back to content types</a></p></section></main>"#, web::escape(message)
+        r#"<main><section class="card w-full"><h1>Content types</h1><p class="message error" role="alert">{}</p><p><a href="/ord-manage/content-types">Back to content types</a></p></section></main>"#, web::escape(message)
     )))).into_response()
 }
 
@@ -256,7 +259,7 @@ fn collection_form(values: &Values, hidden: &str, error: Option<&str>) -> String
         })
         .unwrap_or_default();
     format!(
-        r#"<section class="card w-full"><p class="eyebrow">CONTENT TYPES</p><h1>Add collection</h1><p class="intro">Create a collection such as Blog posts or Products. Define its fields next. It will appear in this workspace’s sidebar.</p>{error}<form method="post" action="/content-types/new" data-collection-form>{hidden}<label for="collection-name">Collection name</label><input id="collection-name" name="name" value="{name}" maxlength="100" placeholder="Blog posts" required><label for="collection-slug">Slug</label><input id="collection-slug" name="slug" value="{slug}" maxlength="64" pattern="[a-z][a-z0-9-]*" placeholder="blog-posts" required><p class="field-hint">Lowercase letters, numbers, and hyphens. Start with a letter.</p><label for="collection-permalink">Permalink pattern (optional)</label><input id="collection-permalink" name="permalink_pattern" value="{pattern}" maxlength="180" placeholder="/blog/{{slug}}"><p class="field-hint">Use a path ending in {{slug}}, such as /blog/{{slug}}. Leave empty to keep public pages disabled. Published entries become public when a pattern is enabled.</p><label for="collection-description">Description</label><textarea class="content-textarea" id="collection-description" name="description" maxlength="1000" rows="3">{description}</textarea><button class="primary" type="submit">Create collection</button></form><p class="alternate"><a href="/content-types">Back to content types</a></p><script src="/assets/content.js" defer></script></section>"#
+        r#"<section class="card w-full"><p class="eyebrow">CONTENT TYPES</p><h1>Add collection</h1><p class="intro">Create a collection such as Blog posts or Products. Define its fields next. It will appear in this workspace’s sidebar.</p>{error}<form method="post" action="/ord-manage/content-types/new" data-collection-form>{hidden}<label for="collection-name">Collection name</label><input id="collection-name" name="name" value="{name}" maxlength="100" placeholder="Blog posts" required><label for="collection-slug">Slug</label><input id="collection-slug" name="slug" value="{slug}" maxlength="64" pattern="[a-z][a-z0-9-]*" placeholder="blog-posts" required><p class="field-hint">Lowercase letters, numbers, and hyphens. Start with a letter.</p><label for="collection-permalink">Permalink pattern (optional)</label><input id="collection-permalink" name="permalink_pattern" value="{pattern}" maxlength="180" placeholder="/blog/{{slug}}"><p class="field-hint">Use a path ending in {{slug}}, such as /blog/{{slug}}. Leave empty to keep public pages disabled. Published entries become public when a pattern is enabled.</p><label for="collection-description">Description</label><textarea class="content-textarea" id="collection-description" name="description" maxlength="1000" rows="3">{description}</textarea><button class="primary" type="submit">Create collection</button></form><p class="alternate"><a href="/ord-manage/content-types">Back to content types</a></p><script src="/assets/content.js" defer></script></section>"#
     )
 }
 
@@ -317,7 +320,7 @@ async fn create_collection(
     match result {
         Ok(result) => Ok(web::redirect(
             &headers,
-            &format!("/content-types/{}", result.last_insert_id()),
+            &format!("/ord-manage/content-types/{}", result.last_insert_id()),
         )),
         Err(error)
             if error
@@ -399,7 +402,7 @@ async fn list(
         };
         let entries = if count == 1 { "entry" } else { "entries" };
         cards.push_str(&format!(
-            r#"<section class="card collection-card"><span class="collection-card-icon"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg></span><div class="collection-card-body"><h2>{name}</h2>{description}<span class="collection-card-meta">{count} {entries}</span></div><div class="collection-card-actions"><a class="collection-secondary-action" href="/content-types/{id}">Fields &amp; settings</a><a class="site-action" href="/content-types/{id}/entries">Manage entries</a><a class="collection-icon-delete" href="/content-types/{id}/delete" aria-label="Delete collection: {name}" title="Delete collection"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg></a></div></section>"#
+            r#"<section class="card collection-card"><span class="collection-card-icon"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg></span><div class="collection-card-body"><h2>{name}</h2>{description}<span class="collection-card-meta">{count} {entries}</span></div><div class="collection-card-actions"><a class="collection-secondary-action" href="/ord-manage/content-types/{id}">Fields &amp; settings</a><a class="site-action" href="/ord-manage/content-types/{id}/entries">Manage entries</a><a class="collection-icon-delete" href="/ord-manage/content-types/{id}/delete" aria-label="Delete collection: {name}" title="Delete collection"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg></a></div></section>"#
         ));
     }
     if cards.is_empty() {
@@ -411,7 +414,7 @@ async fn list(
         ""
     };
     let body = format!(
-        r#"<section class="dashboard"><div class="dashboard-heading"><div><p class="eyebrow">COLLECTION BUILDER</p><h1>Content types</h1><p class="intro">Collections and fields for this workspace.</p></div><a class="site-action" href="/content-types/new">+ Add collection</a></div>{message}<div class="grid gap-4">{cards}</div></section>"#
+        r#"<section class="dashboard"><div class="dashboard-heading"><div><p class="eyebrow">COLLECTION BUILDER</p><h1>Content types</h1><p class="intro">Collections and fields for this workspace.</p></div><a class="site-action" href="/ord-manage/content-types/new">+ Add collection</a></div>{message}<div class="grid gap-4">{cards}</div></section>"#
     );
     Ok(page(
         &state,
@@ -504,7 +507,7 @@ async fn collection(
         format!(
             r#"<section class="card collection-settings-panel" aria-labelledby="add-field-heading">
 <div class="collection-panel-heading"><span class="collection-panel-icon"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M12 8v8M8 12h8"/></svg></span><div><h2 id="add-field-heading">Add field</h2><p>Build your content structure.</p></div></div>
-<form method="post" action="/content-types/{id}/fields" data-field-builder>{hidden}
+<form method="post" action="/ord-manage/content-types/{id}/fields" data-field-builder>{hidden}
 <div class="collection-form-field"><label for="field-label">Field label</label><input id="field-label" name="label" maxlength="100" placeholder="e.g. Cover image" required></div>
 <div class="collection-form-field"><label for="field-key">Field key</label><input class="collection-code-input" id="field-key" name="key" maxlength="64" pattern="[a-z][a-z0-9_]*" placeholder="Generated from label" aria-describedby="field-key-hint"><p class="field-hint" id="field-key-hint">Generated automatically from the label. You can edit it if needed.</p></div>
 <div class="collection-form-field"><label for="field-kind">Field type</label><select class="site-select" id="field-kind" name="kind">{options}</select></div>
@@ -518,7 +521,7 @@ async fn collection(
     };
     let body = format!(
         r#"<section class="collection-settings">
-<header class="collection-settings-heading"><div><p class="eyebrow">COLLECTION SETTINGS</p><h1>{name}</h1><p class="content-description">{description}</p><div class="collection-meta"><code>{slug}</code><span>{count} entries</span></div></div><div class="collection-heading-actions"><a class="collection-secondary-action" href="/content-types/{id}/entries">Manage entries</a><a class="collection-secondary-action collection-danger" href="/content-types/{id}/delete">Delete</a><a class="site-action" href="/content-types/{id}/entries/new"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add entry</a></div></header>
+<header class="collection-settings-heading"><div><p class="eyebrow">COLLECTION SETTINGS</p><h1>{name}</h1><p class="content-description">{description}</p><div class="collection-meta"><code>{slug}</code><span>{count} entries</span></div></div><div class="collection-heading-actions"><a class="collection-secondary-action" href="/ord-manage/content-types/{id}/entries">Manage entries</a><a class="collection-secondary-action collection-danger" href="/ord-manage/content-types/{id}/delete">Delete</a><a class="site-action" href="/ord-manage/content-types/{id}/entries/new"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add entry</a></div></header>
 <div class="collection-settings-layout"><section class="card collection-fields-card" aria-labelledby="collection-fields-heading"><div class="collection-fields-heading"><div><h2 id="collection-fields-heading">Custom fields <span class="collection-field-count">{field_count} / 32</span></h2><p>The building blocks of every entry in this collection.</p></div></div><div class="collection-built-in"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg><p><strong>Title &amp; status are included.</strong> Add fields for everything else your content needs.</p></div><ul class="collection-field-list">{rows}</ul><p class="collection-fields-note">Fields can be added at any time, even after entries exist.</p></section><aside class="collection-settings-sidebar" aria-label="Collection settings">{builder}{permalink_settings}</aside></div></section><script src="/assets/content.js" defer></script>"#
     );
     Ok(page(
@@ -576,7 +579,7 @@ fn permalink_form(item: &Collection, hidden: &str, themes: &[(String, String)]) 
         r#"<section class="card collection-settings-panel" aria-labelledby="permalinks-heading">
 <div class="collection-panel-heading"><span class="collection-panel-icon"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7 .5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg></span><div><h2 id="permalinks-heading">Permalinks</h2><p>Decide where your content lives.</p></div></div>
 <div class="collection-permalink-status" data-enabled="{enabled}"><span></span>Public pages <strong>{status}</strong></div>
-<form method="post" action="/content-types/{id}/permalink">{hidden}<div class="collection-form-field"><label for="permalink-pattern">URL pattern</label><input class="collection-code-input" id="permalink-pattern" name="permalink_pattern" value="{pattern}" maxlength="180" placeholder="{example}" aria-describedby="permalink-pattern-hint"><p class="field-hint" id="permalink-pattern-hint">End with <code>{{slug}}</code>, e.g. <code>{example}</code>. Leave blank to disable public pages.</p></div>{preview}{theme_select}
+<form method="post" action="/ord-manage/content-types/{id}/permalink">{hidden}<div class="collection-form-field"><label for="permalink-pattern">URL pattern</label><input class="collection-code-input" id="permalink-pattern" name="permalink_pattern" value="{pattern}" maxlength="180" placeholder="{example}" aria-describedby="permalink-pattern-hint"><p class="field-hint" id="permalink-pattern-hint">End with <code>{{slug}}</code>, e.g. <code>{example}</code> — or just <code>/{{slug}}</code> for pages at the site root. Leave blank to disable public pages.</p></div>{preview}{theme_select}
 <p class="collection-panel-note">Enabling public pages makes all Published entries public. Drafts stay private.</p>
 <details class="collection-permalink-help"><summary>Before changing URLs</summary><p>Changing the pattern changes all entry URLs. Old URLs do not redirect. Domain URLs require a unique workspace domain pointing to this app; public preview links work without DNS changes.</p></details>
 <button class="primary" type="submit">Save permalinks</button></form></section>"#
@@ -596,7 +599,7 @@ async fn save_permalink(
     if !pattern.is_empty() && !permalinks::valid_pattern(pattern) {
         return Err(failure(
             StatusCode::BAD_REQUEST,
-            "Use a path such as /blog/{slug}, ending with {slug}. Use lowercase letters, numbers, and single hyphens in path segments. Admin routes are reserved.",
+            "Use a path such as /blog/{slug} or /{slug} for root-level pages, ending with {slug}. Use lowercase letters, numbers, and single hyphens in path segments. Admin routes are reserved.",
         ));
     }
     let theme = match value(&values, "theme") {
@@ -635,7 +638,10 @@ async fn save_permalink(
             "Could not save the permalink pattern.",
         ));
     }
-    Ok(web::redirect(&headers, &format!("/content-types/{id}")))
+    Ok(web::redirect(
+        &headers,
+        &format!("/ord-manage/content-types/{id}"),
+    ))
 }
 
 async fn add_field(
@@ -698,7 +704,10 @@ async fn add_field(
     }
     database(result)?;
     database(tx.commit().await)?;
-    Ok(web::redirect(&headers, &format!("/content-types/{id}")))
+    Ok(web::redirect(
+        &headers,
+        &format!("/ord-manage/content-types/{id}"),
+    ))
 }
 
 async fn entries(
@@ -758,14 +767,14 @@ async fn entries(
         let preview = entry_list_preview(&item, &status, row.get("slug"));
         cards.push_str(&format!(
             r#"<section class="flex flex-col gap-5 rounded-xl border border-slate-200 bg-white p-5 shadow-sm transition-colors hover:border-brand/40 sm:flex-row sm:items-center sm:gap-6 sm:p-6">
-<a class="flex min-w-0 flex-1 items-center gap-4 text-[var(--ink)] no-underline hover:text-brand" href="/content-types/{id}/entries/{entry_id}/edit">
+<a class="flex min-w-0 flex-1 items-center gap-4 text-[var(--ink)] no-underline hover:text-brand" href="/ord-manage/content-types/{id}/entries/{entry_id}/edit">
 <span class="hidden h-16 w-14 shrink-0 place-items-center rounded-xl bg-brand/10 text-brand sm:grid" aria-hidden="true"><svg class="size-7" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></svg></span>
 <div class="min-w-0 flex-1"><h2 class="mb-2 text-[21px] leading-snug [overflow-wrap:anywhere]">{title}</h2>
 <div class="flex flex-wrap items-center gap-x-4 gap-y-2"><span class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold {status_classes}" data-status="{status}"><span class="size-1.5 rounded-full bg-current" aria-hidden="true"></span>{status_label}</span>
 <span class="inline-flex items-center gap-1.5 text-[13px] text-slate-500"><svg class="size-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Updated {updated}</span></div>{permalink}</div></a>
 <div class="flex shrink-0 flex-wrap items-center gap-2 sm:ml-auto">{preview}
-<a class="inline-flex h-10 items-center gap-2 rounded-md bg-brand/10 px-3 text-sm font-semibold text-brand no-underline transition-colors hover:bg-brand/15 hover:text-brand-dark" href="/content-types/{id}/entries/{entry_id}/edit"><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg>Edit</a>
-<a class="inline-flex size-10 shrink-0 items-center justify-center rounded-md border border-red-100 text-red-700 transition-colors hover:bg-red-50 hover:text-red-800" href="/content-types/{id}/entries/{entry_id}/delete" aria-label="Delete entry: {title}" title="Delete entry"><svg class="size-5" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg></a></div></section>"#
+<a class="inline-flex h-10 items-center gap-2 rounded-md bg-brand/10 px-3 text-sm font-semibold text-brand no-underline transition-colors hover:bg-brand/15 hover:text-brand-dark" href="/ord-manage/content-types/{id}/entries/{entry_id}/edit"><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg>Edit</a>
+<a class="inline-flex size-10 shrink-0 items-center justify-center rounded-md border border-red-100 text-red-700 transition-colors hover:bg-red-50 hover:text-red-800" href="/ord-manage/content-types/{id}/entries/{entry_id}/delete" aria-label="Delete entry: {title}" title="Delete entry"><svg class="size-5" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg></a></div></section>"#
         ));
     }
     if cards.is_empty() {
@@ -774,7 +783,7 @@ async fn entries(
 <div class="mx-auto w-28 text-brand min-[651px]:w-36" aria-hidden="true"><svg class="block h-auto w-full" viewBox="0 0 140 140"><circle cx="70" cy="70" r="62" fill="#eeedfd" stroke="none"/><rect x="30" y="22" width="72" height="92" rx="10" fill="#f8f7ff" stroke="#c9c5ee" transform="rotate(-10 66 68)"/><rect x="35" y="17" width="72" height="92" rx="10" fill="white"/><path d="M51 41h40M51 53h29M51 69h40M51 81h23" stroke-linecap="round"/><circle cx="105" cy="105" r="20" fill="#5955da" stroke="none"/><path d="M105 96v18M96 105h18" stroke="white" stroke-width="2.5" stroke-linecap="round"/><path d="m19 35 2-6 2 6 6 2-6 2-2 6-2-6-6-2Z" fill="#c9c5ee" stroke="none"/><circle cx="117" cy="28" r="4" fill="#b7b1eb" stroke="none"/></svg></div>
 <div class="min-w-0"><h2 class="mb-2 text-[clamp(23px,2.2vw,30px)] leading-tight tracking-tight" id="empty-entries-title">No entries yet. Plenty of possibilities.</h2>
 <p class="mb-5 text-base leading-relaxed text-slate-500">A quick thought, a big idea, or something worth sharing. Give your collection its first entry.</p>
-<a class="inline-flex items-center gap-2 rounded-md bg-brand px-4 py-3 text-base font-semibold text-white no-underline transition-colors hover:bg-brand-dark hover:text-white" href="/content-types/{id}/entries/new"><svg class="size-5" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add first entry</a>
+<a class="inline-flex items-center gap-2 rounded-md bg-brand px-4 py-3 text-base font-semibold text-white no-underline transition-colors hover:bg-brand-dark hover:text-white" href="/ord-manage/content-types/{id}/entries/new"><svg class="size-5" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add first entry</a>
 <span class="mt-3 block text-[13px] text-slate-500">Start with a draft. Publish when you're ready.</span></div></section>"##
         );
     }
@@ -785,7 +794,7 @@ async fn entries(
         ""
     };
     let body = format!(
-        r#"<section class="w-full"><div class="mb-6 flex flex-col items-start justify-between gap-6 sm:flex-row"><div><p class="mb-2 text-xs font-bold tracking-[.12em] text-slate-500">COLLECTION ENTRIES</p><h1>{name}</h1><a class="text-sm font-semibold text-brand underline-offset-4 hover:underline" href="/content-types/{id}">Fields &amp; settings</a></div><a class="inline-flex shrink-0 items-center gap-2 rounded-md bg-brand px-4 py-3 text-sm font-semibold text-white no-underline transition-colors hover:bg-brand-dark hover:text-white" href="/content-types/{id}/entries/new"><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add entry</a></div>{message}<div class="grid gap-4">{cards}</div></section>"#
+        r#"<section class="w-full"><div class="mb-6 flex flex-col items-start justify-between gap-6 sm:flex-row"><div><p class="mb-2 text-xs font-bold tracking-[.12em] text-slate-500">COLLECTION ENTRIES</p><h1>{name}</h1><a class="text-sm font-semibold text-brand underline-offset-4 hover:underline" href="/ord-manage/content-types/{id}">Fields &amp; settings</a></div><a class="inline-flex shrink-0 items-center gap-2 rounded-md bg-brand px-4 py-3 text-sm font-semibold text-white no-underline transition-colors hover:bg-brand-dark hover:text-white" href="/ord-manage/content-types/{id}/entries/new"><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add entry</a></div>{message}<div class="grid gap-4">{cards}</div></section>"#
     );
     Ok(page(
         &state,
@@ -844,7 +853,11 @@ pub(super) fn valid_date(value: &str) -> bool {
     year > 0 && day > 0 && day <= days
 }
 
-fn validate_entry(definitions: &[Field], values: &Values) -> Result<Values, String> {
+fn validate_entry(
+    definitions: &[Field],
+    values: &Values,
+    pattern: Option<&str>,
+) -> Result<Values, String> {
     if !valid_label(value(values, "title").trim(), 120) {
         return Err("Entry title must contain 1–120 characters without control characters.".into());
     }
@@ -854,6 +867,9 @@ fn validate_entry(definitions: &[Field], values: &Values) -> Result<Values, Stri
     let slug = value(values, "slug").trim();
     if !slug.is_empty() && !permalinks::valid_slug(slug) {
         return Err("Entry slug must contain 1–120 lowercase letters or numbers, separated by single hyphens.".into());
+    }
+    if pattern == Some("/{slug}") && permalinks::RESERVED_ROOT_SLUGS.contains(&slug) {
+        return Err("This slug is reserved for system routes. Choose a different slug.".into());
     }
     if values.keys().any(|key| {
         !["csrf", "workspace_id", "title", "status", "slug"].contains(&key.as_str())
@@ -947,8 +963,8 @@ fn entry_form(
         "Add entry"
     };
     let action = entry_id.map_or_else(
-        || format!("/content-types/{id}/entries/new"),
-        |entry| format!("/content-types/{id}/entries/{entry}/edit"),
+        || format!("/ord-manage/content-types/{id}/entries/new"),
+        |entry| format!("/ord-manage/content-types/{id}/entries/{entry}/edit"),
     );
     let message = error
         .map(|error| {
@@ -964,7 +980,7 @@ fn entry_form(
                 String::new()
             }
         });
-    let delete_link = entry_id.map(|entry_id| format!(r#"<a class="entry-delete" href="/content-types/{id}/entries/{entry_id}/delete">Delete entry</a>"#)).unwrap_or_default();
+    let delete_link = entry_id.map(|entry_id| format!(r#"<a class="entry-delete" href="/ord-manage/content-types/{id}/entries/{entry_id}/delete">Delete entry</a>"#)).unwrap_or_default();
     let mut inputs = String::new();
     for field in definitions {
         let key = format!("f_{}", field.key);
@@ -981,7 +997,7 @@ fn entry_form(
     let published = if is_published { " checked" } else { "" };
     let draft = if is_published { "" } else { " checked" };
     let mut html = format!(
-        r#"<section class="entry-editor w-full"><nav class="entry-breadcrumbs" aria-label="Breadcrumb"><ol><li><a href="/">Dashboard</a></li><li><a href="/content-types/{id}/entries">{name}</a></li><li aria-current="page">{heading}</li></ol></nav>{message}<form class="entry-editor-layout" method="post" action="{action}">{hidden}<div class="entry-editor-main"><section class="card"><p class="eyebrow">{name}</p><h1>{heading}</h1><label for="entry-title">Entry title</label><input id="entry-title" name="title" value="{title}" maxlength="120" required><div class="entry-permalink"><span class="field-hint">Permalink</span>{path}<details id="permalink-editor" class="entry-permalink-editor"{expanded}><summary aria-label="Edit permalink" title="Edit permalink"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg></summary><label class="sr-only" for="entry-slug">Entry slug</label><div class="entry-permalink-input"><span>{prefix}</span><input id="entry-slug" name="slug" value="{slug}" maxlength="120" pattern="[a-z0-9]+(-[a-z0-9]+)*" placeholder="generated-from-title" title="Changing a saved slug changes its public URL."></div></details></div>{inputs}</section></div><aside class="entry-publish card" aria-labelledby="publishing-heading"><h2 id="publishing-heading">Publishing</h2><fieldset class="entry-status"><legend>Status</legend><div class="entry-status-options"><label class="entry-status-choice" data-status="draft"><input class="sr-only" type="radio" name="status" value="draft"{draft}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></svg><span>Draft</span></label><label class="entry-status-choice" data-status="published"><input class="sr-only" type="radio" name="status" value="published"{published}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg><span>Published</span></label></div></fieldset><p class="field-hint">Published entries are public only when the collection has a permalink pattern enabled.</p><button class="primary" type="submit">Save</button>{links}{delete_link}</aside></form></section>"#
+        r#"<section class="entry-editor w-full"><nav class="entry-breadcrumbs" aria-label="Breadcrumb"><ol><li><a href="/ord-manage/">Dashboard</a></li><li><a href="/ord-manage/content-types/{id}/entries">{name}</a></li><li aria-current="page">{heading}</li></ol></nav>{message}<form class="entry-editor-layout" method="post" action="{action}">{hidden}<div class="entry-editor-main"><section class="card"><p class="eyebrow">{name}</p><h1>{heading}</h1><label for="entry-title">Entry title</label><input id="entry-title" name="title" value="{title}" maxlength="120" required><div class="entry-permalink"><span class="field-hint">Permalink</span>{path}<details id="permalink-editor" class="entry-permalink-editor"{expanded}><summary aria-label="Edit permalink" title="Edit permalink"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg></summary><label class="sr-only" for="entry-slug">Entry slug</label><div class="entry-permalink-input"><span>{prefix}</span><input id="entry-slug" name="slug" value="{slug}" maxlength="120" pattern="[a-z0-9]+(-[a-z0-9]+)*" placeholder="generated-from-title" title="Changing a saved slug changes its public URL."></div></details></div>{inputs}</section></div><aside class="entry-publish card" aria-labelledby="publishing-heading"><h2 id="publishing-heading">Publishing</h2><fieldset class="entry-status"><legend>Status</legend><div class="entry-status-options"><label class="entry-status-choice" data-status="draft"><input class="sr-only" type="radio" name="status" value="draft"{draft}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></svg><span>Draft</span></label><label class="entry-status-choice" data-status="published"><input class="sr-only" type="radio" name="status" value="published"{published}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg><span>Published</span></label></div></fieldset><p class="field-hint">Published entries are public only when the collection has a permalink pattern enabled.</p><button class="primary" type="submit">Save</button>{links}{delete_link}</aside></form></section>"#
     );
     if definitions.iter().any(|field| field.kind == "media") {
         html.push_str(media_picker_dialog());
@@ -1118,13 +1134,13 @@ pub(super) fn media_picker_dialog() -> &'static str {
 <header class="content-picker-heading"><div><p class="eyebrow">WORKSPACE MEDIA</p><h2 id="content-picker-heading">Choose from library</h2><p>Select a file to use in this field.</p></div><button type="button" data-content-picker-close aria-label="Close media library"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
 <div class="content-picker-search"><label class="sr-only" for="content-picker-search">Search media by file name</label><input id="content-picker-search" type="search" placeholder="Search by file name..." maxlength="100" data-content-picker-search></div>
 <p class="content-picker-status" data-content-picker-status role="status" aria-live="polite"></p><div class="content-picker-grid" data-content-picker-grid></div>
-<div class="content-picker-footer"><a href="/media" target="_blank" rel="noopener noreferrer">Manage media library</a><div><button class="secondary" type="button" data-content-picker-previous>Previous</button><span data-content-picker-page>Page 1</span><button class="secondary" type="button" data-content-picker-next>Next</button></div></div></dialog>"#
+<div class="content-picker-footer"><a href="/ord-manage/media" target="_blank" rel="noopener noreferrer">Manage media library</a><div><button class="secondary" type="button" data-content-picker-previous>Previous</button><span data-content-picker-page>Page 1</span><button class="secondary" type="button" data-content-picker-next>Next</button></div></div></dialog>"#
 }
 
 fn permalink_links(item: &Collection, values: &Values, saved: bool) -> String {
     let Some(pattern) = item.permalink_pattern.as_deref() else {
         return format!(
-            r#"<p class="field-hint w-full mt-4">Public pages are disabled. <a href="/content-types/{}">Set a collection permalink pattern</a> to enable them.</p>"#,
+            r#"<p class="field-hint w-full mt-4">Public pages are disabled. <a href="/ord-manage/content-types/{}">Set a collection permalink pattern</a> to enable them.</p>"#,
             item.id
         );
     };
@@ -1310,7 +1326,7 @@ fn delete_confirmation(item: &Collection, entry_id: u64, title: &str, hidden: &s
     let name = web::escape(&item.name);
     let title = web::escape(title);
     format!(
-        r#"<section class="w-full"><nav class="entry-breadcrumbs" aria-label="Breadcrumb"><ol><li><a href="/">Dashboard</a></li><li><a href="/content-types/{id}/entries">{name}</a></li><li aria-current="page">Delete entry</li></ol></nav><section class="card"><h1>Delete entry?</h1><p class="intro">Permanently delete <strong>{title}</strong>? Its public page will also be removed. This cannot be undone.</p><form method="post" action="/content-types/{id}/entries/{entry_id}/delete">{hidden}<input type="hidden" name="confirm" value="delete"><div class="content-actions"><button class="entry-delete-confirm" type="submit">Delete permanently</button><a href="/content-types/{id}/entries/{entry_id}/edit">Cancel</a></div></form></section></section>"#
+        r#"<section class="w-full"><nav class="entry-breadcrumbs" aria-label="Breadcrumb"><ol><li><a href="/ord-manage/">Dashboard</a></li><li><a href="/ord-manage/content-types/{id}/entries">{name}</a></li><li aria-current="page">Delete entry</li></ol></nav><section class="card"><h1>Delete entry?</h1><p class="intro">Permanently delete <strong>{title}</strong>? Its public page will also be removed. This cannot be undone.</p><form method="post" action="/ord-manage/content-types/{id}/entries/{entry_id}/delete">{hidden}<input type="hidden" name="confirm" value="delete"><div class="content-actions"><button class="entry-delete-confirm" type="submit">Delete permanently</button><a href="/ord-manage/content-types/{id}/entries/{entry_id}/edit">Cancel</a></div></form></section></section>"#
     )
 }
 
@@ -1336,7 +1352,7 @@ async fn confirm_delete_collection(
         format!("All {count} entries will also be permanently deleted.")
     };
     let body = format!(
-        r#"<section class="w-full"><nav class="entry-breadcrumbs" aria-label="Breadcrumb"><ol><li><a href="/">Dashboard</a></li><li><a href="/content-types">Content types</a></li><li aria-current="page">Delete collection</li></ol></nav><section class="card"><h1>Delete collection?</h1><p class="intro">Permanently delete <strong>{name}</strong>, its fields, and its permalink settings? {entries} This cannot be undone.</p><form method="post" action="/content-types/{id}/delete">{hidden}<input type="hidden" name="confirm" value="delete"><div class="content-actions"><button class="entry-delete-confirm" type="submit">Delete permanently</button><a href="/content-types/{id}">Cancel</a></div></form></section></section>"#,
+        r#"<section class="w-full"><nav class="entry-breadcrumbs" aria-label="Breadcrumb"><ol><li><a href="/ord-manage/">Dashboard</a></li><li><a href="/ord-manage/content-types">Content types</a></li><li aria-current="page">Delete collection</li></ol></nav><section class="card"><h1>Delete collection?</h1><p class="intro">Permanently delete <strong>{name}</strong>, its fields, and its permalink settings? {entries} This cannot be undone.</p><form method="post" action="/ord-manage/content-types/{id}/delete">{hidden}<input type="hidden" name="confirm" value="delete"><div class="content-actions"><button class="entry-delete-confirm" type="submit">Delete permanently</button><a href="/ord-manage/content-types/{id}">Cancel</a></div></form></section></section>"#,
         id = item.id,
         hidden = hidden(&state, &headers, &ctx),
     );
@@ -1381,7 +1397,10 @@ async fn delete_collection(
     if result.rows_affected() == 0 {
         return Err(failure(StatusCode::NOT_FOUND, "Collection not found."));
     }
-    Ok(web::redirect(&headers, "/content-types?deleted=1"))
+    Ok(web::redirect(
+        &headers,
+        "/ord-manage/content-types?deleted=1",
+    ))
 }
 
 async fn confirm_delete_entry(
@@ -1454,7 +1473,7 @@ async fn delete_entry(
     database(tx.commit().await)?;
     Ok(web::redirect(
         &headers,
-        &format!("/content-types/{id}/entries?deleted=1"),
+        &format!("/ord-manage/content-types/{id}/entries?deleted=1"),
     ))
 }
 
@@ -1510,7 +1529,7 @@ async fn save_entry(
         None
     };
     let definitions = fields(&mut *tx, id).await?;
-    let data = match validate_entry(&definitions, &values) {
+    let data = match validate_entry(&definitions, &values, item.permalink_pattern.as_deref()) {
         Ok(data) => serde_json::to_string(&data).map_err(|_| {
             failure(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -1569,7 +1588,7 @@ async fn save_entry(
     database(tx.commit().await)?;
     Ok(web::redirect(
         headers,
-        &format!("/content-types/{id}/entries/{saved_id}/edit?saved=1"),
+        &format!("/ord-manage/content-types/{id}/entries/{saved_id}/edit?saved=1"),
     ))
 }
 
@@ -1637,11 +1656,11 @@ mod tests {
             ("boolean", "true", "yes"),
         ] {
             assert!(
-                validate_entry(&[field(kind)], &values(good)).is_ok(),
+                validate_entry(&[field(kind)], &values(good), None).is_ok(),
                 "{kind}"
             );
             assert!(
-                validate_entry(&[field(kind)], &values(bad)).is_err(),
+                validate_entry(&[field(kind)], &values(bad), None).is_err(),
                 "{kind}"
             );
         }
@@ -1656,12 +1675,12 @@ mod tests {
         }
         let mut required = field("text");
         required.required = true;
-        assert!(validate_entry(&[required], &values("  ")).is_err());
-        assert!(validate_entry(&[field("text")], &values(&"x".repeat(501))).is_err());
-        assert!(validate_entry(&[field("long_text")], &values(&"x".repeat(10001))).is_err());
+        assert!(validate_entry(&[required], &values("  "), None).is_err());
+        assert!(validate_entry(&[field("text")], &values(&"x".repeat(501)), None).is_err());
+        assert!(validate_entry(&[field("long_text")], &values(&"x".repeat(10001)), None).is_err());
         let mut unknown = values("valid");
         unknown.insert("f_unknown".into(), "value".into());
-        assert!(validate_entry(&[field("text")], &unknown).is_err());
+        assert!(validate_entry(&[field("text")], &unknown, None).is_err());
     }
 
     #[test]
@@ -1841,7 +1860,7 @@ mod tests {
             &[],
         );
         assert!(html.contains("role=\"status\">Entry saved."));
-        assert!(html.contains("href=\"/content-types/1/entries/2/delete\""));
+        assert!(html.contains("href=\"/ord-manage/content-types/1/entries/2/delete\""));
         assert!(
             !entry_form(&item, &[], &Values::new(), "", None, None, "", &[])
                 .contains("Delete entry</a>")
@@ -1852,7 +1871,7 @@ mod tests {
         assert!(confirm.contains("method=\"post\""));
         assert!(confirm.contains("name=\"confirm\" value=\"delete\""));
         assert!(confirm.contains("Delete permanently"));
-        assert!(confirm.contains("href=\"/content-types/1/entries/2/edit\">Cancel"));
+        assert!(confirm.contains("href=\"/ord-manage/content-types/1/entries/2/edit\">Cancel"));
     }
 
     #[test]
@@ -1974,7 +1993,9 @@ mod tests {
         let app = super::super::router(pool.clone(), true).await.unwrap();
         let form = "application/x-www-form-urlencoded";
         assert_eq!(
-            request(&app, "GET", "/content-types", "", "", form).await.0,
+            request(&app, "GET", "/ord-manage/content-types", "", "", form)
+                .await
+                .0,
             StatusCode::SEE_OTHER
         );
         let mut users = Vec::new();
@@ -1985,7 +2006,7 @@ mod tests {
                 request(
                     &app,
                     "POST",
-                    "/auth/register",
+                    "/ord-manage/auth/register",
                     &registration,
                     "",
                     "application/json"
@@ -1996,8 +2017,15 @@ mod tests {
             );
             let login = serde_json::json!({"identifier": name, "password": "long-test-password"})
                 .to_string();
-            let (status, headers, _) =
-                request(&app, "POST", "/auth/login", &login, "", "application/json").await;
+            let (status, headers, _) = request(
+                &app,
+                "POST",
+                "/ord-manage/auth/login",
+                &login,
+                "",
+                "application/json",
+            )
+            .await;
             assert_eq!(status, StatusCode::OK);
             let session = headers
                 .get_all(header::SET_COOKIE)
@@ -2025,7 +2053,7 @@ mod tests {
                 request(
                     &app,
                     "GET",
-                    &format!("/workspaces/{site}"),
+                    &format!("/ord-manage/workspaces/{site}"),
                     "",
                     &cookies,
                     form
@@ -2043,7 +2071,7 @@ mod tests {
         let (status, headers, _) = request(
             &app,
             "POST",
-            "/content-types/new",
+            "/ord-manage/content-types/new",
             &collection_input,
             cookies,
             form,
@@ -2056,7 +2084,7 @@ mod tests {
             request(
                 &app,
                 "POST",
-                "/content-types/new",
+                "/ord-manage/content-types/new",
                 &collection_input,
                 cookies,
                 form
@@ -2091,7 +2119,7 @@ mod tests {
                 StatusCode::SEE_OTHER
             );
         }
-        let (_, _, html) = request(&app, "GET", "/", "", cookies, form).await;
+        let (_, _, html) = request(&app, "GET", "/ord-manage/", "", cookies, form).await;
         assert!(html.contains(&format!("href=\"{collection_path}/entries\"")));
         assert!(html.contains("Articles"));
         let create_path = format!("{collection_path}/entries/new");
@@ -2221,7 +2249,7 @@ mod tests {
                 .0,
             StatusCode::NOT_FOUND
         );
-        let (_, _, html) = request(&app, "GET", "/", "", other_cookies, form).await;
+        let (_, _, html) = request(&app, "GET", "/ord-manage/", "", other_cookies, form).await;
         assert!(!html.contains("Articles"));
         let second_site = sqlx::query("INSERT INTO workspaces (owner_id, domain, site_title, timezone, site_language, created_at) VALUES (?, ?, 'Second site', 'UTC', 'en', UTC_TIMESTAMP())")
             .bind(user_id).bind(format!("second-{site}.example.com")).execute(&pool).await.unwrap().last_insert_id();
@@ -2229,7 +2257,7 @@ mod tests {
             request(
                 &app,
                 "GET",
-                &format!("/workspaces/{second_site}"),
+                &format!("/ord-manage/workspaces/{second_site}"),
                 "",
                 cookies,
                 form
@@ -2238,7 +2266,7 @@ mod tests {
             .0,
             StatusCode::OK
         );
-        let (_, _, html) = request(&app, "GET", "/", "", cookies, form).await;
+        let (_, _, html) = request(&app, "GET", "/ord-manage/", "", cookies, form).await;
         assert!(html.contains("Second site"));
         assert!(!html.contains("Articles"));
         assert_eq!(
@@ -2249,7 +2277,7 @@ mod tests {
             request(
                 &app,
                 "POST",
-                "/content-types/new",
+                "/ord-manage/content-types/new",
                 &collection_input,
                 cookies,
                 form
@@ -2264,7 +2292,7 @@ mod tests {
             request(
                 &app,
                 "POST",
-                "/content-types/new",
+                "/ord-manage/content-types/new",
                 &second_collection,
                 cookies,
                 form
@@ -2276,7 +2304,7 @@ mod tests {
         request(
             &app,
             "GET",
-            &format!("/workspaces/{site}"),
+            &format!("/ord-manage/workspaces/{site}"),
             "",
             cookies,
             form,
@@ -2302,7 +2330,7 @@ mod tests {
         let pattern_path = format!("{collection_path}/permalink");
         for pattern in [
             "/{slug}",
-            "/login/{slug}",
+            "/ord-manage/login/{slug}",
             "/blog/../{slug}",
             "https://example.com/{slug}",
             "/blog/{slug}/{slug}",
@@ -2517,15 +2545,22 @@ mod tests {
         assert_eq!(generated, ["same-title", "same-title-2"]);
         let conflict = format!("{hidden}&name=News&slug=news&permalink_pattern=/blog/{{slug}}");
         assert_eq!(
-            request(&app, "POST", "/content-types/new", &conflict, cookies, form)
-                .await
-                .0,
+            request(
+                &app,
+                "POST",
+                "/ord-manage/content-types/new",
+                &conflict,
+                cookies,
+                form
+            )
+            .await
+            .0,
             StatusCode::CONFLICT
         );
         let (_, headers, _) = request(
             &app,
             "POST",
-            "/content-types/new",
+            "/ord-manage/content-types/new",
             &format!("{hidden}&name=News&slug=news"),
             cookies,
             form,
@@ -2555,7 +2590,7 @@ mod tests {
         request(
             &app,
             "GET",
-            &format!("/workspaces/{second_site}"),
+            &format!("/ord-manage/workspaces/{second_site}"),
             "",
             cookies,
             form,
@@ -2566,7 +2601,7 @@ mod tests {
             request(
                 &app,
                 "POST",
-                &format!("/content-types/{second_collection_id}/permalink"),
+                &format!("/ord-manage/content-types/{second_collection_id}/permalink"),
                 &format!("{second_hidden}&permalink_pattern=/blog/{{slug}}"),
                 cookies,
                 form
@@ -2579,7 +2614,7 @@ mod tests {
             request(
                 &app,
                 "POST",
-                &format!("/content-types/{second_collection_id}/entries/new"),
+                &format!("/ord-manage/content-types/{second_collection_id}/entries/new"),
                 &format!(
                     "{second_hidden}&title=Different+workspace&status=published&slug=custom-post"
                 ),
@@ -2616,7 +2651,7 @@ mod tests {
         request(
             &app,
             "GET",
-            &format!("/workspaces/{site}"),
+            &format!("/ord-manage/workspaces/{site}"),
             "",
             cookies,
             form,
@@ -2786,7 +2821,7 @@ mod tests {
         request(
             &app,
             "GET",
-            &format!("/workspaces/{second_site}"),
+            &format!("/ord-manage/workspaces/{second_site}"),
             "",
             cookies,
             form,
@@ -2814,7 +2849,7 @@ mod tests {
         request(
             &app,
             "GET",
-            &format!("/workspaces/{site}"),
+            &format!("/ord-manage/workspaces/{site}"),
             "",
             cookies,
             form,

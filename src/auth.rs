@@ -12,9 +12,9 @@ use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_ha
 use axum::{
     Json, Router,
     extract::{ConnectInfo, DefaultBodyLimit, Request, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
     middleware::{self, Next},
-    response::{IntoResponse, Response},
+    response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
 use rand::{RngCore, rngs::OsRng};
@@ -186,25 +186,26 @@ pub async fn router(
         attempts: Arc::new(Mutex::new(HashMap::new())),
     };
     let credentials = Router::new()
-        .route("/auth/register", post(register))
-        .route("/auth/login", post(login))
-        .route("/login", post(web::login))
-        .route("/register", post(web::register))
-        .route("/account", post(web::update_account))
+        .route("/ord-manage/auth/register", post(register))
+        .route("/ord-manage/auth/login", post(login))
+        .route("/ord-manage/login", post(web::login))
+        .route("/ord-manage/register", post(web::register))
+        .route("/ord-manage/account", post(web::update_account))
         .route(
-            "/workspaces/new",
+            "/ord-manage/workspaces/new",
             post(workspaces::create).layer(DefaultBodyLimit::max(131072)),
         )
         .route(
-            "/workspaces/{id}/edit",
+            "/ord-manage/workspaces/{id}/edit",
             post(workspaces::update).layer(DefaultBodyLimit::max(131072)),
         )
         .route_layer(middleware::from_fn_with_state(state.clone(), rate_limit))
         .route_layer(middleware::from_fn(web::form_errors));
     Ok(Router::new()
         .merge(credentials)
-        .route("/auth/me", get(me))
-        .route("/auth/logout", post(logout))
+        .route("/", get(site_or_admin_home))
+        .route("/ord-manage/auth/me", get(me))
+        .route("/ord-manage/auth/logout", post(logout))
         .merge(web::routes())
         .merge(workspaces::routes())
         .merge(content::routes())
@@ -218,6 +219,17 @@ pub async fn router(
         .layer(middleware::from_fn(no_store))
         .layer(middleware::from_fn(web::security_headers))
         .with_state(state))
+}
+
+async fn site_or_admin_home(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    if let Some(response) = permalinks::public_home(&state, &headers, &uri).await {
+        return response;
+    }
+    Redirect::to("/ord-manage/").into_response()
 }
 
 async fn no_store(request: Request, next: Next) -> Response {
@@ -784,7 +796,7 @@ mod tests {
         let (status, headers, _) = request(
             &app,
             "POST",
-            "/auth/register",
+            "/ord-manage/auth/register",
             json!({"email":"bad", "username":"alice", "password":"a long test password"}),
             None,
         )
@@ -792,7 +804,9 @@ mod tests {
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(headers[header::CACHE_CONTROL], "no-store");
         assert_eq!(
-            request(&app, "GET", "/auth/me", json!({}), None).await.0,
+            request(&app, "GET", "/ord-manage/auth/me", json!({}), None)
+                .await
+                .0,
             StatusCode::UNAUTHORIZED
         );
         let response = app
@@ -800,7 +814,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method("POST")
-                    .uri("/auth/logout")
+                    .uri("/ord-manage/auth/logout")
                     .body(Body::from("{}"))
                     .unwrap(),
             )
@@ -811,7 +825,7 @@ mod tests {
             request(
                 &app,
                 "POST",
-                "/auth/login",
+                "/ord-manage/auth/login",
                 json!({"email":"bad email", "password":"x"}),
                 None,
             )
@@ -821,7 +835,7 @@ mod tests {
             request(
                 &app,
                 "POST",
-                "/auth/login",
+                "/ord-manage/auth/login",
                 json!({"email":"bad email", "password":"x"}),
                 None
             )
@@ -844,8 +858,14 @@ mod tests {
         let email = format!("{username}@example.com");
         let registration =
             json!({"email":email, "username":username, "password":"a long test password"});
-        let (status, _, user) =
-            request(&app, "POST", "/auth/register", registration.clone(), None).await;
+        let (status, _, user) = request(
+            &app,
+            "POST",
+            "/ord-manage/auth/register",
+            registration.clone(),
+            None,
+        )
+        .await;
         assert_eq!(status, StatusCode::CREATED);
         assert!(user.get("password_hash").is_none());
         assert!(user.get("password").is_none());
@@ -860,23 +880,30 @@ mod tests {
                 .unwrap();
         assert!(stored_hash.starts_with("$argon2id$"));
         assert_eq!(
-            request(&app, "POST", "/auth/register", registration, None)
-                .await
-                .0,
+            request(
+                &app,
+                "POST",
+                "/ord-manage/auth/register",
+                registration,
+                None
+            )
+            .await
+            .0,
             StatusCode::CONFLICT
         );
         for attempt in [
             json!({"email":email, "password":"wrong password"}),
             json!({"email":"missing@example.com", "password":"wrong password"}),
         ] {
-            let (status, _, body) = request(&app, "POST", "/auth/login", attempt, None).await;
+            let (status, _, body) =
+                request(&app, "POST", "/ord-manage/auth/login", attempt, None).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED);
             assert_eq!(body["error"], "Invalid email/username or password");
         }
         let (status, headers, user) = request(
             &app,
             "POST",
-            "/auth/login",
+            "/ord-manage/auth/login",
             json!({"email":email.to_uppercase(), "password":"a long test password"}),
             None,
         )
@@ -890,19 +917,25 @@ mod tests {
             .next()
             .unwrap();
         assert_eq!(
-            request(&app, "GET", "/auth/me", json!({}), Some(cookie))
+            request(&app, "GET", "/ord-manage/auth/me", json!({}), Some(cookie))
                 .await
                 .0,
             StatusCode::OK
         );
         assert_eq!(
-            request(&app, "POST", "/auth/logout", json!({}), Some(cookie))
-                .await
-                .0,
+            request(
+                &app,
+                "POST",
+                "/ord-manage/auth/logout",
+                json!({}),
+                Some(cookie)
+            )
+            .await
+            .0,
             StatusCode::NO_CONTENT
         );
         assert_eq!(
-            request(&app, "GET", "/auth/me", json!({}), Some(cookie))
+            request(&app, "GET", "/ord-manage/auth/me", json!({}), Some(cookie))
                 .await
                 .0,
             StatusCode::UNAUTHORIZED
@@ -910,7 +943,7 @@ mod tests {
         let (_, headers, _) = request(
             &app,
             "POST",
-            "/auth/login",
+            "/ord-manage/auth/login",
             json!({"username":format!(" {} ", username.to_uppercase()), "password":"a long test password"}),
             None,
         )
@@ -923,7 +956,7 @@ mod tests {
             .unwrap();
         sqlx::query("UPDATE sessions SET expires_at = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 DAY) WHERE user_id = ?").bind(id).execute(&pool).await.unwrap();
         assert_eq!(
-            request(&app, "GET", "/auth/me", json!({}), Some(cookie))
+            request(&app, "GET", "/ord-manage/auth/me", json!({}), Some(cookie))
                 .await
                 .0,
             StatusCode::UNAUTHORIZED

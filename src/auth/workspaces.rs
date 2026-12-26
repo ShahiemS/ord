@@ -106,27 +106,32 @@ pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
-        .route("/workspaces", get(list))
-        .route("/workspaces/new", get(new_workspace))
-        .route("/workspaces/{id}", get(show))
-        .route("/workspaces/{id}/edit", get(edit_page))
-        .route("/workspaces/{id}/favicon", get(favicon))
+        .route("/ord-manage/workspaces", get(list))
+        .route("/ord-manage/workspaces/new", get(new_workspace))
+        .route("/ord-manage/workspaces/{id}", get(show))
+        .route("/ord-manage/workspaces/{id}/edit", get(edit_page))
+        .route("/ord-manage/workspaces/{id}/favicon", get(favicon))
 }
 
 pub(super) struct WorkspaceSummary {
     pub(super) id: u64,
     pub(super) title: String,
+    pub(super) domain: String,
 }
 
 pub(super) async fn current_workspace(state: &AppState, user_id: u64) -> Option<WorkspaceSummary> {
-    sqlx::query("SELECT w.id, w.site_title FROM workspaces w JOIN users u ON u.current_workspace_id = w.id WHERE u.id = ? AND w.owner_id = ?")
+    sqlx::query("SELECT w.id, w.site_title, w.domain FROM workspaces w JOIN users u ON u.current_workspace_id = w.id WHERE u.id = ? AND w.owner_id = ?")
         .bind(user_id)
         .bind(user_id)
         .fetch_optional(&state.pool)
         .await
         .ok()
         .flatten()
-        .map(|row| WorkspaceSummary { id: row.get("id"), title: row.get("site_title") })
+        .map(|row| WorkspaceSummary {
+            id: row.get("id"),
+            title: row.get("site_title"),
+            domain: row.get("domain"),
+        })
 }
 
 async fn set_current_workspace(state: &AppState, user_id: u64, workspace_id: Option<u64>) -> bool {
@@ -252,7 +257,9 @@ fn normalize_favicon(bytes: Vec<u8>) -> Result<Vec<u8>, &'static str> {
 async fn authenticated(state: &AppState, headers: &HeaderMap) -> Result<User, Response> {
     match super::me(State(state.clone()), headers.clone()).await {
         Ok(Json(user)) => Ok(user),
-        Err(error) if error.0 == StatusCode::UNAUTHORIZED => Err(web::redirect(headers, "/login")),
+        Err(error) if error.0 == StatusCode::UNAUTHORIZED => {
+            Err(web::redirect(headers, "/ord-manage/login"))
+        }
         Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR.into_response()),
     }
 }
@@ -324,8 +331,8 @@ fn form(
     let domain = web::escape(&input.domain);
     let title = web::escape(&input.site_title);
     let action = input.workspace_id.map_or_else(
-        || "/workspaces/new".into(),
-        |id| format!("/workspaces/{id}/edit"),
+        || "/ord-manage/workspaces/new".into(),
+        |id| format!("/ord-manage/workspaces/{id}/edit"),
     );
     let (eyebrow, heading, intro, submit, favicon_hint) = if input.workspace_id.is_some() {
         (
@@ -397,7 +404,7 @@ fn form(
         })
         .collect::<String>();
     format!(
-        r##"<section class="card w-full" id="workspace-form" aria-labelledby="site-heading"><p class="eyebrow">{eyebrow}</p><h1 id="site-heading">{heading}</h1><p class="intro">{intro}</p>{error}<form method="post" action="{action}" enctype="multipart/form-data" hx-post="{action}" hx-encoding="multipart/form-data" hx-target="#workspace-form" hx-swap="outerHTML" hx-disabled-elt="find button[type='submit']" hx-history="false"><input type="hidden" name="csrf" value="{token}"><label for="site-domain">Domain</label><input class="text-[18px]" id="site-domain" name="domain" value="{domain}" placeholder="example.com" maxlength="253" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="domain-help" required><p class="field-hint" id="domain-help">Domain only, without https:// or a path.</p><label for="site-title">Site title</label><input class="text-[18px]" id="site-title" name="site_title" value="{title}" maxlength="120" required><label for="site-favicon">Favicon <span class="font-normal text-slate-500">(optional)</span></label><input class="site-file" id="site-favicon" type="file" name="favicon" accept="image/png,image/x-icon,image/vnd.microsoft.icon,.png,.ico" aria-describedby="favicon-help"><p class="field-hint" id="favicon-help">PNG or ICO, up to 64 KB and 256 × 256 pixels. Files are validated and converted to PNG.{favicon_hint}</p><label for="site-timezone">Timezone</label><select class="site-select" id="site-timezone" name="timezone" required>{timezones}</select><label for="site-date-format">Date format</label><select class="site-select" id="site-date-format" name="date_format" required>{date_formats}</select><label for="site-time-format">Time format</label><select class="site-select" id="site-time-format" name="time_format" required>{time_formats}</select><p class="field-hint">Entry timestamps use these formats and this workspace’s timezone. Month names and AM/PM are displayed in English.</p><label for="site-language">Site language</label><select class="site-select" id="site-language" name="site_language" required>{languages}</select><label for="site-homepage">Homepage <span class="font-normal text-slate-500">(optional)</span></label><select class="site-select" id="site-homepage" name="homepage"><option value="">No homepage</option>{homepage}</select><p class="field-hint" id="homepage-help">The published entry shown at your domain’s root, such as example.com/. Publish an entry first to list it here.</p><div class="content-checkbox mt-6"><input type="checkbox" id="site-noindex" name="noindex" value="1" aria-describedby="noindex-help"{noindex}><label class="m-0" for="site-noindex">Hide this site from search engines</label></div><p class="field-hint" id="noindex-help">Adds a noindex tag to public pages so search engines won’t list them.</p><button class="primary text-[18px]" type="submit">{submit}</button><p class="alternate"><a href="/workspaces">Back to workspaces</a></p></form></section>"##
+        r##"<section class="card w-full" id="workspace-form" aria-labelledby="site-heading"><p class="eyebrow">{eyebrow}</p><h1 id="site-heading">{heading}</h1><p class="intro">{intro}</p>{error}<form method="post" action="{action}" enctype="multipart/form-data" hx-post="{action}" hx-encoding="multipart/form-data" hx-target="#workspace-form" hx-swap="outerHTML" hx-disabled-elt="find button[type='submit']" hx-history="false"><input type="hidden" name="csrf" value="{token}"><label for="site-domain">Domain</label><input class="text-[18px]" id="site-domain" name="domain" value="{domain}" placeholder="example.com" maxlength="253" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="domain-help" required><p class="field-hint" id="domain-help">Domain only, without https:// or a path.</p><label for="site-title">Site title</label><input class="text-[18px]" id="site-title" name="site_title" value="{title}" maxlength="120" required><label for="site-favicon">Favicon <span class="font-normal text-slate-500">(optional)</span></label><input class="site-file" id="site-favicon" type="file" name="favicon" accept="image/png,image/x-icon,image/vnd.microsoft.icon,.png,.ico" aria-describedby="favicon-help"><p class="field-hint" id="favicon-help">PNG or ICO, up to 64 KB and 256 × 256 pixels. Files are validated and converted to PNG.{favicon_hint}</p><label for="site-timezone">Timezone</label><select class="site-select" id="site-timezone" name="timezone" required>{timezones}</select><label for="site-date-format">Date format</label><select class="site-select" id="site-date-format" name="date_format" required>{date_formats}</select><label for="site-time-format">Time format</label><select class="site-select" id="site-time-format" name="time_format" required>{time_formats}</select><p class="field-hint">Entry timestamps use these formats and this workspace’s timezone. Month names and AM/PM are displayed in English.</p><label for="site-language">Site language</label><select class="site-select" id="site-language" name="site_language" required>{languages}</select><label for="site-homepage">Homepage <span class="font-normal text-slate-500">(optional)</span></label><select class="site-select" id="site-homepage" name="homepage"><option value="">No homepage</option>{homepage}</select><p class="field-hint" id="homepage-help">The published entry shown at your domain’s root, such as example.com/. Publish an entry first to list it here.</p><div class="content-checkbox mt-6"><input type="checkbox" id="site-noindex" name="noindex" value="1" aria-describedby="noindex-help"{noindex}><label class="m-0" for="site-noindex">Hide this site from search engines</label></div><p class="field-hint" id="noindex-help">Adds a noindex tag to public pages so search engines won’t list them.</p><button class="primary text-[18px]" type="submit">{submit}</button><p class="alternate"><a href="/ord-manage/workspaces">Back to workspaces</a></p></form></section>"##
     )
 }
 
@@ -770,7 +777,7 @@ async fn save(
         Ok(result) => web::redirect(
             &headers,
             &format!(
-                "/workspaces/{}",
+                "/ord-manage/workspaces/{}",
                 workspace_id.unwrap_or(result.last_insert_id())
             ),
         ),
@@ -818,7 +825,9 @@ async fn list(State(state): State<AppState>, headers: HeaderMap) -> Response {
         let title = web::escape(row.get::<&str, _>("site_title"));
         let domain = web::escape(row.get::<&str, _>("domain"));
         let icon = if row.get::<i32, _>("has_icon") != 0 {
-            format!(r#"<img src="/workspaces/{id}/favicon" width="32" height="32" alt="">"#)
+            format!(
+                r#"<img src="/ord-manage/workspaces/{id}/favicon" width="32" height="32" alt="">"#
+            )
         } else {
             "<span class=\"workspace-avatar\">O</span>".into()
         };
@@ -829,13 +838,13 @@ async fn list(State(state): State<AppState>, headers: HeaderMap) -> Response {
             ""
         };
         let current = if active { " aria-current=\"page\"" } else { "" };
-        cards.push_str(&format!(r#"<a class="card site-card" href="/workspaces/{id}"{current}>{icon}<div class="min-w-0"><h2>{title}</h2><p>{domain}</p></div>{marker}<span class="site-open">Open →</span></a>"#));
+        cards.push_str(&format!(r#"<a class="card site-card" href="/ord-manage/workspaces/{id}"{current}>{icon}<div class="min-w-0"><h2>{title}</h2><p>{domain}</p></div>{marker}<span class="site-open">Open →</span></a>"#));
     }
     if cards.is_empty() {
         cards = "<section class=\"card\"><h2>No workspaces yet</h2><p>Add your first site to get started.</p></section>".into();
     }
     let body = format!(
-        r#"<section class="dashboard"><div class="dashboard-heading"><div><p class="eyebrow">YOUR SITES</p><h1>Workspaces</h1><p class="intro">Choose a site or create a new workspace.</p></div><a class="site-action" href="/workspaces/new">+ Add workspace</a></div><div class="grid gap-4">{cards}</div></section>"#
+        r#"<section class="dashboard"><div class="dashboard-heading"><div><p class="eyebrow">YOUR SITES</p><h1>Workspaces</h1><p class="intro">Choose a site or create a new workspace.</p></div><a class="site-action" href="/ord-manage/workspaces/new">+ Add workspace</a></div><div class="grid gap-4">{cards}</div></section>"#
     );
     render(&state, &headers, &user, "Workspaces", &body, StatusCode::OK).await
 }
@@ -889,7 +898,7 @@ async fn show(
     );
     let icon = if row.get::<i32, _>("has_icon") != 0 {
         format!(
-            r#"<img src="/workspaces/{id}/favicon" width="40" height="40" alt="Site favicon" class="mb-5">"#
+            r#"<img src="/ord-manage/workspaces/{id}/favicon" width="40" height="40" alt="Site favicon" class="mb-5">"#
         )
     } else {
         String::new()
@@ -900,7 +909,7 @@ async fn show(
         "Allowed"
     };
     let body = format!(
-        r#"<section class="card w-full">{icon}<p class="eyebrow">WORKSPACE</p><h1>{title}</h1><p class="message success" role="status">This is now your active workspace. Hosting and DNS are configured separately.</p><div class="content-actions"><a class="site-action" href="/workspaces/{id}/edit">Edit workspace</a></div><dl><dt>Domain</dt><dd>{domain}</dd><dt>Site title</dt><dd>{title}</dd><dt>Timezone</dt><dd>{timezone}</dd><dt>Date format</dt><dd>{date_format}</dd><dt>Time format</dt><dd>{time_format}</dd><dt>Site language</dt><dd>{language}</dd><dt>Search indexing</dt><dd>{indexing}</dd></dl><p class="alternate"><a href="/workspaces">Switch workspace</a> · <a href="/workspaces/new">Add another site</a></p></section>"#
+        r#"<section class="card w-full">{icon}<p class="eyebrow">WORKSPACE</p><h1>{title}</h1><p class="message success" role="status">This is now your active workspace. Hosting and DNS are configured separately.</p><div class="content-actions"><a class="site-action" href="/ord-manage/workspaces/{id}/edit">Edit workspace</a></div><dl><dt>Domain</dt><dd>{domain}</dd><dt>Site title</dt><dd>{title}</dd><dt>Timezone</dt><dd>{timezone}</dd><dt>Date format</dt><dd>{date_format}</dd><dt>Time format</dt><dd>{time_format}</dd><dt>Site language</dt><dd>{language}</dd><dt>Search indexing</dt><dd>{indexing}</dd></dl><p class="alternate"><a href="/ord-manage/workspaces">Switch workspace</a> · <a href="/ord-manage/workspaces/new">Add another site</a></p></section>"#
     );
     render(
         &state,
@@ -1127,7 +1136,7 @@ mod tests {
         super::super::initialize(&pool).await.unwrap();
         let app = super::super::router(pool.clone(), true).await.unwrap();
         assert_eq!(
-            request(&app, "GET", "/workspaces", vec![], "", "", false)
+            request(&app, "GET", "/ord-manage/workspaces", vec![], "", "", false)
                 .await
                 .0,
             StatusCode::SEE_OTHER
@@ -1140,7 +1149,7 @@ mod tests {
                 request(
                     &app,
                     "POST",
-                    "/auth/register",
+                    "/ord-manage/auth/register",
                     registration.into_bytes(),
                     "",
                     "application/json",
@@ -1155,7 +1164,7 @@ mod tests {
             let (status, headers, _) = request(
                 &app,
                 "POST",
-                "/auth/login",
+                "/ord-manage/auth/login",
                 login.into_bytes(),
                 "",
                 "application/json",
@@ -1164,8 +1173,16 @@ mod tests {
             .await;
             assert_eq!(status, StatusCode::OK);
             let session = cookie(&headers, "ord_session");
-            let (status, headers, body) =
-                request(&app, "GET", "/workspaces/new", vec![], &session, "", false).await;
+            let (status, headers, body) = request(
+                &app,
+                "GET",
+                "/ord-manage/workspaces/new",
+                vec![],
+                &session,
+                "",
+                false,
+            )
+            .await;
             assert_eq!(status, StatusCode::OK);
             assert!(String::from_utf8_lossy(&body).contains("Site language"));
             let csrf = cookie(&headers, "__Host-ord_csrf");
@@ -1190,7 +1207,7 @@ mod tests {
             request(
                 &app,
                 "POST",
-                "/workspaces/new",
+                "/ord-manage/workspaces/new",
                 multipart(&invalid, None),
                 cookies,
                 content_type,
@@ -1212,7 +1229,7 @@ mod tests {
                 request(
                     &app,
                     "POST",
-                    "/workspaces/new",
+                    "/ord-manage/workspaces/new",
                     multipart(&invalid, None),
                     cookies,
                     content_type,
@@ -1229,7 +1246,7 @@ mod tests {
             request(
                 &app,
                 "POST",
-                "/workspaces/new",
+                "/ord-manage/workspaces/new",
                 multipart(&unknown, None),
                 cookies,
                 content_type,
@@ -1243,7 +1260,7 @@ mod tests {
             request(
                 &app,
                 "POST",
-                "/workspaces/new",
+                "/ord-manage/workspaces/new",
                 multipart(&fields, Some(b"<svg/>")),
                 cookies,
                 content_type,
@@ -1256,7 +1273,7 @@ mod tests {
         let (status, _, body) = request(
             &app,
             "POST",
-            "/workspaces/new",
+            "/ord-manage/workspaces/new",
             multipart(&fields, Some(&vec![0; MAX_FAVICON + 1])),
             cookies,
             content_type,
@@ -1282,7 +1299,7 @@ mod tests {
         let (status, headers, body) = request(
             &app,
             "POST",
-            "/workspaces/new",
+            "/ord-manage/workspaces/new",
             multipart(&fields, Some(&valid_png)),
             cookies,
             content_type,
@@ -1318,14 +1335,22 @@ mod tests {
                 StatusCode::NOT_FOUND
             );
         }
-        let (_, _, body) =
-            request(&app, "GET", "/workspaces", vec![], &users[1].1, "", false).await;
+        let (_, _, body) = request(
+            &app,
+            "GET",
+            "/ord-manage/workspaces",
+            vec![],
+            &users[1].1,
+            "",
+            false,
+        )
+        .await;
         assert!(!String::from_utf8_lossy(&body).contains("A test site"));
         assert_eq!(
             request(
                 &app,
                 "POST",
-                "/workspaces/new",
+                "/ord-manage/workspaces/new",
                 multipart(&fields, None),
                 cookies,
                 content_type,
@@ -1342,7 +1367,7 @@ mod tests {
             request(
                 &app,
                 "POST",
-                "/workspaces/new",
+                "/ord-manage/workspaces/new",
                 multipart(&upper, None),
                 cookies,
                 content_type,
@@ -1352,8 +1377,16 @@ mod tests {
             .0,
             StatusCode::CONFLICT
         );
-        let (status, _, body) =
-            request(&app, "GET", "/workspaces", vec![], cookies, "", false).await;
+        let (status, _, body) = request(
+            &app,
+            "GET",
+            "/ord-manage/workspaces",
+            vec![],
+            cookies,
+            "",
+            false,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         assert!(String::from_utf8_lossy(&body).contains("A test site"));
         let mut other_domain = fields;
@@ -1362,7 +1395,7 @@ mod tests {
         let (status, headers, _) = request(
             &app,
             "POST",
-            "/workspaces/new",
+            "/ord-manage/workspaces/new",
             multipart(&other_domain, None),
             cookies,
             content_type,
@@ -1407,14 +1440,23 @@ mod tests {
         .unwrap();
         assert_ne!(first_id, second_id);
         // Dashboard and the workspace list reflect the active workspace.
-        let (_, _, body) = request(&app, "GET", "/", vec![], cookies, "", false).await;
+        let (_, _, body) = request(&app, "GET", "/ord-manage/", vec![], cookies, "", false).await;
         let html = String::from_utf8_lossy(&body);
         assert!(html.contains("ACTIVE WORKSPACE"));
         assert!(html.contains("A test site"));
-        let (_, _, body) = request(&app, "GET", "/workspaces", vec![], cookies, "", false).await;
+        let (_, _, body) = request(
+            &app,
+            "GET",
+            "/ord-manage/workspaces",
+            vec![],
+            cookies,
+            "",
+            false,
+        )
+        .await;
         assert!(String::from_utf8_lossy(&body).contains("workspace-active-label"));
         // Switching back to the first workspace updates the selection.
-        let first_location = format!("/workspaces/{first_id}");
+        let first_location = format!("/ord-manage/workspaces/{first_id}");
         let (status, _, _) =
             request(&app, "GET", &first_location, vec![], cookies, "", false).await;
         assert_eq!(status, StatusCode::OK);
@@ -1618,7 +1660,8 @@ mod tests {
             .unwrap();
         assert_ne!(icon, old_icon);
         assert!(icon.starts_with(b"\x89PNG"));
-        let (_, _, body) = request(&edit_app, "GET", "/", vec![], cookies, "", false).await;
+        let (_, _, body) =
+            request(&edit_app, "GET", "/ord-manage/", vec![], cookies, "", false).await;
         assert!(String::from_utf8_lossy(&body).contains("Updated workspace"));
         for (name, _, _) in users {
             sqlx::query("DELETE FROM users WHERE username = ?")

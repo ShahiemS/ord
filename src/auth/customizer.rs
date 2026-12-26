@@ -15,7 +15,7 @@ const MAX_FIELDS: i64 = 32;
 
 fn failure(status: StatusCode, message: &str) -> Response {
     (status, Html(web::document("Customizer", "workspace-page", &format!(
-        r#"<main><section class="card w-full"><h1>Customizer</h1><p class="message error" role="alert">{}</p><p><a href="/customizer">Back to the customizer</a></p></section></main>"#, web::escape(message)
+        r#"<main><section class="card w-full"><h1>Customizer</h1><p class="message error" role="alert">{}</p><p><a href="/ord-manage/customizer">Back to the customizer</a></p></section></main>"#, web::escape(message)
     )))).into_response()
 }
 
@@ -39,10 +39,10 @@ pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
-        .route("/customizer", get(show).post(save))
-        .route("/customizer/fields", post(add_field))
+        .route("/ord-manage/customizer", get(show).post(save))
+        .route("/ord-manage/customizer/fields", post(add_field))
         .route(
-            "/customizer/fields/{id}/delete",
+            "/ord-manage/customizer/fields/{id}/delete",
             get(confirm_delete_field).post(delete_field),
         )
         .layer(DefaultBodyLimit::max(262144))
@@ -131,7 +131,7 @@ async fn show(
             .find(|(code, _)| *code == field.kind)
             .map_or("Unknown", |(_, label)| *label);
         rows.push_str(&format!(
-            r#"<li class="collection-field"><div class="collection-field-name"><strong>{label}</strong><code>{{{{site:{}}}}}</code></div><span class="collection-field-kind">{kind}</span><a class="collection-icon-delete" href="/customizer/fields/{}/delete" aria-label="Delete field: {label}" title="Delete field"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg></a></li>"#,
+            r#"<li class="collection-field"><div class="collection-field-name"><strong>{label}</strong><code>{{{{site:{}}}}}</code></div><span class="collection-field-kind">{kind}</span><a class="collection-icon-delete" href="/ord-manage/customizer/fields/{}/delete" aria-label="Delete field: {label}" title="Delete field"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg></a></li>"#,
             web::escape(&field.key),
             field.id
         ));
@@ -148,7 +148,7 @@ async fn show(
         r#"<section class="card collection-fields-card"><div class="collection-fields-heading"><div><h2>Custom fields <span class="collection-field-count">0 / 32</span></h2><p>Site-wide values your theme renders with <code>{{site:key}}</code>.</p></div></div><ul class="collection-field-list"><li class="collection-fields-empty"><span class="collection-empty-icon"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8M8 15h4"/></svg></span><h3>No custom fields yet</h3><p>Add a field for a tagline, a footer note, or anything every page should share.</p></li></ul></section>"#.to_owned()
     } else {
         format!(
-            r#"<section class="card collection-fields-card"><div class="collection-fields-heading"><div><h2>Custom fields <span class="collection-field-count">{} / {MAX_FIELDS}</span></h2><p>Site-wide values your theme renders with <code>{{{{site:key}}}}</code>.</p></div></div><ul class="collection-field-list">{rows}</ul><form method="post" action="/customizer">{hidden}{inputs}<button class="primary" type="submit"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>Save fields</button></form></section>"#,
+            r#"<section class="card collection-fields-card"><div class="collection-fields-heading"><div><h2>Custom fields <span class="collection-field-count">{} / {MAX_FIELDS}</span></h2><p>Site-wide values your theme renders with <code>{{{{site:key}}}}</code>.</p></div></div><ul class="collection-field-list">{rows}</ul><form method="post" action="/ord-manage/customizer">{hidden}{inputs}<button class="primary" type="submit"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>Save fields</button></form></section>"#,
             custom.len()
         )
     };
@@ -160,7 +160,7 @@ async fn show(
         format!(
             r#"<section class="card collection-settings-panel" aria-labelledby="add-site-field-heading">
 <div class="collection-panel-heading"><span class="collection-panel-icon"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M12 8v8M8 12h8"/></svg></span><div><h2 id="add-site-field-heading">Add field</h2><p>Reusable in every template.</p></div></div>
-<form method="post" action="/customizer/fields" data-field-builder>{hidden}
+<form method="post" action="/ord-manage/customizer/fields" data-field-builder>{hidden}
 <div class="collection-form-field"><label for="site-field-label">Field label</label><input id="site-field-label" name="label" maxlength="100" placeholder="e.g. Footer note" required></div>
 <div class="collection-form-field"><label for="site-field-key">Field key</label><input class="collection-code-input" id="site-field-key" name="key" maxlength="64" pattern="[a-z][a-z0-9_]*" placeholder="Generated from label" aria-describedby="site-field-key-hint"><p class="field-hint" id="site-field-key-hint">Generated automatically from the label. You can edit it if needed.</p></div>
 <div class="collection-form-field"><label for="site-field-kind">Field type</label><select class="site-select" id="site-field-kind" name="kind">{options}</select></div>
@@ -173,8 +173,8 @@ async fn show(
     };
     let body = format!(
         r#"<section class="dashboard menu-overview">
-<div class="menu-overview-heading"><div><p class="eyebrow">DESIGN</p><h1>Customizer</h1><p class="menu-overview-description">Site-wide values the active theme renders with <code>{{{{site:key}}}}</code>, such as <code>{{{{site:logo}}}}</code>.</p></div><div class="menu-overview-actions"><a class="collection-secondary-action" href="/themes">Themes</a></div></div>{notice}
-<div class="menu-overview-layout"><div class="menu-editor-main"><section class="card"><h2>Site identity</h2><p class="field-hint mt-4">The default logo for your templates, e.g. <code>&lt;img src="{{{{site:logo}}}}" alt="{{{{site_title}}}}"&gt;</code>.</p><form method="post" action="/customizer">{hidden}{logo_input}<button class="site-action mt-4" type="submit">Save logo</button></form></section>{fields_card}</div>
+<div class="menu-overview-heading"><div><p class="eyebrow">DESIGN</p><h1>Customizer</h1><p class="menu-overview-description">Site-wide values the active theme renders with <code>{{{{site:key}}}}</code>, such as <code>{{{{site:logo}}}}</code>.</p></div><div class="menu-overview-actions"><a class="collection-secondary-action" href="/ord-manage/themes">Themes</a></div></div>{notice}
+<div class="menu-overview-layout"><div class="menu-editor-main"><section class="card"><h2>Site identity</h2><p class="field-hint mt-4">The default logo for your templates, e.g. <code>&lt;img src="{{{{site:logo}}}}" alt="{{{{site_title}}}}"&gt;</code>.</p><form method="post" action="/ord-manage/customizer">{hidden}{logo_input}<button class="site-action mt-4" type="submit">Save logo</button></form></section>{fields_card}</div>
 <aside class="collection-settings-sidebar" aria-label="Custom field settings">{builder}</aside></div></section>{picker}<script src="/assets/content.js" defer></script>"#,
         picker = content::media_picker_dialog()
     );
@@ -234,7 +234,7 @@ async fn save(
                 .await,
         )?;
     }
-    Ok(web::redirect(&headers, "/customizer?saved=1"))
+    Ok(web::redirect(&headers, "/ord-manage/customizer?saved=1"))
 }
 
 async fn add_field(
@@ -293,7 +293,7 @@ async fn add_field(
         ));
     }
     database(result)?;
-    Ok(web::redirect(&headers, "/customizer"))
+    Ok(web::redirect(&headers, "/ord-manage/customizer"))
 }
 
 async fn load_field(state: &AppState, ctx: &Context, id: u64) -> Result<SiteField, Response> {
@@ -324,7 +324,7 @@ async fn confirm_delete_field(
     let name = web::escape(&field.label);
     let hidden = hidden(&state, &headers, &ctx);
     let body = format!(
-        r#"<section class="card w-full"><p class="eyebrow">DELETE FIELD</p><h1>Delete “{name}”?</h1><p class="intro">Templates rendering <code>{{{{site:{}}}}}</code> will show nothing in its place. This cannot be undone.</p><form method="post" action="/customizer/fields/{id}/delete">{hidden}<button class="primary entry-delete-confirm" type="submit">Delete field</button></form><p class="alternate"><a href="/customizer">Cancel</a></p></section>"#,
+        r#"<section class="card w-full"><p class="eyebrow">DELETE FIELD</p><h1>Delete “{name}”?</h1><p class="intro">Templates rendering <code>{{{{site:{}}}}}</code> will show nothing in its place. This cannot be undone.</p><form method="post" action="/ord-manage/customizer/fields/{id}/delete">{hidden}<button class="primary entry-delete-confirm" type="submit">Delete field</button></form><p class="alternate"><a href="/ord-manage/customizer">Cancel</a></p></section>"#,
         web::escape(&field.key)
     );
     Ok(page(
@@ -360,5 +360,5 @@ async fn delete_field(
             .execute(&state.pool)
             .await,
     )?;
-    Ok(web::redirect(&headers, "/customizer?deleted=1"))
+    Ok(web::redirect(&headers, "/ord-manage/customizer?deleted=1"))
 }

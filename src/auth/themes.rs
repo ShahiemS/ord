@@ -196,10 +196,10 @@ pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
-        .route("/themes", get(list))
-        .route("/themes/{slug}", get(show))
-        .route("/themes/{slug}/activate", post(activate))
-        .route("/themes/{slug}/rename", post(rename))
+        .route("/ord-manage/themes", get(list))
+        .route("/ord-manage/themes/{slug}", get(show))
+        .route("/ord-manage/themes/{slug}/activate", post(activate))
+        .route("/ord-manage/themes/{slug}/rename", post(rename))
         .route("/themes/{slug}/style.css", get(stylesheet))
 }
 
@@ -410,13 +410,13 @@ pub(super) async fn context(state: &AppState, headers: &HeaderMap) -> Result<Con
     let user = match super::me(State(state.clone()), headers.clone()).await {
         Ok(Json(user)) => user,
         Err(error) if error.0 == StatusCode::UNAUTHORIZED => {
-            return Err(web::redirect(headers, "/login"));
+            return Err(web::redirect(headers, "/ord-manage/login"));
         }
         Err(_) => return Err(StatusCode::INTERNAL_SERVER_ERROR.into_response()),
     };
     let site = workspaces::current_workspace(state, user.id)
         .await
-        .ok_or_else(|| web::redirect(headers, "/workspaces"))?;
+        .ok_or_else(|| web::redirect(headers, "/ord-manage/workspaces"))?;
     Ok(Context {
         user,
         workspace_id: site.id,
@@ -425,7 +425,7 @@ pub(super) async fn context(state: &AppState, headers: &HeaderMap) -> Result<Con
 
 pub(super) fn failure(status: StatusCode, message: &str) -> Response {
     (status, Html(web::document("Themes", "workspace-page", &format!(
-        r#"<main><section class="card w-full"><h1>Themes</h1><p class="message error" role="alert">{}</p><p><a href="/themes">Back to themes</a></p></section></main>"#, web::escape(message)
+        r#"<main><section class="card w-full"><h1>Themes</h1><p class="message error" role="alert">{}</p><p><a href="/ord-manage/themes">Back to themes</a></p></section></main>"#, web::escape(message)
     )))).into_response()
 }
 
@@ -509,7 +509,7 @@ async fn list(State(state): State<AppState>, headers: HeaderMap) -> PageResult {
         } else {
             ""
         };
-        cards.push_str(&format!(r#"<a class="card site-card" href="/themes/{slug_escaped}"><span class="workspace-avatar">T</span><div class="min-w-0"><h2>{name}</h2><p>{slug_escaped}</p></div>{active_badge}<span class="site-open">Open →</span></a>"#));
+        cards.push_str(&format!(r#"<a class="card site-card" href="/ord-manage/themes/{slug_escaped}"><span class="workspace-avatar">T</span><div class="min-w-0"><h2>{name}</h2><p>{slug_escaped}</p></div>{active_badge}<span class="site-open">Open →</span></a>"#));
     }
     if cards.is_empty() {
         cards = "<section class=\"card\"><h2>No themes installed</h2><p>Add a folder to the <code>themes/</code> directory with <code>page.html</code>, <code>post.html</code>, and optional <code>header.html</code>, <code>footer.html</code>, and <code>style.css</code> files.</p></section>".into();
@@ -521,7 +521,7 @@ async fn list(State(state): State<AppState>, headers: HeaderMap) -> PageResult {
     };
     let path = web::escape(&dir().display().to_string());
     let body = format!(
-        r#"<section class="dashboard"><div class="dashboard-heading"><div><p class="eyebrow">DESIGN</p><h1>Themes</h1><p class="intro">Themes are folders in <code>{path}</code>. Copy the <code>classic</code> theme to create your own.</p></div><a class="site-action" href="/customizer">Customizer</a></div><div class="grid gap-4">{cards}</div>{note}</section>"#
+        r#"<section class="dashboard"><div class="dashboard-heading"><div><p class="eyebrow">DESIGN</p><h1>Themes</h1><p class="intro">Themes are folders in <code>{path}</code>. Copy the <code>classic</code> theme to create your own.</p></div><a class="site-action" href="/ord-manage/customizer">Customizer</a></div><div class="grid gap-4">{cards}</div>{note}</section>"#
     );
     Ok(page(&state, &headers, &ctx, "Themes", &body, StatusCode::OK).await)
 }
@@ -548,11 +548,11 @@ async fn show(
     let is_active = active.as_deref() == Some(slug.as_str());
     let activate = if is_active {
         format!(
-            r#"<form method="post" action="/themes/{slug_escaped}/activate">{hidden}<input type="hidden" name="theme" value=""><button class="secondary" type="submit">Deactivate</button></form>"#
+            r#"<form method="post" action="/ord-manage/themes/{slug_escaped}/activate">{hidden}<input type="hidden" name="theme" value=""><button class="secondary" type="submit">Deactivate</button></form>"#
         )
     } else {
         format!(
-            r#"<form method="post" action="/themes/{slug_escaped}/activate">{hidden}<input type="hidden" name="theme" value="{slug_escaped}"><button class="site-action" type="submit">Activate theme</button></form>"#
+            r#"<form method="post" action="/ord-manage/themes/{slug_escaped}/activate">{hidden}<input type="hidden" name="theme" value="{slug_escaped}"><button class="site-action" type="submit">Activate theme</button></form>"#
         )
     };
     let badge = if is_active {
@@ -598,9 +598,9 @@ async fn show(
     let path = web::escape(&theme_dir(&slug).display().to_string());
     let body = format!(
         r#"<section class="dashboard menu-overview">
-<div class="menu-overview-heading"><div><p class="eyebrow">THEME</p><h1>{name}{badge}</h1><p class="menu-overview-description"><code>{path}</code></p></div><div class="menu-overview-actions"><a class="collection-secondary-action" href="/customizer">Customizer</a>{activate}</div></div>{notice}
-<div class="menu-overview-layout"><div class="menu-editor-main"><section class="card"><h2>Files</h2><ul class="content-fields">{files}</ul><p class="field-hint mt-4">Edit these files on disk to change the theme. Templates support <code>{{{{title}}}}</code>, <code>{{{{site_title}}}}</code>, <code>{{{{content}}}}</code>, <code>{{{{header}}}}</code>, <code>{{{{footer}}}}</code>, <code>{{{{stylesheet}}}}</code>, <code>{{{{language}}}}</code>, <code>{{{{slug}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{domain}}}}</code>, <code>{{{{robots}}}}</code>, and <code>{{{{field:key}}}}</code>. Render menus with <code>{{{{menu:slug}}}}</code>, loop sibling published entries with <code>{{{{#each entries}}}}…{{{{/each}}}}</code>. Rich text fields render their saved HTML through <code>{{{{field:key}}}}</code>. Site values from the <a href="/customizer">Customizer</a> render with <code>{{{{site:key}}}}</code>, such as <code>{{{{site:logo}}}}</code>.</p>{used_by}</section></div>
-<aside class="card menu-overview-theme" aria-labelledby="theme-rename-heading"><span class="menu-overview-theme-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg></span><h2 id="theme-rename-heading">Rename theme</h2><p>Shown in the theme list. Saved as the “Theme Name” header in <code>style.css</code>.</p><form method="post" action="/themes/{slug_escaped}/rename">{hidden}<label for="theme-name">Name</label><input id="theme-name" name="name" value="{name}" maxlength="80" required><button class="site-action mt-4" type="submit">Rename theme</button></form></aside></div></section>"#
+<div class="menu-overview-heading"><div><p class="eyebrow">THEME</p><h1>{name}{badge}</h1><p class="menu-overview-description"><code>{path}</code></p></div><div class="menu-overview-actions"><a class="collection-secondary-action" href="/ord-manage/customizer">Customizer</a>{activate}</div></div>{notice}
+<div class="menu-overview-layout"><div class="menu-editor-main"><section class="card"><h2>Files</h2><ul class="content-fields">{files}</ul><p class="field-hint mt-4">Edit these files on disk to change the theme. Templates support <code>{{{{title}}}}</code>, <code>{{{{site_title}}}}</code>, <code>{{{{content}}}}</code>, <code>{{{{header}}}}</code>, <code>{{{{footer}}}}</code>, <code>{{{{stylesheet}}}}</code>, <code>{{{{language}}}}</code>, <code>{{{{slug}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{domain}}}}</code>, <code>{{{{robots}}}}</code>, and <code>{{{{field:key}}}}</code>. Render menus with <code>{{{{menu:slug}}}}</code>, loop sibling published entries with <code>{{{{#each entries}}}}…{{{{/each}}}}</code>. Rich text fields render their saved HTML through <code>{{{{field:key}}}}</code>. Site values from the <a href="/ord-manage/customizer">Customizer</a> render with <code>{{{{site:key}}}}</code>, such as <code>{{{{site:logo}}}}</code>.</p>{used_by}</section></div>
+<aside class="card menu-overview-theme" aria-labelledby="theme-rename-heading"><span class="menu-overview-theme-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg></span><h2 id="theme-rename-heading">Rename theme</h2><p>Shown in the theme list. Saved as the “Theme Name” header in <code>style.css</code>.</p><form method="post" action="/ord-manage/themes/{slug_escaped}/rename">{hidden}<label for="theme-name">Name</label><input id="theme-name" name="name" value="{name}" maxlength="80" required><button class="site-action mt-4" type="submit">Rename theme</button></form></aside></div></section>"#
     );
     Ok(page(&state, &headers, &ctx, "Theme", &body, StatusCode::OK).await)
 }
@@ -651,7 +651,7 @@ async fn rename(
     })?;
     Ok(web::redirect(
         &headers,
-        &format!("/themes/{slug}?renamed=1"),
+        &format!("/ord-manage/themes/{slug}?renamed=1"),
     ))
 }
 
@@ -681,7 +681,10 @@ async fn activate(
             .execute(&state.pool)
             .await,
     )?;
-    Ok(web::redirect(&headers, &format!("/themes/{slug}")))
+    Ok(web::redirect(
+        &headers,
+        &format!("/ord-manage/themes/{slug}"),
+    ))
 }
 
 #[cfg(test)]

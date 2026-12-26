@@ -2,7 +2,7 @@ use super::{AppState, Login, Register, User, new_token};
 use axum::{
     Form, Json, Router,
     extract::{Query, Request, State},
-    http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::Next,
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
@@ -12,12 +12,13 @@ use std::collections::HashMap;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
-        .route("/", get(dashboard))
-        .route("/dashboard", get(dashboard))
-        .route("/account", get(account_page))
-        .route("/login", get(login_page))
-        .route("/register", get(register_page))
-        .route("/logout", post(logout))
+        .route("/ord-manage", get(dashboard))
+        .route("/ord-manage/", get(dashboard))
+        .route("/ord-manage/dashboard", get(dashboard))
+        .route("/ord-manage/account", get(account_page))
+        .route("/ord-manage/login", get(login_page))
+        .route("/ord-manage/register", get(register_page))
+        .route("/ord-manage/logout", post(logout))
         .merge(super::assets::routes())
 }
 
@@ -59,7 +60,7 @@ fn page(title: &str, content: &str) -> String {
         title,
         "workspace-page",
         &format!(
-            r#"<header class="site-header"><a class="brand" href="/"><img src="/assets/ord-logo.webp" width="114" height="38" alt="ORD"><span> / CMS</span></a><span class="header-note">Your content workspace</span></header><main>{content}</main><footer>ORD CMS <span>Simple by design.</span></footer>"#
+            r#"<header class="site-header"><a class="brand" href="/ord-manage/"><img src="/assets/ord-logo.webp" width="114" height="38" alt="ORD"><span> / CMS</span></a><span class="header-note">Your content workspace</span></header><main>{content}</main><footer>ORD CMS <span>Simple by design.</span></footer>"#
         ),
     )
 }
@@ -138,8 +139,8 @@ enum Kind {
 impl Kind {
     fn path(self) -> &'static str {
         match self {
-            Self::Login => "/login",
-            Self::Register => "/register",
+            Self::Login => "/ord-manage/login",
+            Self::Register => "/ord-manage/register",
         }
     }
     fn title(self) -> &'static str {
@@ -158,7 +159,7 @@ fn auth_page(kind: Kind, panel: &str) -> String {
     let content = format!(
         r#"<div class="auth-layout">
 <aside class="auth-story" aria-label="ORD">
-<a class="auth-brand" href="/login" aria-label="ORD home"><img src="/assets/ord-logo.webp" width="126" height="42" alt="ORD"><span>Content workspace</span></a>
+<a class="auth-brand" href="/ord-manage/login" aria-label="ORD home"><img src="/assets/ord-logo.webp" width="126" height="42" alt="ORD"><span>Content workspace</span></a>
 <div class="product-credit relative mt-auto hidden justify-end pt-8 min-[851px]:flex">
 <span class="text-white/70 text-xs flex flex-row items-center justify-end gap-1 whitespace-nowrap">
 <span>a product by</span>
@@ -167,7 +168,7 @@ fn auth_page(kind: Kind, panel: &str) -> String {
 </div>
 </aside>
 <div class="auth-main">
-<main class="auth-form-wrap"><div class="auth-form-content w-full max-w-[520px]"><nav class="auth-switch" aria-label="Account access"><a class="px-4 py-2.5 text-[16px] font-semibold" href="/login"{login_current}>Sign in</a><a class="px-4 py-2.5 text-[16px] font-semibold" href="/register"{register_current}>Create account</a></nav>{panel}</div></main>
+<main class="auth-form-wrap"><div class="auth-form-content w-full max-w-[520px]"><nav class="auth-switch" aria-label="Account access"><a class="px-4 py-2.5 text-[16px] font-semibold" href="/ord-manage/login"{login_current}>Sign in</a><a class="px-4 py-2.5 text-[16px] font-semibold" href="/ord-manage/register"{register_current}>Create account</a></nav>{panel}</div></main>
 <footer class="auth-footer"><span>© ORD CMS</span><span>Organize. Refine. Deliver</span></footer></div>
 </div>"#
     );
@@ -191,7 +192,7 @@ fn form_panel(
             "current-password",
             "",
             String::new(),
-            r#"New here? <a href="/register">Create an account</a>"#,
+            r#"New here? <a href="/ord-manage/register">Create an account</a>"#,
         ),
         Kind::Register => (
             "Start with the essentials. Make this space yours.",
@@ -202,7 +203,7 @@ fn form_panel(
                 r#"<label class="mt-5 mb-2 block text-[16px] font-semibold" for="username">Username</label><input class="h-14 w-full rounded-lg px-4 py-3 text-[18px]" id="username" name="username" autocomplete="username" value="{}" minlength="3" maxlength="32" pattern="[A-Za-z0-9_]+" aria-describedby="username-help" required><p class="field-hint mt-2 text-[14px] leading-relaxed" id="username-help">3–32 letters, numbers, or underscores.</p>"#,
                 escape(username)
             ),
-            r#"Already have an account? <a href="/login">Sign in</a>"#,
+            r#"Already have an account? <a href="/ord-manage/login">Sign in</a>"#,
         ),
     };
     let error = error
@@ -374,7 +375,7 @@ pub(super) async fn login(
     {
         Ok(result) => {
             let result = result.into_response();
-            let mut response = redirect(&headers, "/");
+            let mut response = redirect(&headers, "/ord-manage/");
             for value in result.headers().get_all(header::SET_COOKIE) {
                 response
                     .headers_mut()
@@ -422,7 +423,7 @@ pub(super) async fn register(
     )
     .await
     {
-        Ok(_) => redirect(&headers, "/login?registered=1"),
+        Ok(_) => redirect(&headers, "/ord-manage/login?registered=1"),
         Err(error) => form_response(
             &state,
             &headers,
@@ -568,7 +569,7 @@ fn dashboard_sidebar(
         } else {
             ""
         };
-        collection_links.push_str(&format!(r#"<a class="workspace-nav-item{active}" href="/content-types/{id}/entries"{current}>{content_icon}<span class="collection-nav-name">{name}</span></a>"#));
+        collection_links.push_str(&format!(r#"<a class="workspace-nav-item{active}" href="/ord-manage/content-types/{id}/entries"{current}>{content_icon}<span class="collection-nav-name">{name}</span></a>"#));
     }
     if !collection_links.is_empty() {
         collection_links =
@@ -576,11 +577,11 @@ fn dashboard_sidebar(
     }
     format!(
         r##"<aside id="dashboard-sidebar" class="workspace-sidebar" aria-label="Workspace sidebar">
-<div class="workspace-brand"><a href="/" aria-label="ORD dashboard"><img src="/assets/ord-logo.webp" width="124" height="42" alt="ORD"></a><button class="sidebar-close" type="button" data-sidebar-close aria-label="Close navigation">{}</button></div>
-<a class="workspace-switcher" href="/workspaces" title="Switch workspace"><span class="workspace-avatar">O</span><div><strong class="block text-white">{site_name}</strong><span>{site_subtext}</span></div></a>
-<nav aria-label="Main navigation"><p class="workspace-nav-label">Workspace</p><a class="workspace-nav-item{dashboard_active}" href="/"{dashboard_current}>{dashboard_icon}<span>Dashboard</span></a><a class="workspace-nav-item{account_active}" href="/account"{account_current}>{account_icon}<span>My account</span></a><a class="workspace-nav-item{sites_active}" href="/workspaces"{sites_current}>{dashboard_icon}<span>Workspaces</span></a><a class="workspace-nav-item{types_active}" href="/content-types"{types_current}>{content_icon}<span>Content types</span></a>{collection_links}<p class="workspace-nav-label mt-7">Manage website</p><a class="workspace-nav-item{media_active}" href="/media"{media_current}>{media_icon}<span>Media</span></a><a class="workspace-nav-item{themes_active}" href="/themes"{themes_current}>{themes_icon}<span>Themes</span></a><a class="workspace-nav-item{customizer_active}" href="/customizer"{customizer_current}>{customizer_icon}<span>Customizer</span></a><a class="workspace-nav-item{menus_active}" href="/menus"{menus_current}>{menus_icon}<span>Menus</span></a>{upcoming}</nav>
-<div class="workspace-sidebar-bottom"><a class="workspace-user" href="/account"><span class="workspace-avatar">{initial}</span><span><strong>{username}</strong><small>{email}</small></span></a>
-<form method="post" action="/logout" hx-post="/logout" hx-target="#logout-message" hx-disabled-elt="find button"><input type="hidden" name="csrf" value="{token}"><button class="workspace-nav-item sidebar-signout" type="submit">{}<span>Sign out</span></button><div id="logout-message" role="status"></div></form>
+<div class="workspace-brand"><a href="/ord-manage/" aria-label="ORD dashboard"><img src="/assets/ord-logo.webp" width="124" height="42" alt="ORD"></a><button class="sidebar-close" type="button" data-sidebar-close aria-label="Close navigation">{}</button></div>
+<a class="workspace-switcher" href="/ord-manage/workspaces" title="Switch workspace"><span class="workspace-avatar">O</span><div><strong class="block text-white">{site_name}</strong><span>{site_subtext}</span></div></a>
+<nav aria-label="Main navigation"><p class="workspace-nav-label">Workspace</p><a class="workspace-nav-item{dashboard_active}" href="/ord-manage/"{dashboard_current}>{dashboard_icon}<span>Dashboard</span></a><a class="workspace-nav-item{account_active}" href="/ord-manage/account"{account_current}>{account_icon}<span>My account</span></a><a class="workspace-nav-item{sites_active}" href="/ord-manage/workspaces"{sites_current}>{dashboard_icon}<span>Workspaces</span></a><a class="workspace-nav-item{types_active}" href="/ord-manage/content-types"{types_current}>{content_icon}<span>Content types</span></a>{collection_links}<p class="workspace-nav-label mt-7">Manage website</p><a class="workspace-nav-item{media_active}" href="/ord-manage/media"{media_current}>{media_icon}<span>Media</span></a><a class="workspace-nav-item{themes_active}" href="/ord-manage/themes"{themes_current}>{themes_icon}<span>Themes</span></a><a class="workspace-nav-item{customizer_active}" href="/ord-manage/customizer"{customizer_current}>{customizer_icon}<span>Customizer</span></a><a class="workspace-nav-item{menus_active}" href="/ord-manage/menus"{menus_current}>{menus_icon}<span>Menus</span></a>{upcoming}</nav>
+<div class="workspace-sidebar-bottom"><a class="workspace-user" href="/ord-manage/account"><span class="workspace-avatar">{initial}</span><span><strong>{username}</strong><small>{email}</small></span></a>
+<form method="post" action="/ord-manage/logout" hx-post="/ord-manage/logout" hx-target="#logout-message" hx-disabled-elt="find button"><input type="hidden" name="csrf" value="{token}"><button class="workspace-nav-item sidebar-signout" type="submit">{}<span>Sign out</span></button><div id="logout-message" role="status"></div></form>
 </div>
 </aside>"##,
         sidebar_icon("M6 6l12 12M18 6 6 18"),
@@ -623,11 +624,18 @@ pub(super) async fn workspace_content_for_collection(
         &collections,
         selected_collection,
     );
-    let username = escape(&user.username);
     let crumb = escape(crumb);
     let menu_icon = sidebar_icon("M4 6h16M4 12h16M4 18h16");
+    let open_site = site.map_or(String::new(), |site| {
+        let url = if site.domain.is_empty() {
+            format!("/sites/{}", site.id)
+        } else {
+            format!("https://{}/", site.domain)
+        };
+        format!(r#"<a class="workspace-top-user" href="{url}" target="_blank" rel="noopener noreferrer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7"/><path d="M8 7h9v9"/></svg>Open website</a>"#)
+    });
     format!(
-        r#"<div class="workspace-shell" hx-history="false">{sidebar}<button class="sidebar-backdrop" type="button" data-sidebar-close aria-label="Close navigation" hidden></button><div class="workspace-content"><header class="workspace-topbar"><button class="sidebar-toggle" type="button" data-sidebar-toggle aria-controls="dashboard-sidebar" aria-expanded="false" aria-label="Open navigation" hidden>{menu_icon}</button><span>Workspace <span class="breadcrumb-divider">/</span> <strong>{crumb}</strong></span><span class="workspace-top-user">{username}</span></header><main class="workspace-main">{body}<footer class="workspace-footer"><span>ORD CMS</span><div class="flex flex-wrap items-center justify-end gap-x-6 gap-y-2"><span>Organize. Refine. Deliver</span><a class="workspace-credit" href="https://www.thecodeoptimist.com" target="_blank" rel="noopener noreferrer">a product by <span>Codeoptimist</span><img src="/assets/codeoptimist.webp" width="14" height="17" alt=""></a></div></footer></main></div></div>"#
+        r#"<div class="workspace-shell" hx-history="false">{sidebar}<button class="sidebar-backdrop" type="button" data-sidebar-close aria-label="Close navigation" hidden></button><div class="workspace-content"><header class="workspace-topbar"><button class="sidebar-toggle" type="button" data-sidebar-toggle aria-controls="dashboard-sidebar" aria-expanded="false" aria-label="Open navigation" hidden>{menu_icon}</button><span>Workspace <span class="breadcrumb-divider">/</span> <strong>{crumb}</strong></span>{open_site}</header><main class="workspace-main">{body}<footer class="workspace-footer"><span>ORD CMS</span><div class="flex flex-wrap items-center justify-end gap-x-6 gap-y-2"><span>Organize. Refine. Deliver</span><a class="workspace-credit" href="https://www.thecodeoptimist.com" target="_blank" rel="noopener noreferrer">a product by <span>Codeoptimist</span><img src="/assets/codeoptimist.webp" width="14" height="17" alt=""></a></div></footer></main></div></div>"#
     )
 }
 
@@ -638,8 +646,8 @@ async fn dashboard_content(state: &AppState, user: &User, token: &str) -> String
     let login = escape(user.last_login_at.as_deref().unwrap_or("Not yet"));
     let site = super::workspaces::current_workspace(state, user.id).await;
     let site_card = site.map_or(
-        r#"<section class="card empty-state"><span class="badge">A FRESH START</span><h2>No workspace selected.</h2><p>Create your first site or choose one from the workspace list.</p><a class="site-action mt-4" href="/workspaces">Choose a workspace</a></section>"#.to_owned(),
-        |site| format!(r##"<section class="card empty-state"><span class="badge">ACTIVE WORKSPACE</span><h2>{}</h2><p>Manage your collections and entries from the sidebar.</p><a class="site-action mt-4" href="/workspaces/{}">Workspace settings</a></section>"##, escape(&site.title), site.id),
+        r#"<section class="card empty-state"><span class="badge">A FRESH START</span><h2>No workspace selected.</h2><p>Create your first site or choose one from the workspace list.</p><a class="site-action mt-4" href="/ord-manage/workspaces">Choose a workspace</a></section>"#.to_owned(),
+        |site| format!(r##"<section class="card empty-state"><span class="badge">ACTIVE WORKSPACE</span><h2>{}</h2><p>Manage your collections and entries from the sidebar.</p><a class="site-action mt-4" href="/ord-manage/workspaces/{}">Workspace settings</a></section>"##, escape(&site.title), site.id),
     );
     let body = format!(
         r##"<section class="dashboard">
@@ -702,7 +710,7 @@ fn account_panel(user: &User, token: &str, message: Option<(&str, bool)>) -> Str
         passwords.push_str(&format!(r#"<label class="text-[16px]" for="{id}">{label}</label><div class="password-field"><input class="h-14 text-[18px]" type="password" id="{id}" name="{id}" autocomplete="{autocomplete}" maxlength="128" {required}><button class="password-toggle" type="button" data-password-toggle aria-controls="{id}" aria-label="Show password" aria-pressed="false" title="Show password" hidden><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="eye-slash" d="m3 3 18 18"/></svg></button></div>"#));
     }
     format!(
-        r##"<section class="card w-full" id="account-panel" aria-labelledby="account-title"><h1 id="account-title" class="text-[32px]">My account</h1><p class="intro">Update your details. Enter your current password to save changes.</p>{message}<form method="post" action="/account" hx-post="/account" hx-target="#account-panel" hx-swap="outerHTML" hx-disabled-elt="find button[type='submit']" hx-history="false"><input type="hidden" name="csrf" value="{token}"><label class="text-[16px]" for="account-username">Username</label><input class="h-14 text-[18px]" id="account-username" name="username" value="{username}" autocomplete="username" minlength="3" maxlength="32" pattern="[A-Za-z0-9_]+" required><label class="text-[16px]" for="account-email">Email address</label><input class="h-14 text-[18px]" id="account-email" type="email" name="email" value="{email}" autocomplete="email" maxlength="254" required><p class="field-hint mt-6">Leave both new-password fields empty to keep your password. A new password must be at least 12 characters and at most 128 bytes.</p>{passwords}<p class="field-hint mt-4">Saving signs out other sessions and refreshes this session.</p><button class="primary text-[18px]" type="submit">Save changes</button></form></section>"##
+        r##"<section class="card w-full" id="account-panel" aria-labelledby="account-title"><h1 id="account-title" class="text-[32px]">My account</h1><p class="intro">Update your details. Enter your current password to save changes.</p>{message}<form method="post" action="/ord-manage/account" hx-post="/ord-manage/account" hx-target="#account-panel" hx-swap="outerHTML" hx-disabled-elt="find button[type='submit']" hx-history="false"><input type="hidden" name="csrf" value="{token}"><label class="text-[16px]" for="account-username">Username</label><input class="h-14 text-[18px]" id="account-username" name="username" value="{username}" autocomplete="username" minlength="3" maxlength="32" pattern="[A-Za-z0-9_]+" required><label class="text-[16px]" for="account-email">Email address</label><input class="h-14 text-[18px]" id="account-email" type="email" name="email" value="{email}" autocomplete="email" maxlength="254" required><p class="field-hint mt-6">Leave both new-password fields empty to keep your password. A new password must be at least 12 characters and at most 128 bytes.</p>{passwords}<p class="field-hint mt-4">Saving signs out other sessions and refreshes this session.</p><button class="primary text-[18px]" type="submit">Save changes</button></form></section>"##
     )
 }
 
@@ -754,7 +762,9 @@ async fn account_page(
             )
             .await
         }
-        Err(error) if error.0 == StatusCode::UNAUTHORIZED => redirect(&headers, "/login"),
+        Err(error) if error.0 == StatusCode::UNAUTHORIZED => {
+            redirect(&headers, "/ord-manage/login")
+        }
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -766,7 +776,9 @@ pub(super) async fn update_account(
 ) -> Response {
     let user = match super::me(State(state.clone()), headers.clone()).await {
         Ok(Json(user)) => user,
-        Err(error) if error.0 == StatusCode::UNAUTHORIZED => return redirect(&headers, "/login"),
+        Err(error) if error.0 == StatusCode::UNAUTHORIZED => {
+            return redirect(&headers, "/ord-manage/login");
+        }
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
     if !valid_csrf(&headers, &input.csrf, state.secure_cookies) {
@@ -797,32 +809,29 @@ pub(super) async fn update_account(
     };
     match super::update_account(&state, &headers, update).await {
         Ok(cookie) => {
-            let mut response = redirect(&headers, "/account?saved=1");
+            let mut response = redirect(&headers, "/ord-manage/account?saved=1");
             response
                 .headers_mut()
                 .append(header::SET_COOKIE, cookie.parse().unwrap());
             response
         }
-        Err(error) if error.0 == StatusCode::UNAUTHORIZED => redirect(&headers, "/login"),
+        Err(error) if error.0 == StatusCode::UNAUTHORIZED => {
+            redirect(&headers, "/ord-manage/login")
+        }
         Err(error) => {
             account_response(&state, &headers, &user, error.0, Some((error.1, false))).await
         }
     }
 }
 
-async fn dashboard(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
-    if uri.path() == "/"
-        && let Some(response) = super::permalinks::public_home(&state, &headers, &uri).await
-    {
-        return response;
-    }
+async fn dashboard(State(state): State<AppState>, headers: HeaderMap) -> Response {
     match super::me(State(state.clone()), headers.clone()).await {
         Ok(Json(user)) => {
             let token = csrf_token(&headers, state.secure_cookies);
             ([(header::SET_COOKIE, csrf_cookie(&token, state.secure_cookies))], Html(document("Dashboard", "workspace-page", &dashboard_content(&state, &user, &token).await))).into_response()
         }
-        Err(error) if error.0 == StatusCode::UNAUTHORIZED => redirect(&headers, "/login"),
-        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Html(page("Temporarily unavailable", r#"<section class="card auth-card"><h1>We couldn't load your workspace.</h1><p>Please try again shortly.</p><a href="/">Try again</a></section>"#))).into_response(),
+        Err(error) if error.0 == StatusCode::UNAUTHORIZED => redirect(&headers, "/ord-manage/login"),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Html(page("Temporarily unavailable", r#"<section class="card auth-card"><h1>We couldn't load your workspace.</h1><p>Please try again shortly.</p><a href="/ord-manage/">Try again</a></section>"#))).into_response(),
     }
 }
 
@@ -840,7 +849,7 @@ async fn logout(
     }
     match super::logout(State(state), headers.clone(), Json(serde::de::IgnoredAny)).await {
         Ok(result) => {
-            let mut response = redirect(&headers, "/login");
+            let mut response = redirect(&headers, "/ord-manage/login");
             for value in result.into_response().headers().get_all(header::SET_COOKIE) {
                 response
                     .headers_mut()
@@ -858,7 +867,7 @@ async fn logout(
 
 fn logout_error(headers: &HeaderMap, status: StatusCode, message: &str) -> Response {
     let body = format!(
-        r#"<p class="message error" role="alert">{}</p><a href="/">Back to dashboard</a>"#,
+        r#"<p class="message error" role="alert">{}</p><a href="/ord-manage/">Back to dashboard</a>"#,
         escape(message)
     );
     (
@@ -874,8 +883,8 @@ fn logout_error(headers: &HeaderMap, status: StatusCode, message: &str) -> Respo
 
 pub(super) async fn form_errors(request: Request, next: Next) -> Response {
     let kind = match request.uri().path() {
-        "/login" => Kind::Login,
-        "/register" => Kind::Register,
+        "/ord-manage/login" => Kind::Login,
+        "/ord-manage/register" => Kind::Register,
         _ => return next.run(request).await,
     };
     let headers = request.headers().clone();
@@ -998,10 +1007,10 @@ mod tests {
         assert!(html.contains("data-sidebar-toggle"));
         assert!(html.contains("aria-expanded=\"false\""));
         assert!(html.contains("aria-current=\"page\""));
-        assert!(html.contains("href=\"/account\""));
-        assert!(html.contains("href=\"/media\""));
+        assert!(html.contains("href=\"/ord-manage/account\""));
+        assert!(html.contains("href=\"/ord-manage/media\""));
         assert!(html.contains("disabled title=\"Coming soon\""));
-        assert!(html.contains("action=\"/logout\""));
+        assert!(html.contains("action=\"/ord-manage/logout\""));
         assert_eq!(html.matches("id=\"logout-message\"").count(), 1);
         assert!(html.contains("value=\"test-csrf\""));
         for item in [
@@ -1039,7 +1048,7 @@ mod tests {
     #[tokio::test]
     async fn pages_assets_and_dashboard_protection() {
         let app = app().await;
-        for path in ["/login", "/register"] {
+        for path in ["/ord-manage/login", "/ord-manage/register"] {
             let (status, headers, body) = request(&app, "GET", path, "", None, false).await;
             assert_eq!(status, StatusCode::OK);
             assert!(body.starts_with("<!doctype html>"));
@@ -1068,7 +1077,7 @@ mod tests {
             assert!(body.contains("aria-label=\"Account access\""));
             assert!(body.contains(&format!("hx-post=\"{path}\"")));
             assert!(body.contains("name=\"csrf\""));
-            if path == "/login" {
+            if path == "/ord-manage/login" {
                 assert!(body.contains("Email or username"));
                 assert!(body.contains("name=\"identifier\" type=\"text\""));
             } else {
@@ -1089,12 +1098,13 @@ mod tests {
             assert!(cookie.starts_with("__Host-ord_csrf="));
             assert!(cookie.contains("HttpOnly; SameSite=Strict; Secure"));
         }
-        let (status, headers, _) = request(&app, "GET", "/", "", None, false).await;
+        let (status, headers, _) = request(&app, "GET", "/ord-manage/", "", None, false).await;
         assert_eq!(status, StatusCode::SEE_OTHER);
-        assert_eq!(headers[header::LOCATION], "/login");
-        let (status, headers, _) = request(&app, "GET", "/dashboard", "", None, true).await;
+        assert_eq!(headers[header::LOCATION], "/ord-manage/login");
+        let (status, headers, _) =
+            request(&app, "GET", "/ord-manage/dashboard", "", None, true).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(headers["hx-redirect"], "/login");
+        assert_eq!(headers["hx-redirect"], "/ord-manage/login");
         let (status, headers, body) =
             request(&app, "GET", "/assets/site.css", "", None, false).await;
         assert_eq!(status, StatusCode::OK);
@@ -1187,25 +1197,42 @@ mod tests {
     #[tokio::test]
     async fn csrf_validation_and_html_errors() {
         let app = app().await;
-        let (_, headers, _) = request(&app, "GET", "/login", "", None, false).await;
+        let (_, headers, _) = request(&app, "GET", "/ord-manage/login", "", None, false).await;
         let cookie = cookie(&headers, "__Host-ord_csrf");
         let token = cookie.split_once('=').unwrap().1;
         let input = format!("email=bad%20email&password=not-a-real-password&csrf={token}");
-        let (status, _, body) = request(&app, "POST", "/login", &input, None, true).await;
+        let (status, _, body) =
+            request(&app, "POST", "/ord-manage/login", &input, None, true).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert!(!body.contains("<!doctype"));
         assert!(body.contains("This form expired"));
         assert!(!body.contains("not-a-real-password"));
-        let (status, _, body) = request(&app, "POST", "/login", &input, Some(&cookie), true).await;
+        let (status, _, body) = request(
+            &app,
+            "POST",
+            "/ord-manage/login",
+            &input,
+            Some(&cookie),
+            true,
+        )
+        .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert!(body.contains("Invalid email/username or password"));
-        let (status, _, body) = request(&app, "POST", "/login", &input, Some(&cookie), false).await;
+        let (status, _, body) = request(
+            &app,
+            "POST",
+            "/ord-manage/login",
+            &input,
+            Some(&cookie),
+            false,
+        )
+        .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert!(body.starts_with("<!doctype html>"));
         let (status, _, body) = request(
             &app,
             "POST",
-            "/register",
+            "/ord-manage/register",
             &format!("{input}&username=alice"),
             Some(&cookie),
             true,
@@ -1213,17 +1240,31 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(body.contains("Provide a valid email address"));
-        let (status, _, _) =
-            request(&app, "POST", "/logout", "csrf=wrong", Some(&cookie), true).await;
+        let (status, _, _) = request(
+            &app,
+            "POST",
+            "/ord-manage/logout",
+            "csrf=wrong",
+            Some(&cookie),
+            true,
+        )
+        .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
-        let (status, _, body) =
-            request(&app, "POST", "/register", "email=bad", Some(&cookie), true).await;
+        let (status, _, body) = request(
+            &app,
+            "POST",
+            "/ord-manage/register",
+            "email=bad",
+            Some(&cookie),
+            true,
+        )
+        .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert!(body.contains("Back to form"));
         let (status, _, body) = request(
             &app,
             "POST",
-            "/login",
+            "/ord-manage/login",
             &"x".repeat(5000),
             Some(&cookie),
             true,
@@ -1237,9 +1278,10 @@ mod tests {
     async fn form_rate_limit_returns_html() {
         let app = app().await;
         for _ in 0..20 {
-            request(&app, "POST", "/login", "", None, true).await;
+            request(&app, "POST", "/ord-manage/login", "", None, true).await;
         }
-        let (status, headers, body) = request(&app, "POST", "/register", "", None, true).await;
+        let (status, headers, body) =
+            request(&app, "POST", "/ord-manage/register", "", None, true).await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
         assert!(
             headers[header::CONTENT_TYPE]
@@ -1298,12 +1340,14 @@ mod tests {
         super::super::initialize(&pool).await.unwrap();
         let app = super::super::router(pool.clone(), true).await.unwrap();
         assert_eq!(
-            request(&app, "GET", "/account", "", None, false).await.0,
+            request(&app, "GET", "/ord-manage/account", "", None, false)
+                .await
+                .0,
             StatusCode::SEE_OTHER
         );
         let username = format!("acct_{}", &new_token()[..16]);
         let other = format!("other_{}", &new_token()[..16]);
-        let (_, headers, _) = request(&app, "GET", "/register", "", None, false).await;
+        let (_, headers, _) = request(&app, "GET", "/ord-manage/register", "", None, false).await;
         let csrf = cookie(&headers, "__Host-ord_csrf");
         let token = csrf.split_once('=').unwrap().1;
         for name in [&username, &other] {
@@ -1311,25 +1355,41 @@ mod tests {
                 "username={name}&email={name}%40example.com&password=long-test-password&csrf={token}"
             );
             assert_eq!(
-                request(&app, "POST", "/register", &input, Some(&csrf), true)
-                    .await
-                    .0,
+                request(
+                    &app,
+                    "POST",
+                    "/ord-manage/register",
+                    &input,
+                    Some(&csrf),
+                    true
+                )
+                .await
+                .0,
                 StatusCode::OK
             );
         }
         let login = format!("identifier={username}&password=long-test-password&csrf={token}");
-        let (_, headers, _) = request(&app, "POST", "/login", &login, Some(&csrf), true).await;
+        let (_, headers, _) =
+            request(&app, "POST", "/ord-manage/login", &login, Some(&csrf), true).await;
         let session = cookie(&headers, "ord_session");
         let cookies = format!("{session}; {csrf}");
         let (_, second_headers, _) =
-            request(&app, "POST", "/login", &login, Some(&csrf), true).await;
+            request(&app, "POST", "/ord-manage/login", &login, Some(&csrf), true).await;
         let second_session = cookie(&second_headers, "ord_session");
-        let (status, _, body) = request(&app, "GET", "/account", "", Some(&cookies), false).await;
+        let (status, _, body) = request(
+            &app,
+            "GET",
+            "/ord-manage/account",
+            "",
+            Some(&cookies),
+            false,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains("name=\"current_password\""));
         assert!(body.contains("name=\"new_password\""));
         assert!(body.contains(
-            "class=\"workspace-nav-item active\" href=\"/account\" aria-current=\"page\""
+            "class=\"workspace-nav-item active\" href=\"/ord-manage/account\" aria-current=\"page\""
         ));
         assert!(
             !dashboard_sidebar(
@@ -1394,8 +1454,15 @@ mod tests {
                 StatusCode::CONFLICT,
             ),
         ] {
-            let (status, _, body) =
-                request(&app, "POST", "/account", &input, Some(&cookies), true).await;
+            let (status, _, body) = request(
+                &app,
+                "POST",
+                "/ord-manage/account",
+                &input,
+                Some(&cookies),
+                true,
+            )
+            .await;
             assert_eq!(status, expected, "{body}");
             assert!(!body.contains("value=\"long-test-password\""));
             assert!(!body.contains("value=\"new-long-password\""));
@@ -1404,23 +1471,37 @@ mod tests {
         let update = format!(
             "username={new_name}&email={new_name}%40example.com&current_password=long-test-password&new_password=new-long-password&confirm_password=new-long-password&csrf={token}"
         );
-        let (status, headers, _) =
-            request(&app, "POST", "/account", &update, Some(&cookies), true).await;
+        let (status, headers, _) = request(
+            &app,
+            "POST",
+            "/ord-manage/account",
+            &update,
+            Some(&cookies),
+            true,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(headers["hx-redirect"], "/account?saved=1");
+        assert_eq!(headers["hx-redirect"], "/ord-manage/account?saved=1");
         let new_session = cookie(&headers, "ord_session");
         assert_ne!(session, new_session);
         for old in [&session, &second_session] {
             assert_eq!(
-                request(&app, "GET", "/auth/me", "", Some(old), false)
+                request(&app, "GET", "/ord-manage/auth/me", "", Some(old), false)
                     .await
                     .0,
                 StatusCode::UNAUTHORIZED
             );
         }
         let new_cookies = format!("{new_session}; {csrf}");
-        let (status, _, body) =
-            request(&app, "GET", "/auth/me", "", Some(&new_cookies), false).await;
+        let (status, _, body) = request(
+            &app,
+            "GET",
+            "/ord-manage/auth/me",
+            "",
+            Some(&new_cookies),
+            false,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains(&new_name));
         let unchanged_password = format!(
@@ -1429,7 +1510,7 @@ mod tests {
         let (status, _, _) = request(
             &app,
             "POST",
-            "/account",
+            "/ord-manage/account",
             &unchanged_password,
             Some(&new_cookies),
             false,
@@ -1438,16 +1519,23 @@ mod tests {
         assert_eq!(status, StatusCode::SEE_OTHER);
         let wrong = format!("identifier={new_name}&password=long-test-password&csrf={token}");
         assert_eq!(
-            request(&app, "POST", "/login", &wrong, Some(&csrf), true)
+            request(&app, "POST", "/ord-manage/login", &wrong, Some(&csrf), true)
                 .await
                 .0,
             StatusCode::UNAUTHORIZED
         );
         let correct = format!("identifier={new_name}&password=new-long-password&csrf={token}");
         assert_eq!(
-            request(&app, "POST", "/login", &correct, Some(&csrf), true)
-                .await
-                .0,
+            request(
+                &app,
+                "POST",
+                "/ord-manage/login",
+                &correct,
+                Some(&csrf),
+                true
+            )
+            .await
+            .0,
             StatusCode::OK
         );
         let hash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE username = ?")
@@ -1476,7 +1564,7 @@ mod tests {
         super::super::initialize(&pool).await.unwrap();
         let app = super::super::router(pool.clone(), true).await.unwrap();
         let username = format!("web_{}", &new_token()[..16]);
-        let (_, headers, _) = request(&app, "GET", "/register", "", None, false).await;
+        let (_, headers, _) = request(&app, "GET", "/ord-manage/register", "", None, false).await;
         let csrf_cookie = cookie(&headers, "__Host-ord_csrf");
         let token = csrf_cookie.split_once('=').unwrap().1;
         let input =
@@ -1485,18 +1573,18 @@ mod tests {
         let (status, headers, _) = request(
             &app,
             "POST",
-            "/register",
+            "/ord-manage/register",
             &registration,
             Some(&csrf_cookie),
             true,
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(headers["hx-redirect"], "/login?registered=1");
+        assert_eq!(headers["hx-redirect"], "/ord-manage/login?registered=1");
         let (status, _, body) = request(
             &app,
             "POST",
-            "/register",
+            "/ord-manage/register",
             &registration,
             Some(&csrf_cookie),
             true,
@@ -1511,38 +1599,48 @@ mod tests {
         let (status, headers, _) = request(
             &app,
             "POST",
-            "/login",
+            "/ord-manage/login",
             &username_input,
             Some(&csrf_cookie),
             true,
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(headers["hx-redirect"], "/");
+        assert_eq!(headers["hx-redirect"], "/ord-manage/");
         let session = cookie(&headers, "ord_session");
         let cookies = format!("{session}; {csrf_cookie}");
-        let (status, _, body) = request(&app, "GET", "/", "", Some(&cookies), false).await;
+        let (status, _, body) =
+            request(&app, "GET", "/ord-manage/", "", Some(&cookies), false).await;
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains(&format!("Welcome, {username}.")));
-        assert!(body.contains("hx-post=\"/logout\""));
-        let (status, _, _) =
-            request(&app, "POST", "/logout", "csrf=wrong", Some(&cookies), true).await;
+        assert!(body.contains("hx-post=\"/ord-manage/logout\""));
+        let (status, _, _) = request(
+            &app,
+            "POST",
+            "/ord-manage/logout",
+            "csrf=wrong",
+            Some(&cookies),
+            true,
+        )
+        .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(
-            request(&app, "GET", "/", "", Some(&cookies), false).await.0,
+            request(&app, "GET", "/ord-manage/", "", Some(&cookies), false)
+                .await
+                .0,
             StatusCode::OK
         );
         let (status, headers, _) = request(
             &app,
             "POST",
-            "/logout",
+            "/ord-manage/logout",
             &format!("csrf={token}"),
             Some(&cookies),
             true,
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(headers["hx-redirect"], "/login");
+        assert_eq!(headers["hx-redirect"], "/ord-manage/login");
         assert!(
             headers[header::SET_COOKIE]
                 .to_str()
@@ -1550,26 +1648,35 @@ mod tests {
                 .contains("Max-Age=0")
         );
         assert_eq!(
-            request(&app, "GET", "/", "", Some(&cookies), false).await.0,
+            request(&app, "GET", "/ord-manage/", "", Some(&cookies), false)
+                .await
+                .0,
             StatusCode::SEE_OTHER
         );
-        let (status, headers, _) =
-            request(&app, "POST", "/login", &input, Some(&csrf_cookie), false).await;
+        let (status, headers, _) = request(
+            &app,
+            "POST",
+            "/ord-manage/login",
+            &input,
+            Some(&csrf_cookie),
+            false,
+        )
+        .await;
         assert_eq!(status, StatusCode::SEE_OTHER);
-        assert_eq!(headers[header::LOCATION], "/");
+        assert_eq!(headers[header::LOCATION], "/ord-manage/");
         let session = cookie(&headers, "ord_session");
         let cookies = format!("{session}; {csrf_cookie}");
         let (status, headers, _) = request(
             &app,
             "POST",
-            "/logout",
+            "/ord-manage/logout",
             &format!("csrf={token}"),
             Some(&cookies),
             false,
         )
         .await;
         assert_eq!(status, StatusCode::SEE_OTHER);
-        assert_eq!(headers[header::LOCATION], "/login");
+        assert_eq!(headers[header::LOCATION], "/ord-manage/login");
         sqlx::query("DELETE FROM users WHERE username = ?")
             .bind(username)
             .execute(&pool)

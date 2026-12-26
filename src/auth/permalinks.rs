@@ -3,7 +3,7 @@ use axum::{
     Router,
     extract::{Path, State},
     http::{HeaderMap, Uri, header, uri::Authority},
-    response::{Html, IntoResponse, Response},
+    response::{Html, IntoResponse, Redirect, Response},
     routing::get,
 };
 use sqlx::{MySqlConnection, MySqlPool, Row};
@@ -87,6 +87,9 @@ pub(super) fn valid_slug(slug: &str) -> bool {
 }
 
 pub(super) fn valid_pattern(pattern: &str) -> bool {
+    if pattern == "/{slug}" {
+        return true;
+    }
     let Some(prefix) = pattern
         .strip_prefix('/')
         .and_then(|path| path.strip_suffix("/{slug}"))
@@ -109,6 +112,7 @@ pub(super) fn valid_pattern(pattern: &str) -> bool {
                 | "dashboard"
                 | "content-types"
                 | "customizer"
+                | "ord-manage"
                 | "workspaces"
                 | "health"
                 | "sites"
@@ -209,11 +213,52 @@ fn host(headers: &HeaderMap, uri: &Uri) -> Option<String> {
     Some(authority.host().trim_end_matches('.').to_ascii_lowercase())
 }
 
+pub(super) const RESERVED_ROOT_SLUGS: &[&str] = &[
+    "ord-manage",
+    "health",
+    "dashboard",
+    "account",
+    "login",
+    "register",
+    "logout",
+    "workspaces",
+    "content-types",
+    "customizer",
+    "media",
+    "menus",
+    "themes",
+    "auth",
+];
+
+const LEGACY_ADMIN_SEGMENTS: &[&str] = &[
+    "dashboard",
+    "account",
+    "login",
+    "register",
+    "logout",
+    "workspaces",
+    "content-types",
+    "customizer",
+    "media",
+    "menus",
+    "themes",
+    "auth",
+];
+
 pub(super) async fn public_by_domain(
     State(state): State<AppState>,
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
+    if let Some(segment) = uri.path().split('/').nth(1)
+        && LEGACY_ADMIN_SEGMENTS.contains(&segment)
+    {
+        let target = format!(
+            "/ord-manage{}",
+            uri.path_and_query().map_or("", |query| query.as_str())
+        );
+        return Redirect::to(&target).into_response();
+    }
     let Some(domain) = host(&headers, &uri) else {
         return not_found();
     };
@@ -447,19 +492,27 @@ async fn admin_bar(
         if active {
             path
         } else {
-            format!("/workspaces/{workspace_id}?next={path}")
+            format!("/ord-manage/workspaces/{workspace_id}?next={path}")
         }
     };
     let edit = go(format!(
-        "/content-types/{}/entries/{}/edit",
+        "/ord-manage/content-types/{}/entries/{}/edit",
         row.get::<u64, _>("collection_id"),
         row.get::<u64, _>("entry_id")
     ));
-    let customizer = go("/customizer".into());
-    let settings = go(format!("/workspaces/{workspace_id}/edit"));
-    let dashboard = go("/".into());
+    let customizer = go("/ord-manage/customizer".into());
+    let settings = go(format!("/ord-manage/workspaces/{workspace_id}/edit"));
+    let site_url = match row.get::<&str, _>("domain") {
+        "" => format!("/sites/{workspace_id}"),
+        domain => format!("https://{domain}/"),
+    };
+    let noindex = if row.get::<i32, _>("noindex") != 0 {
+        r#"<span class="ord-admin-flag" title="Search engines are asked not to index this site">noindex</span>"#
+    } else {
+        ""
+    };
     Some(format!(
-        r#"<link rel="stylesheet" href="/assets/admin-bar.css"><div id="ord-admin-bar"><span class="ord-admin-brand">{site_title}</span><a href="{edit}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg>Edit entry</a><a href="{customizer}">Customizer</a><a href="{settings}">Site settings</a><span class="ord-admin-spacer"></span><a href="{dashboard}">Dashboard</a></div><div id="ord-admin-spacer" aria-hidden="true"></div>"#
+        r#"<link rel="stylesheet" href="/assets/admin-bar.css"><div id="ord-admin-bar"><span class="ord-admin-brand">{site_title}</span>{noindex}<a href="{edit}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg>Edit entry</a><a href="{customizer}">Customizer</a><a href="{settings}">Site settings</a><span class="ord-admin-spacer"></span><a href="{site_url}" target="_blank" rel="noopener noreferrer">Open website</a></div><div id="ord-admin-spacer" aria-hidden="true"></div>"#
     ))
 }
 
@@ -482,11 +535,10 @@ mod tests {
 
     #[test]
     fn validates_patterns_and_slug_generation() {
-        for pattern in ["/blog/{slug}", "/news/updates/{slug}"] {
+        for pattern in ["/blog/{slug}", "/news/updates/{slug}", "/{slug}"] {
             assert!(valid_pattern(pattern));
         }
         for pattern in [
-            "/{slug}",
             "https://example.com/{slug}",
             "//blog/{slug}",
             "/blog/{slug}/",
@@ -497,6 +549,7 @@ mod tests {
             "/Blog/{slug}",
             "/login/{slug}",
             "/auth/posts/{slug}",
+            "/ord-manage/{slug}",
             "/sites/{slug}",
         ] {
             assert!(!valid_pattern(pattern), "{pattern}");
