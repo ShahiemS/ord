@@ -682,7 +682,10 @@ async fn picker(
     }
     let search = value(&query, "q").trim();
     if search.chars().count() > 100 || search.chars().any(char::is_control) {
-        return Err(failure(StatusCode::BAD_REQUEST, "Use a shorter file name to search."));
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "Use a shorter file name to search.",
+        ));
     }
     let current = value(&query, "page")
         .parse::<u64>()
@@ -705,7 +708,9 @@ async fn picker(
         .into_iter()
         .map(Asset::from_row)
         .map(|asset| {
-            let thumbnail = asset.image().then(|| format!("/uploads/{}/thumbnail", asset.key));
+            let thumbnail = asset
+                .image()
+                .then(|| format!("/uploads/{}/thumbnail", asset.key));
             serde_json::json!({
                 "url": asset.url(),
                 "name": asset.name,
@@ -770,7 +775,10 @@ async fn library(
     {
         Some(1) => "File uploaded.".to_owned(),
         Some(count) => format!("{count} files uploaded."),
-        None if value(&query, "deleted").parse::<usize>().is_ok_and(|n| n > 0) => {
+        None if value(&query, "deleted")
+            .parse::<usize>()
+            .is_ok_and(|n| n > 0) =>
+        {
             match value(&query, "deleted").parse::<usize>().unwrap() {
                 1 => "1 media file deleted.".to_owned(),
                 n => format!("{n} media files deleted."),
@@ -1101,7 +1109,9 @@ async fn bulk_delete(
         );
         return Ok(page(&state, &ctx, "Delete media", &body).await);
     }
-    let placeholders = std::iter::repeat_n("?", ids.len()).collect::<Vec<_>>().join(",");
+    let placeholders = std::iter::repeat_n("?", ids.len())
+        .collect::<Vec<_>>()
+        .join(",");
     let sql = format!("DELETE FROM media_assets WHERE workspace_id = ? AND id IN ({placeholders})");
     let mut query = sqlx::query(&sql).bind(ctx.workspace_id);
     for id in &ids {
@@ -2123,17 +2133,31 @@ mod tests {
         assert_eq!(picker["assets"][0]["thumbnail_url"], thumb);
         assert_eq!(picker["has_more"], false);
         assert_eq!(
-            request(&app, "GET", &picker_url, vec![], &bob_cookies, "").await.0,
+            request(&app, "GET", &picker_url, vec![], &bob_cookies, "")
+                .await
+                .0,
             StatusCode::CONFLICT
         );
         let (_, _, bytes) = request(
-            &app, "GET", &format!("/media/picker?workspace_id={bob_site}"), vec![], &bob_cookies, "",
-        ).await;
+            &app,
+            "GET",
+            &format!("/media/picker?workspace_id={bob_site}"),
+            vec![],
+            &bob_cookies,
+            "",
+        )
+        .await;
         let picker: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert!(picker["assets"].as_array().unwrap().is_empty());
         let (_, _, bytes) = request(
-            &app, "GET", &format!("/media/picker?workspace_id={site}&q=%25"), vec![], &cookies, "",
-        ).await;
+            &app,
+            "GET",
+            &format!("/media/picker?workspace_id={site}&q=%25"),
+            vec![],
+            &cookies,
+            "",
+        )
+        .await;
         let picker: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert!(picker["assets"].as_array().unwrap().is_empty());
         let (status, headers, bytes) = request(&app, "GET", &url, vec![], "", "").await;

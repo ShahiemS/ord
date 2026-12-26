@@ -1,4 +1,4 @@
-use super::{AppState, User, web};
+use super::{AppState, User, permalinks, web};
 use axum::{
     Json, Router,
     extract::{Multipart, Path, State},
@@ -143,6 +143,7 @@ struct SiteInput {
     workspace_id: Option<u64>,
     domain: String,
     site_title: String,
+    homepage_entry_id: Option<u64>,
     timezone: String,
     date_format: String,
     time_format: String,
@@ -291,7 +292,35 @@ fn format_options(options: &[(&str, &str, &str)], selected: &str) -> String {
         .collect()
 }
 
-fn form(input: &SiteInput, token: &str, error: Option<&str>) -> String {
+async fn homepage_options(pool: &MySqlPool, workspace_id: u64) -> Vec<(u64, String)> {
+    sqlx::query("SELECT e.id, e.title, t.name AS collection, t.permalink_pattern, e.slug FROM content_entries e JOIN content_types t ON t.id = e.content_type_id WHERE t.workspace_id = ? AND e.status = 'published' ORDER BY t.name, e.title, e.id")
+        .bind(workspace_id)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|row| {
+            let path = row
+                .get::<Option<&str>, _>("permalink_pattern")
+                .zip(row.get::<Option<&str>, _>("slug"))
+                .and_then(|(pattern, slug)| permalinks::entry_path(pattern, slug));
+            let label = format!(
+                "{} — {}{}",
+                row.get::<&str, _>("collection"),
+                row.get::<&str, _>("title"),
+                path.map(|path| format!(" ({path})")).unwrap_or_default()
+            );
+            (row.get("id"), label)
+        })
+        .collect()
+}
+
+fn form(
+    input: &SiteInput,
+    token: &str,
+    error: Option<&str>,
+    homepages: &[(u64, String)],
+) -> String {
     let domain = web::escape(&input.domain);
     let title = web::escape(&input.site_title);
     let action = input.workspace_id.map_or_else(
@@ -338,6 +367,20 @@ fn form(input: &SiteInput, token: &str, error: Option<&str>) -> String {
         })
         .collect::<String>();
     let noindex = if input.noindex { " checked" } else { "" };
+    let homepage = homepages
+        .iter()
+        .map(|(id, label)| {
+            format!(
+                r#"<option value="{id}"{}>{}</option>"#,
+                if Some(*id) == input.homepage_entry_id {
+                    " selected"
+                } else {
+                    ""
+                },
+                web::escape(label)
+            )
+        })
+        .collect::<String>();
     let date_formats = format_options(DATE_FORMATS, &input.date_format);
     let time_formats = format_options(TIME_FORMATS, &input.time_format);
     let languages = LANGUAGES
@@ -354,7 +397,7 @@ fn form(input: &SiteInput, token: &str, error: Option<&str>) -> String {
         })
         .collect::<String>();
     format!(
-        r##"<section class="card w-full" id="workspace-form" aria-labelledby="site-heading"><p class="eyebrow">{eyebrow}</p><h1 id="site-heading">{heading}</h1><p class="intro">{intro}</p>{error}<form method="post" action="{action}" enctype="multipart/form-data" hx-post="{action}" hx-encoding="multipart/form-data" hx-target="#workspace-form" hx-swap="outerHTML" hx-disabled-elt="find button[type='submit']" hx-history="false"><input type="hidden" name="csrf" value="{token}"><label for="site-domain">Domain</label><input class="text-[18px]" id="site-domain" name="domain" value="{domain}" placeholder="example.com" maxlength="253" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="domain-help" required><p class="field-hint" id="domain-help">Domain only, without https:// or a path.</p><label for="site-title">Site title</label><input class="text-[18px]" id="site-title" name="site_title" value="{title}" maxlength="120" required><label for="site-favicon">Favicon <span class="font-normal text-slate-500">(optional)</span></label><input class="site-file" id="site-favicon" type="file" name="favicon" accept="image/png,image/x-icon,image/vnd.microsoft.icon,.png,.ico" aria-describedby="favicon-help"><p class="field-hint" id="favicon-help">PNG or ICO, up to 64 KB and 256 × 256 pixels. Files are validated and converted to PNG.{favicon_hint}</p><label for="site-timezone">Timezone</label><select class="site-select" id="site-timezone" name="timezone" required>{timezones}</select><label for="site-date-format">Date format</label><select class="site-select" id="site-date-format" name="date_format" required>{date_formats}</select><label for="site-time-format">Time format</label><select class="site-select" id="site-time-format" name="time_format" required>{time_formats}</select><p class="field-hint">Entry timestamps use these formats and this workspace’s timezone. Month names and AM/PM are displayed in English.</p><label for="site-language">Site language</label><select class="site-select" id="site-language" name="site_language" required>{languages}</select><div class="content-checkbox mt-6"><input type="checkbox" id="site-noindex" name="noindex" value="1" aria-describedby="noindex-help"{noindex}><label class="m-0" for="site-noindex">Hide this site from search engines</label></div><p class="field-hint" id="noindex-help">Adds a noindex tag to public pages so search engines won’t list them.</p><button class="primary text-[18px]" type="submit">{submit}</button><p class="alternate"><a href="/workspaces">Back to workspaces</a></p></form></section>"##
+        r##"<section class="card w-full" id="workspace-form" aria-labelledby="site-heading"><p class="eyebrow">{eyebrow}</p><h1 id="site-heading">{heading}</h1><p class="intro">{intro}</p>{error}<form method="post" action="{action}" enctype="multipart/form-data" hx-post="{action}" hx-encoding="multipart/form-data" hx-target="#workspace-form" hx-swap="outerHTML" hx-disabled-elt="find button[type='submit']" hx-history="false"><input type="hidden" name="csrf" value="{token}"><label for="site-domain">Domain</label><input class="text-[18px]" id="site-domain" name="domain" value="{domain}" placeholder="example.com" maxlength="253" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="domain-help" required><p class="field-hint" id="domain-help">Domain only, without https:// or a path.</p><label for="site-title">Site title</label><input class="text-[18px]" id="site-title" name="site_title" value="{title}" maxlength="120" required><label for="site-favicon">Favicon <span class="font-normal text-slate-500">(optional)</span></label><input class="site-file" id="site-favicon" type="file" name="favicon" accept="image/png,image/x-icon,image/vnd.microsoft.icon,.png,.ico" aria-describedby="favicon-help"><p class="field-hint" id="favicon-help">PNG or ICO, up to 64 KB and 256 × 256 pixels. Files are validated and converted to PNG.{favicon_hint}</p><label for="site-timezone">Timezone</label><select class="site-select" id="site-timezone" name="timezone" required>{timezones}</select><label for="site-date-format">Date format</label><select class="site-select" id="site-date-format" name="date_format" required>{date_formats}</select><label for="site-time-format">Time format</label><select class="site-select" id="site-time-format" name="time_format" required>{time_formats}</select><p class="field-hint">Entry timestamps use these formats and this workspace’s timezone. Month names and AM/PM are displayed in English.</p><label for="site-language">Site language</label><select class="site-select" id="site-language" name="site_language" required>{languages}</select><label for="site-homepage">Homepage <span class="font-normal text-slate-500">(optional)</span></label><select class="site-select" id="site-homepage" name="homepage"><option value="">No homepage</option>{homepage}</select><p class="field-hint" id="homepage-help">The published entry shown at your domain’s root, such as example.com/. Publish an entry first to list it here.</p><div class="content-checkbox mt-6"><input type="checkbox" id="site-noindex" name="noindex" value="1" aria-describedby="noindex-help"{noindex}><label class="m-0" for="site-noindex">Hide this site from search engines</label></div><p class="field-hint" id="noindex-help">Adds a noindex tag to public pages so search engines won’t list them.</p><button class="primary text-[18px]" type="submit">{submit}</button><p class="alternate"><a href="/workspaces">Back to workspaces</a></p></form></section>"##
     )
 }
 
@@ -367,7 +410,11 @@ async fn form_error(
     message: &str,
 ) -> Response {
     let token = web::csrf_token(headers, state.secure_cookies);
-    let body = form(input, &token, Some(message));
+    let homepages = match input.workspace_id {
+        Some(id) => homepage_options(&state.pool, id).await,
+        None => Vec::new(),
+    };
+    let body = form(input, &token, Some(message), &homepages);
     if web::is_htmx(headers) {
         (
             status,
@@ -406,7 +453,7 @@ async fn new_workspace(State(state): State<AppState>, headers: HeaderMap) -> Res
         &headers,
         &user,
         "Add workspace",
-        &form(&SiteInput::defaults(), &token, None),
+        &form(&SiteInput::defaults(), &token, None, &[]),
         StatusCode::OK,
     )
     .await
@@ -421,7 +468,7 @@ async fn edit_page(
         Ok(user) => user,
         Err(response) => return response,
     };
-    let row = match sqlx::query("SELECT domain, site_title, timezone, date_format, time_format, site_language, noindex FROM workspaces WHERE id = ? AND owner_id = ?")
+    let row = match sqlx::query("SELECT domain, site_title, timezone, date_format, time_format, site_language, noindex, homepage_entry_id FROM workspaces WHERE id = ? AND owner_id = ?")
         .bind(id).bind(user.id).fetch_optional(&state.pool).await {
         Ok(Some(row)) => row,
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
@@ -431,19 +478,21 @@ async fn edit_page(
         workspace_id: Some(id),
         domain: row.get("domain"),
         site_title: row.get("site_title"),
+        homepage_entry_id: row.get("homepage_entry_id"),
         timezone: row.get("timezone"),
         date_format: row.get("date_format"),
         time_format: row.get("time_format"),
         site_language: row.get("site_language"),
         noindex: row.get::<i32, _>("noindex") != 0,
     };
+    let homepages = homepage_options(&state.pool, id).await;
     let token = web::csrf_token(&headers, state.secure_cookies);
     render(
         &state,
         &headers,
         &user,
         "Edit workspace",
-        &form(&input, &token, None),
+        &form(&input, &token, None, &homepages),
         StatusCode::OK,
     )
     .await
@@ -539,6 +588,7 @@ async fn save(
             "time_format",
             "favicon",
             "noindex",
+            "homepage",
         ]
         .contains(&name.as_str())
             || !seen.insert(name.clone())
@@ -610,6 +660,24 @@ async fn save(
     input.date_format = values.remove("date_format").unwrap_or(input.date_format);
     input.time_format = values.remove("time_format").unwrap_or(input.time_format);
     input.noindex = values.remove("noindex").is_some();
+    let homepage = values.remove("homepage").unwrap_or_default();
+    input.homepage_entry_id = match homepage.trim() {
+        "" => None,
+        raw => match raw.parse::<u64>() {
+            Ok(id) => Some(id),
+            Err(_) => {
+                return form_error(
+                    &state,
+                    &headers,
+                    &user,
+                    &input,
+                    StatusCode::BAD_REQUEST,
+                    "Choose a valid homepage entry.",
+                )
+                .await;
+            }
+        },
+    };
     if !web::valid_csrf(&headers, &csrf, state.secure_cookies) {
         return form_error(
             &state,
@@ -631,6 +699,25 @@ async fn save(
             message,
         )
         .await;
+    }
+    if let Some(entry_id) = input.homepage_entry_id {
+        let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM content_entries e JOIN content_types t ON t.id = e.content_type_id WHERE e.id = ? AND t.workspace_id = ? AND e.status = 'published'")
+            .bind(entry_id)
+            .bind(workspace_id.unwrap_or(0))
+            .fetch_one(&state.pool)
+            .await
+            .unwrap_or(0);
+        if exists == 0 {
+            return form_error(
+                &state,
+                &headers,
+                &user,
+                &input,
+                StatusCode::BAD_REQUEST,
+                "Choose a published entry from this site as the homepage.",
+            )
+            .await;
+        }
     }
     if let Some(message) = upload_error {
         return form_error(
@@ -673,8 +760,8 @@ async fn save(
         None
     };
     let result = if let Some(id) = workspace_id {
-        sqlx::query("UPDATE workspaces SET domain = ?, site_title = ?, timezone = ?, site_language = ?, date_format = ?, time_format = ?, noindex = ?, favicon = COALESCE(?, favicon) WHERE id = ? AND owner_id = ?")
-            .bind(&input.domain).bind(&input.site_title).bind(&input.timezone).bind(&input.site_language).bind(&input.date_format).bind(&input.time_format).bind(input.noindex).bind(icon).bind(id).bind(user.id).execute(&state.pool).await
+        sqlx::query("UPDATE workspaces SET domain = ?, site_title = ?, timezone = ?, site_language = ?, date_format = ?, time_format = ?, noindex = ?, favicon = COALESCE(?, favicon), homepage_entry_id = ? WHERE id = ? AND owner_id = ?")
+            .bind(&input.domain).bind(&input.site_title).bind(&input.timezone).bind(&input.site_language).bind(&input.date_format).bind(&input.time_format).bind(input.noindex).bind(icon).bind(input.homepage_entry_id).bind(id).bind(user.id).execute(&state.pool).await
     } else {
         sqlx::query("INSERT INTO workspaces (owner_id, domain, site_title, timezone, site_language, date_format, time_format, noindex, favicon, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())")
             .bind(user.id).bind(&input.domain).bind(&input.site_title).bind(&input.timezone).bind(&input.site_language).bind(&input.date_format).bind(&input.time_format).bind(input.noindex).bind(icon).execute(&state.pool).await
@@ -850,6 +937,7 @@ mod tests {
             workspace_id: None,
             domain: " EXAMPLE.com. ".into(),
             site_title: " My site ".into(),
+            homepage_entry_id: None,
             timezone: "Europe/Amsterdam".into(),
             date_format: "ymd".into(),
             time_format: "24h".into(),
@@ -876,7 +964,7 @@ mod tests {
                 site.date_format = (*date).into();
                 site.time_format = (*time).into();
                 assert!(site.validate().is_ok());
-                let html = form(&site, "test-token", None);
+                let html = form(&site, "test-token", None, &[]);
                 assert!(html.contains(&format!("value=\"{date}\" selected")));
                 assert!(html.contains(&format!("value=\"{time}\" selected")));
             }
@@ -924,7 +1012,7 @@ mod tests {
         assert!(site.validate().is_err());
         site = input();
         site.site_title = "\"><script>alert(1)</script>".into();
-        let html = form(&site, "safe-token", None);
+        let html = form(&site, "safe-token", None, &[]);
         assert!(!html.contains("max-w-"));
         assert!(!html.contains("<script>"));
         assert!(html.contains("&lt;script&gt;"));
@@ -935,7 +1023,7 @@ mod tests {
         assert!(html.contains("name=\"noindex\""));
         assert!(!html.contains("id=\"site-noindex\" name=\"noindex\" value=\"1\" aria-describedby=\"noindex-help\" checked"));
         site.noindex = true;
-        assert!(form(&site, "safe-token", None).contains("id=\"site-noindex\" name=\"noindex\" value=\"1\" aria-describedby=\"noindex-help\" checked"));
+        assert!(form(&site, "safe-token", None, &[]).contains("id=\"site-noindex\" name=\"noindex\" value=\"1\" aria-describedby=\"noindex-help\" checked"));
     }
 
     #[test]

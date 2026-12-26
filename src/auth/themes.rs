@@ -9,8 +9,8 @@ use axum::{
 use sqlx::{MySqlPool, Row};
 use std::{collections::HashMap, path::PathBuf};
 
-type Values = HashMap<String, String>;
-type PageResult = Result<Response, Response>;
+pub(super) type Values = HashMap<String, String>;
+pub(super) type PageResult = Result<Response, Response>;
 
 const MAX_PART: usize = 65536;
 const PARTS: [(&str, &str); 5] = [
@@ -124,8 +124,7 @@ const STARTER_POST: &str = r#"<article class="post">
 <nav class="more-posts" aria-label="More posts">{{#each entries}}<a class="more-link" href="{{url}}">{{title}}</a>{{/each}}</nav>
 "#;
 
-const STARTER_HEADER: &str =
-    r#"<header class="site-header"><a class="site-brand" href="/">{{site_title}}</a><nav><a href="/">Home</a></nav></header>
+const STARTER_HEADER: &str = r#"<header class="site-header"><a class="site-brand" href="/">{{site_title}}</a><nav><a href="/">Home</a></nav></header>
 "#;
 
 const STARTER_FOOTER: &str = r#"<footer class="site-footer"><p>© {{site_title}}</p></footer>
@@ -240,6 +239,7 @@ pub(super) struct Entry {
     pub(super) fields: Values,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn fill(
     template: &str,
     vars: &Values,
@@ -247,6 +247,8 @@ fn fill(
     html_fields: &std::collections::HashSet<String>,
     entries: &[Entry],
     menus: &Values,
+    site: &Values,
+    site_html: &std::collections::HashSet<String>,
 ) -> String {
     let mut output = String::with_capacity(template.len() + 256);
     let mut rest = template;
@@ -268,7 +270,16 @@ fn fill(
             };
             if name.trim() == "entries" {
                 for entry in entries {
-                    output.push_str(&fill(inner, &entry.vars, &entry.fields, html_fields, &[], menus));
+                    output.push_str(&fill(
+                        inner,
+                        &entry.vars,
+                        &entry.fields,
+                        html_fields,
+                        &[],
+                        menus,
+                        site,
+                        site_html,
+                    ));
                 }
             }
             rest = after;
@@ -281,6 +292,13 @@ fn fill(
         if let Some(key) = token.strip_prefix("field:") {
             let value = fields.get(key).map_or("", String::as_str);
             if html_fields.contains(key) {
+                output.push_str(value);
+            } else {
+                output.push_str(&web::escape(value));
+            }
+        } else if let Some(key) = token.strip_prefix("site:") {
+            let value = site.get(key).map_or("", String::as_str);
+            if site_html.contains(key) {
                 output.push_str(value);
             } else {
                 output.push_str(&web::escape(value));
@@ -298,6 +316,7 @@ fn fill(
     output
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_entry(
     theme: &Theme,
     vars: &Values,
@@ -306,12 +325,41 @@ pub(super) fn render_entry(
     html_fields: &std::collections::HashSet<String>,
     entries: &[Entry],
     menus: &Values,
+    site: &Values,
+    site_html: &std::collections::HashSet<String>,
 ) -> String {
     let mut post_vars = vars.clone();
     post_vars.insert("content".into(), content.to_owned());
-    let article = fill(&theme.post, &post_vars, fields, html_fields, entries, menus);
-    let header = fill(&theme.header, vars, fields, html_fields, &[], menus);
-    let footer = fill(&theme.footer, vars, fields, html_fields, &[], menus);
+    let article = fill(
+        &theme.post,
+        &post_vars,
+        fields,
+        html_fields,
+        entries,
+        menus,
+        site,
+        site_html,
+    );
+    let header = fill(
+        &theme.header,
+        vars,
+        fields,
+        html_fields,
+        &[],
+        menus,
+        site,
+        site_html,
+    );
+    let footer = fill(
+        &theme.footer,
+        vars,
+        fields,
+        html_fields,
+        &[],
+        menus,
+        site,
+        site_html,
+    );
     let mut page_vars = vars.clone();
     page_vars.insert("content".into(), article);
     page_vars.insert("header".into(), header);
@@ -327,7 +375,16 @@ pub(super) fn render_entry(
             String::new()
         },
     );
-    fill(&theme.page, &page_vars, fields, html_fields, &[], menus)
+    fill(
+        &theme.page,
+        &page_vars,
+        fields,
+        html_fields,
+        &[],
+        menus,
+        site,
+        site_html,
+    )
 }
 
 async fn stylesheet(Path(slug): Path<String>) -> Response {
@@ -464,7 +521,7 @@ async fn list(State(state): State<AppState>, headers: HeaderMap) -> PageResult {
     };
     let path = web::escape(&dir().display().to_string());
     let body = format!(
-        r#"<section class="dashboard"><div class="dashboard-heading"><div><p class="eyebrow">DESIGN</p><h1>Themes</h1><p class="intro">Themes are folders in <code>{path}</code>. Copy the <code>classic</code> theme to create your own.</p></div></div><div class="grid gap-4">{cards}</div>{note}</section>"#
+        r#"<section class="dashboard"><div class="dashboard-heading"><div><p class="eyebrow">DESIGN</p><h1>Themes</h1><p class="intro">Themes are folders in <code>{path}</code>. Copy the <code>classic</code> theme to create your own.</p></div><a class="site-action" href="/customizer">Customizer</a></div><div class="grid gap-4">{cards}</div>{note}</section>"#
     );
     Ok(page(&state, &headers, &ctx, "Themes", &body, StatusCode::OK).await)
 }
@@ -490,9 +547,13 @@ async fn show(
     let hidden = hidden(&state, &headers, &ctx);
     let is_active = active.as_deref() == Some(slug.as_str());
     let activate = if is_active {
-        format!(r#"<form method="post" action="/themes/{slug_escaped}/activate">{hidden}<input type="hidden" name="theme" value=""><button class="secondary" type="submit">Deactivate</button></form>"#)
+        format!(
+            r#"<form method="post" action="/themes/{slug_escaped}/activate">{hidden}<input type="hidden" name="theme" value=""><button class="secondary" type="submit">Deactivate</button></form>"#
+        )
     } else {
-        format!(r#"<form method="post" action="/themes/{slug_escaped}/activate">{hidden}<input type="hidden" name="theme" value="{slug_escaped}"><button class="site-action" type="submit">Activate theme</button></form>"#)
+        format!(
+            r#"<form method="post" action="/themes/{slug_escaped}/activate">{hidden}<input type="hidden" name="theme" value="{slug_escaped}"><button class="site-action" type="submit">Activate theme</button></form>"#
+        )
     };
     let badge = if is_active {
         r#" <span class="workspace-active-label">Active</span>"#
@@ -504,8 +565,15 @@ async fn show(
     } else {
         ""
     };
-    let collections = database(sqlx::query("SELECT name FROM content_types WHERE theme = ? AND workspace_id = ? ORDER BY name")
-        .bind(&slug).bind(ctx.workspace_id).fetch_all(&state.pool).await)?;
+    let collections = database(
+        sqlx::query(
+            "SELECT name FROM content_types WHERE theme = ? AND workspace_id = ? ORDER BY name",
+        )
+        .bind(&slug)
+        .bind(ctx.workspace_id)
+        .fetch_all(&state.pool)
+        .await,
+    )?;
     let used_by = if collections.is_empty() {
         String::new()
     } else {
@@ -514,7 +582,9 @@ async fn show(
             .map(|row| web::escape(row.get::<&str, _>("name")))
             .collect::<Vec<_>>()
             .join(", ");
-        format!("<p class=\"field-hint mt-4\">Collections using this theme for all entries: {names}</p>")
+        format!(
+            "<p class=\"field-hint mt-4\">Collections using this theme for all entries: {names}</p>"
+        )
     };
     let mut files = String::new();
     for (_, file) in PARTS {
@@ -528,8 +598,8 @@ async fn show(
     let path = web::escape(&theme_dir(&slug).display().to_string());
     let body = format!(
         r#"<section class="dashboard menu-overview">
-<div class="menu-overview-heading"><div><p class="eyebrow">THEME</p><h1>{name}{badge}</h1><p class="menu-overview-description"><code>{path}</code></p></div><div class="menu-overview-actions">{activate}</div></div>{notice}
-<div class="menu-overview-layout"><div class="menu-editor-main"><section class="card"><h2>Files</h2><ul class="content-fields">{files}</ul><p class="field-hint mt-4">Edit these files on disk to change the theme. Templates support <code>{{{{title}}}}</code>, <code>{{{{site_title}}}}</code>, <code>{{{{content}}}}</code>, <code>{{{{header}}}}</code>, <code>{{{{footer}}}}</code>, <code>{{{{stylesheet}}}}</code>, <code>{{{{language}}}}</code>, <code>{{{{slug}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{domain}}}}</code>, <code>{{{{robots}}}}</code>, and <code>{{{{field:key}}}}</code>. Render menus with <code>{{{{menu:slug}}}}</code>, loop sibling published entries with <code>{{{{#each entries}}}}…{{{{/each}}}}</code>. Rich text fields render their saved HTML through <code>{{{{field:key}}}}</code>.</p>{used_by}</section></div>
+<div class="menu-overview-heading"><div><p class="eyebrow">THEME</p><h1>{name}{badge}</h1><p class="menu-overview-description"><code>{path}</code></p></div><div class="menu-overview-actions"><a class="collection-secondary-action" href="/customizer">Customizer</a>{activate}</div></div>{notice}
+<div class="menu-overview-layout"><div class="menu-editor-main"><section class="card"><h2>Files</h2><ul class="content-fields">{files}</ul><p class="field-hint mt-4">Edit these files on disk to change the theme. Templates support <code>{{{{title}}}}</code>, <code>{{{{site_title}}}}</code>, <code>{{{{content}}}}</code>, <code>{{{{header}}}}</code>, <code>{{{{footer}}}}</code>, <code>{{{{stylesheet}}}}</code>, <code>{{{{language}}}}</code>, <code>{{{{slug}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{domain}}}}</code>, <code>{{{{robots}}}}</code>, and <code>{{{{field:key}}}}</code>. Render menus with <code>{{{{menu:slug}}}}</code>, loop sibling published entries with <code>{{{{#each entries}}}}…{{{{/each}}}}</code>. Rich text fields render their saved HTML through <code>{{{{field:key}}}}</code>. Site values from the <a href="/customizer">Customizer</a> render with <code>{{{{site:key}}}}</code>, such as <code>{{{{site:logo}}}}</code>.</p>{used_by}</section></div>
 <aside class="card menu-overview-theme" aria-labelledby="theme-rename-heading"><span class="menu-overview-theme-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg></span><h2 id="theme-rename-heading">Rename theme</h2><p>Shown in the theme list. Saved as the “Theme Name” header in <code>style.css</code>.</p><form method="post" action="/themes/{slug_escaped}/rename">{hidden}<label for="theme-name">Name</label><input id="theme-name" name="name" value="{name}" maxlength="80" required><button class="site-action mt-4" type="submit">Rename theme</button></form></aside></div></section>"#
     );
     Ok(page(&state, &headers, &ctx, "Theme", &body, StatusCode::OK).await)
@@ -579,7 +649,10 @@ async fn rename(
             "Could not update the theme name.",
         )
     })?;
-    Ok(web::redirect(&headers, &format!("/themes/{slug}?renamed=1")))
+    Ok(web::redirect(
+        &headers,
+        &format!("/themes/{slug}?renamed=1"),
+    ))
 }
 
 async fn activate(
@@ -622,7 +695,8 @@ mod tests {
             name: "My theme".into(),
             page: "<html>{{stylesheet}}<body>{{header}}{{content}}{{footer}}</body></html>".into(),
             post: "<article><h1>{{title}}</h1>{{content}}<p>{{field:intro}}</p></article>".into(),
-            header: "<header>{{site_title}}</header>".into(),
+            header: "<header>{{site_title}}<img src=\"{{site:logo}}\">{{site:missing}}</header>"
+                .into(),
             footer: "<footer>f</footer>".into(),
             has_css: true,
         };
@@ -632,8 +706,19 @@ mod tests {
             ("language".into(), "en".into()),
         ]);
         let fields = Values::from([("intro".into(), "Hi <script>".into())]);
-        let html = render_entry(&theme, &vars, "<dl>fields</dl>", &fields, &Default::default(), &[], &Values::new());
-        assert!(html.contains("<header>Site</header>"));
+        let site = Values::from([("logo".into(), "/uploads/k/logo.png".into())]);
+        let html = render_entry(
+            &theme,
+            &vars,
+            "<dl>fields</dl>",
+            &fields,
+            &Default::default(),
+            &[],
+            &Values::new(),
+            &site,
+            &Default::default(),
+        );
+        assert!(html.contains("<header>Site<img src=\"/uploads/k/logo.png\"></header>"));
         assert!(html.contains("<footer>f</footer>"));
         assert!(html.contains("/themes/my-theme/style.css"));
         assert!(html.contains("<h1>A &lt;b&gt;post&lt;/b&gt;</h1>"));
@@ -643,7 +728,20 @@ mod tests {
             has_css: false,
             ..theme
         };
-        assert!(!render_entry(&no_css, &vars, "", &fields, &Default::default(), &[], &Values::new()).contains("style.css"));
+        assert!(
+            !render_entry(
+                &no_css,
+                &vars,
+                "",
+                &fields,
+                &Default::default(),
+                &[],
+                &Values::new(),
+                &site,
+                &Default::default()
+            )
+            .contains("style.css")
+        );
     }
 
     #[test]
@@ -652,7 +750,7 @@ mod tests {
             slug: "t".into(),
             name: "T".into(),
             page: "{{content}}".into(),
-            post: "{{content}}<ul>{{#each entries}}<li><a href=\"{{url}}\">{{title}}</a> {{field:intro}}</li>{{/each}}</ul>".into(),
+            post: "{{content}}<ul>{{#each entries}}<li><a href=\"{{url}}\">{{title}}</a> {{field:intro}}{{site:tagline}}</li>{{/each}}</ul>".into(),
             header: String::new(),
             footer: String::new(),
             has_css: false,
@@ -675,9 +773,22 @@ mod tests {
                 fields: Values::new(),
             },
         ];
-        let html = render_entry(&theme, &Values::new(), "BODY", &Values::new(), &Default::default(), &entries, &Values::new());
-        assert!(html.contains(r#"<li><a href="/blog/first">First &amp; &lt;b&gt;</a> Hi &lt;em&gt;</li>"#));
-        assert!(html.contains(r#"<li><a href="/blog/second">Second</a> </li>"#));
+        let html = render_entry(
+            &theme,
+            &Values::new(),
+            "BODY",
+            &Values::new(),
+            &Default::default(),
+            &entries,
+            &Values::new(),
+            &Values::from([("tagline".into(), "T<em>".into())]),
+            &Default::default(),
+        );
+        assert!(html.contains("T&lt;em&gt;"));
+        assert!(html.contains(
+            r#"<li><a href="/blog/first">First &amp; &lt;b&gt;</a> Hi &lt;em&gt;T&lt;em&gt;</li>"#
+        ));
+        assert!(html.contains(r#"<li><a href="/blog/second">Second</a> T&lt;em&gt;</li>"#));
         assert!(!html.contains("{{#each"));
         assert!(!html.contains("{{/each}}"));
     }

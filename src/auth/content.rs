@@ -9,7 +9,7 @@ use axum::{
 use sqlx::{MySqlPool, Row};
 use std::collections::HashMap;
 
-const KINDS: &[(&str, &str)] = &[
+pub(super) const KINDS: &[(&str, &str)] = &[
     ("text", "Text"),
     ("long_text", "Long text"),
     ("number", "Number"),
@@ -196,9 +196,10 @@ async fn page(
     status: StatusCode,
 ) -> Response {
     let token = web::csrf_token(headers, state.secure_cookies);
-    let content =
-        web::workspace_content_for_collection(state, &ctx.user, &token, title, title, body, selected)
-            .await;
+    let content = web::workspace_content_for_collection(
+        state, &ctx.user, &token, title, title, body, selected,
+    )
+    .await;
     (
         status,
         [(
@@ -210,7 +211,7 @@ async fn page(
         .into_response()
 }
 
-fn valid_key(input: &str, separator: u8) -> bool {
+pub(super) fn valid_key(input: &str, separator: u8) -> bool {
     !input.is_empty()
         && input.len() <= 64
         && input.as_bytes()[0].is_ascii_lowercase()
@@ -219,11 +220,11 @@ fn valid_key(input: &str, separator: u8) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == separator)
 }
 
-fn valid_label(input: &str, max: usize) -> bool {
+pub(super) fn valid_label(input: &str, max: usize) -> bool {
     !input.is_empty() && input.chars().count() <= max && !input.chars().any(char::is_control)
 }
 
-fn automatic_field_key(label: &str) -> String {
+pub(super) fn automatic_field_key(label: &str) -> String {
     let mut key = String::new();
     for c in label.chars() {
         if c.is_ascii_alphanumeric() {
@@ -600,7 +601,10 @@ async fn save_permalink(
     }
     let theme = match value(&values, "theme") {
         "" => None,
-        slug if super::themes::installed().iter().any(|(installed, _)| installed == slug) => {
+        slug if super::themes::installed()
+            .iter()
+            .any(|(installed, _)| installed == slug) =>
+        {
             Some(slug.to_owned())
         }
         _ => {
@@ -810,7 +814,7 @@ fn entry_list_preview(item: &Collection, status: &str, slug: Option<&str>) -> St
         .unwrap_or_default()
 }
 
-fn valid_date(value: &str) -> bool {
+pub(super) fn valid_date(value: &str) -> bool {
     if value.len() != 10 || value.as_bytes()[4] != b'-' || value.as_bytes()[7] != b'-' {
         return false;
     }
@@ -878,50 +882,14 @@ fn validate_entry(definitions: &[Field], values: &Values) -> Result<Values, Stri
         if field.required && missing {
             return Err(format!("{} is required.", field.label));
         }
-        let valid = match field.kind.as_str() {
-            "text" => input.chars().count() <= 500 && !input.chars().any(char::is_control),
-            "long_text" => {
-                input.chars().count() <= 10000
-                    && !input
-                        .chars()
-                        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
-            }
-            "number" => input.is_empty() || input.parse::<f64>().is_ok_and(f64::is_finite),
-            "date" => input.is_empty() || valid_date(input),
-            "boolean" => matches!(input, "" | "true"),
-            "url" => {
-                input.is_empty()
-                    || (input.len() <= 2048
-                        && input.parse::<axum::http::Uri>().is_ok_and(|uri| {
-                            matches!(uri.scheme_str(), Some("http" | "https"))
-                                && uri
-                                    .authority()
-                                    .is_some_and(|authority| !authority.host().is_empty())
-                        }))
-            }
-            "media" => input.is_empty() || (input.len() <= 2048 && input.starts_with("/uploads/")),
-            "rich_text" => input.len() <= 20000
-                && !input
-                    .chars()
-                    .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')),
-            _ => false,
-        };
+        let valid = valid_field_value(&field.kind, input);
         if !valid {
             return Err(format!(
                 "{} has an invalid value or exceeds its length limit.",
                 field.label
             ));
         }
-        data.insert(
-            field.key.clone(),
-            if field.kind == "boolean" {
-                (input == "true").to_string()
-            } else if field.kind == "rich_text" {
-                ammonia::clean(input).to_string()
-            } else {
-                input.to_owned()
-            },
-        );
+        data.insert(field.key.clone(), field_stored_value(&field.kind, input));
     }
     Ok(data)
 }
@@ -1000,55 +968,14 @@ fn entry_form(
     let mut inputs = String::new();
     for field in definitions {
         let key = format!("f_{}", field.key);
-        let input = web::escape(value(values, &key));
-        let label = web::escape(&field.label);
-        let required = if field.required { " required" } else { "" };
-        let hint = if field.required {
-            "Required"
-        } else {
-            "Optional"
-        };
-        inputs.push_str(&match field.kind.as_str() {
-            "boolean" => format!(r#"<label class="content-checkbox" for="{key}"><input id="{key}" type="checkbox" name="{key}" value="true"{}{required}> {label} ({hint})</label>"#, if input == "true" { " checked" } else { "" }),
-            "long_text" => format!(r#"<label for="{key}">{label} ({hint})</label><textarea class="content-textarea" id="{key}" name="{key}" maxlength="10000" rows="8"{required}>{input}</textarea>"#),
-            "rich_text" => format!(
-                r#"<p class="content-media-label" id="{key}-label">{label} <span>{hint}</span></p><div class="content-rich" data-content-rich role="group" aria-labelledby="{key}-label"><input type="hidden" id="{key}" name="{key}" value="{input}"><div class="content-rich-toolbar" role="toolbar" aria-label="Text formatting"><button type="button" data-rich-cmd="bold" title="Bold" aria-label="Bold"><b>B</b></button><button type="button" data-rich-cmd="italic" title="Italic" aria-label="Italic"><i>I</i></button><button type="button" data-rich-cmd="underline" title="Underline" aria-label="Underline"><u>U</u></button><button type="button" data-rich-cmd="strikeThrough" title="Strikethrough" aria-label="Strikethrough"><s>S</s></button><button type="button" data-rich-cmd="h1" title="Heading 1" aria-label="Heading 1">H1</button><button type="button" data-rich-cmd="h2" title="Heading 2" aria-label="Heading 2">H2</button><button type="button" data-rich-cmd="h3" title="Heading 3" aria-label="Heading 3">H3</button><button type="button" data-rich-cmd="h4" title="Heading 4" aria-label="Heading 4">H4</button><button type="button" data-rich-cmd="h5" title="Heading 5" aria-label="Heading 5">H5</button><button type="button" data-rich-cmd="insertUnorderedList" title="Bullet list" aria-label="Bullet list">&bull;&ndash;</button><button type="button" data-rich-cmd="insertOrderedList" title="Numbered list" aria-label="Numbered list">1&ndash;</button><button type="button" data-rich-cmd="createLink" title="Insert link" aria-label="Insert link"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M10 14a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.5 1.5M14 10a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.5-1.5"/></svg></button><button type="button" data-rich-cmd="removeFormat" title="Clear formatting" aria-label="Clear formatting">Tx</button><button class="content-rich-code-toggle" type="button" data-rich-code title="View HTML source" aria-label="View HTML source">&lt;/&gt;</button></div><div class="content-rich-editor" data-content-rich-editor contenteditable="true" role="textbox" aria-multiline="true"></div><textarea class="content-rich-source" data-content-rich-source rows="10" spellcheck="false" aria-label="HTML source" hidden></textarea></div><p class="field-hint">Formatting is saved as content HTML and rendered on the public page.</p>"#,
-            ),
-            "media" => {
-                let raw = value(values, &key);
-                let selected = if raw.is_empty() { " hidden" } else { "" };
-                let filename = web::escape(
-                    media.iter().find(|(url, _)| url == raw)
-                        .map(|(_, name)| name.as_str())
-                        .unwrap_or_else(|| raw.rsplit('/').next().unwrap_or_default()),
-                );
-                let preview = raw.strip_prefix("/uploads/")
-                    .and_then(|path| path.split_once('/'))
-                    .filter(|(key, filename)| key.len() == 64
-                        && key.bytes().all(|c| c.is_ascii_hexdigit())
-                        && filename.rsplit_once('.').is_some_and(|(_, extension)| {
-                            matches!(extension, "png" | "jpg" | "jpeg" | "webp" | "gif")
-                        }))
-                    .map(|(key, _)| format!(r#"src="/uploads/{key}/thumbnail""#))
-                    .unwrap_or_else(|| "hidden".into());
-                format!(
-                    r#"<p class="content-media-label" id="{key}-label">{label} <span>{hint}</span></p><div class="content-media-field" data-content-media data-max-bytes="{max_file}" data-required="{is_required}" role="group" aria-labelledby="{key}-label">
-<input type="hidden" id="{key}" name="{key}" value="{input}" data-content-media-value>
-<div class="content-media-selection" data-content-media-selection{selected}><img class="content-media-preview" data-content-media-preview {preview} alt=""><span class="content-media-file-icon" data-content-media-icon><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M14 3H5v18h14V8ZM14 3v6h5M8 14h8M8 17h5"/></svg></span><div><strong data-content-media-name>{filename}</strong><span>Selected media</span></div><button class="content-media-remove" type="button" data-content-media-remove hidden aria-label="Remove {label} selection"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
-<div data-content-media-upload hidden><label class="content-media-dropzone" for="{key}-upload" data-content-media-dropzone><input class="sr-only" id="{key}-upload" type="file" accept="{accept}" data-content-media-file aria-describedby="{key}-upload-hint {key}-upload-status"><span class="content-media-drop-icon"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 16v5h16v-5"/></svg></span><strong>Drag &amp; drop a file here</strong><span>or <u>browse files</u> from your device</span><small>Images, documents &amp; more &middot; Up to 10 MB</small></label>
-<div class="content-media-source-divider"><span>or use an existing file</span></div><button class="secondary content-media-library-button" type="button" data-content-media-library aria-haspopup="dialog" aria-controls="content-media-picker"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8" cy="8" r="1"/><path d="m21 16-6-6-7 8-3-3-2 2"/></svg>Choose from library</button>
-<div class="content-media-retry-actions"><button class="secondary" type="button" data-content-media-submit hidden>Retry upload</button><button class="content-media-clear" type="button" data-content-media-clear hidden>Cancel file</button></div><p class="field-hint" id="{key}-upload-hint">Uploads are added to your library immediately. Save the entry to keep your selection.</p><p class="content-media-upload-status" id="{key}-upload-status" data-content-media-status role="status" aria-live="polite"></p></div>
-<noscript><p class="field-hint">Enable JavaScript to upload or choose media here.</p></noscript></div>"#,
-                    max_file = super::media::MAX_FILE,
-                    accept = super::media::ACCEPT,
-                    is_required = field.required,
-                )
-            }
-            kind => {
-                let (kind, extra) = match kind { "number" => ("number", " step=\"any\""), "date" => ("date", " min=\"0001-01-01\" max=\"9999-12-31\""), "url" => ("url", " maxlength=\"2048\""), _ => ("text", " maxlength=\"500\"") };
-                format!(r#"<label for="{key}">{label} ({hint})</label><input id="{key}" type="{kind}" name="{key}" value="{input}"{extra}{required}>"#)
-            }
-        });
+        inputs.push_str(&field_input(
+            &key,
+            &field.label,
+            &field.kind,
+            value(values, &key),
+            field.required,
+            media,
+        ));
     }
     let is_published = value(values, "status") == "published";
     let published = if is_published { " checked" } else { "" };
@@ -1068,7 +995,125 @@ fn entry_form(
     html
 }
 
-fn media_picker_dialog() -> &'static str {
+pub(super) fn field_input(
+    key: &str,
+    label: &str,
+    kind: &str,
+    raw: &str,
+    required_field: bool,
+    media: &[(String, String)],
+) -> String {
+    let input = web::escape(raw);
+    let label = web::escape(label);
+    let required = if required_field { " required" } else { "" };
+    let hint = if required_field {
+        "Required"
+    } else {
+        "Optional"
+    };
+    match kind {
+        "boolean" => format!(
+            r#"<label class="content-checkbox" for="{key}"><input id="{key}" type="checkbox" name="{key}" value="true"{}{required}> {label} ({hint})</label>"#,
+            if input == "true" { " checked" } else { "" }
+        ),
+        "long_text" => format!(
+            r#"<label for="{key}">{label} ({hint})</label><textarea class="content-textarea" id="{key}" name="{key}" maxlength="10000" rows="8"{required}>{input}</textarea>"#
+        ),
+        "rich_text" => format!(
+            r#"<p class="content-media-label" id="{key}-label">{label} <span>{hint}</span></p><div class="content-rich" data-content-rich role="group" aria-labelledby="{key}-label"><input type="hidden" id="{key}" name="{key}" value="{input}"><div class="content-rich-toolbar" role="toolbar" aria-label="Text formatting"><button type="button" data-rich-cmd="bold" title="Bold" aria-label="Bold"><b>B</b></button><button type="button" data-rich-cmd="italic" title="Italic" aria-label="Italic"><i>I</i></button><button type="button" data-rich-cmd="underline" title="Underline" aria-label="Underline"><u>U</u></button><button type="button" data-rich-cmd="strikeThrough" title="Strikethrough" aria-label="Strikethrough"><s>S</s></button><button type="button" data-rich-cmd="h1" title="Heading 1" aria-label="Heading 1">H1</button><button type="button" data-rich-cmd="h2" title="Heading 2" aria-label="Heading 2">H2</button><button type="button" data-rich-cmd="h3" title="Heading 3" aria-label="Heading 3">H3</button><button type="button" data-rich-cmd="h4" title="Heading 4" aria-label="Heading 4">H4</button><button type="button" data-rich-cmd="h5" title="Heading 5" aria-label="Heading 5">H5</button><button type="button" data-rich-cmd="insertUnorderedList" title="Bullet list" aria-label="Bullet list">&bull;&ndash;</button><button type="button" data-rich-cmd="insertOrderedList" title="Numbered list" aria-label="Numbered list">1&ndash;</button><button type="button" data-rich-cmd="createLink" title="Insert link" aria-label="Insert link"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M10 14a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.5 1.5M14 10a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.5-1.5"/></svg></button><button type="button" data-rich-cmd="removeFormat" title="Clear formatting" aria-label="Clear formatting">Tx</button><button class="content-rich-code-toggle" type="button" data-rich-code title="View HTML source" aria-label="View HTML source">&lt;/&gt;</button></div><div class="content-rich-editor" data-content-rich-editor contenteditable="true" role="textbox" aria-multiline="true"></div><textarea class="content-rich-source" data-content-rich-source rows="10" spellcheck="false" aria-label="HTML source" hidden></textarea></div><p class="field-hint">Formatting is saved as content HTML and rendered on the public page.</p>"#,
+        ),
+        "media" => {
+            let selected = if raw.is_empty() { " hidden" } else { "" };
+            let filename = web::escape(
+                media
+                    .iter()
+                    .find(|(url, _)| url == raw)
+                    .map(|(_, name)| name.as_str())
+                    .unwrap_or_else(|| raw.rsplit('/').next().unwrap_or_default()),
+            );
+            let preview = raw
+                .strip_prefix("/uploads/")
+                .and_then(|path| path.split_once('/'))
+                .filter(|(key, filename)| {
+                    key.len() == 64
+                        && key.bytes().all(|c| c.is_ascii_hexdigit())
+                        && filename.rsplit_once('.').is_some_and(|(_, extension)| {
+                            matches!(extension, "png" | "jpg" | "jpeg" | "webp" | "gif")
+                        })
+                })
+                .map(|(key, _)| format!(r#"src="/uploads/{key}/thumbnail""#))
+                .unwrap_or_else(|| "hidden".into());
+            format!(
+                r#"<p class="content-media-label" id="{key}-label">{label} <span>{hint}</span></p><div class="content-media-field" data-content-media data-max-bytes="{max_file}" data-required="{is_required}" role="group" aria-labelledby="{key}-label">
+<input type="hidden" id="{key}" name="{key}" value="{input}" data-content-media-value>
+<div class="content-media-selection" data-content-media-selection{selected}><img class="content-media-preview" data-content-media-preview {preview} alt=""><span class="content-media-file-icon" data-content-media-icon><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M14 3H5v18h14V8ZM14 3v6h5M8 14h8M8 17h5"/></svg></span><div><strong data-content-media-name>{filename}</strong><span>Selected media</span></div><button class="content-media-remove" type="button" data-content-media-remove hidden aria-label="Remove {label} selection"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
+<div data-content-media-upload hidden><label class="content-media-dropzone" for="{key}-upload" data-content-media-dropzone><input class="sr-only" id="{key}-upload" type="file" accept="{accept}" data-content-media-file aria-describedby="{key}-upload-hint {key}-upload-status"><span class="content-media-drop-icon"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 16v5h16v-5"/></svg></span><strong>Drag &amp; drop a file here</strong><span>or <u>browse files</u> from your device</span><small>Images, documents &amp; more &middot; Up to 10 MB</small></label>
+<div class="content-media-source-divider"><span>or use an existing file</span></div><button class="secondary content-media-library-button" type="button" data-content-media-library aria-haspopup="dialog" aria-controls="content-media-picker"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8" cy="8" r="1"/><path d="m21 16-6-6-7 8-3-3-2 2"/></svg>Choose from library</button>
+<div class="content-media-retry-actions"><button class="secondary" type="button" data-content-media-submit hidden>Retry upload</button><button class="content-media-clear" type="button" data-content-media-clear hidden>Cancel file</button></div><p class="field-hint" id="{key}-upload-hint">Uploads are added to your library immediately. Save the form to keep your selection.</p><p class="content-media-upload-status" id="{key}-upload-status" data-content-media-status role="status" aria-live="polite"></p></div>
+<noscript><p class="field-hint">Enable JavaScript to upload or choose media here.</p></noscript></div>"#,
+                max_file = super::media::MAX_FILE,
+                accept = super::media::ACCEPT,
+                is_required = required_field,
+            )
+        }
+        kind => {
+            let (kind, extra) = match kind {
+                "number" => ("number", " step=\"any\""),
+                "date" => ("date", " min=\"0001-01-01\" max=\"9999-12-31\""),
+                "url" => ("url", " maxlength=\"2048\""),
+                _ => ("text", " maxlength=\"500\""),
+            };
+            format!(
+                r#"<label for="{key}">{label} ({hint})</label><input id="{key}" type="{kind}" name="{key}" value="{input}"{extra}{required}>"#
+            )
+        }
+    }
+}
+
+pub(super) fn valid_field_value(kind: &str, input: &str) -> bool {
+    match kind {
+        "text" => input.chars().count() <= 500 && !input.chars().any(char::is_control),
+        "long_text" => {
+            input.chars().count() <= 10000
+                && !input
+                    .chars()
+                    .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        }
+        "number" => input.is_empty() || input.parse::<f64>().is_ok_and(f64::is_finite),
+        "date" => input.is_empty() || valid_date(input),
+        "boolean" => matches!(input, "" | "true"),
+        "url" => {
+            input.is_empty()
+                || (input.len() <= 2048
+                    && input.parse::<axum::http::Uri>().is_ok_and(|uri| {
+                        matches!(uri.scheme_str(), Some("http" | "https"))
+                            && uri
+                                .authority()
+                                .is_some_and(|authority| !authority.host().is_empty())
+                    }))
+        }
+        "media" => input.is_empty() || (input.len() <= 2048 && input.starts_with("/uploads/")),
+        "rich_text" => {
+            input.len() <= 20000
+                && !input
+                    .chars()
+                    .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn field_stored_value(kind: &str, input: &str) -> String {
+    if kind == "boolean" {
+        (input == "true").to_string()
+    } else if kind == "rich_text" {
+        ammonia::clean(input).to_string()
+    } else {
+        input.to_owned()
+    }
+}
+
+pub(super) fn media_picker_dialog() -> &'static str {
     r#"<dialog id="content-media-picker" class="content-media-picker" aria-labelledby="content-picker-heading">
 <header class="content-picker-heading"><div><p class="eyebrow">WORKSPACE MEDIA</p><h2 id="content-picker-heading">Choose from library</h2><p>Select a file to use in this field.</p></div><button type="button" data-content-picker-close aria-label="Close media library"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
 <div class="content-picker-search"><label class="sr-only" for="content-picker-search">Search media by file name</label><input id="content-picker-search" type="search" placeholder="Search by file name..." maxlength="100" data-content-picker-search></div>
@@ -1126,7 +1171,7 @@ fn entry_metadata(timestamps: Option<(&str, &str)>) -> String {
     )
 }
 
-async fn media_options(pool: &MySqlPool, workspace_id: u64) -> Vec<(String, String)> {
+pub(super) async fn media_options(pool: &MySqlPool, workspace_id: u64) -> Vec<(String, String)> {
     sqlx::query("SELECT CAST(public_key AS CHAR CHARACTER SET utf8mb4) AS public_key, filename, original_name FROM media_assets WHERE workspace_id = ? ORDER BY created_at DESC, id DESC LIMIT 200")
         .bind(workspace_id)
         .fetch_all(pool)

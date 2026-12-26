@@ -1,5 +1,6 @@
 mod assets;
 mod content;
+mod customizer;
 mod media;
 mod menus;
 mod permalinks;
@@ -125,6 +126,7 @@ pub async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
     workspaces::initialize(pool).await?;
     media::initialize(pool).await?;
     content::initialize(pool).await?;
+    customizer::initialize(pool).await?;
     permalinks::initialize(pool).await?;
     themes::initialize(pool).await?;
     menus::initialize(pool).await?;
@@ -206,6 +208,7 @@ pub async fn router(
         .merge(web::routes())
         .merge(workspaces::routes())
         .merge(content::routes())
+        .merge(customizer::routes())
         .merge(media::routes())
         .merge(permalinks::routes())
         .merge(themes::routes())

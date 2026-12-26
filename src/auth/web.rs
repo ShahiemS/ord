@@ -527,9 +527,23 @@ fn dashboard_sidebar(
     } else {
         ""
     };
-    let themes_icon = sidebar_icon("M12 3a9 9 0 1 0 9 9c0-1.5-1.2-2.7-2.7-2.7h-2a2.3 2.3 0 0 1-2.3-2.3V5.7C14 4.2 13.1 3 12 3Z");
+    let themes_icon = sidebar_icon(
+        "M12 3a9 9 0 1 0 9 9c0-1.5-1.2-2.7-2.7-2.7h-2a2.3 2.3 0 0 1-2.3-2.3V5.7C14 4.2 13.1 3 12 3Z",
+    );
     let themes_active = if section == "Themes" { " active" } else { "" };
     let themes_current = if section == "Themes" {
+        " aria-current=\"page\""
+    } else {
+        ""
+    };
+    let customizer_icon =
+        sidebar_icon("M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6");
+    let customizer_active = if section == "Customizer" {
+        " active"
+    } else {
+        ""
+    };
+    let customizer_current = if section == "Customizer" {
         " aria-current=\"page\""
     } else {
         ""
@@ -564,7 +578,7 @@ fn dashboard_sidebar(
         r##"<aside id="dashboard-sidebar" class="workspace-sidebar" aria-label="Workspace sidebar">
 <div class="workspace-brand"><a href="/" aria-label="ORD dashboard"><img src="/assets/ord-logo.webp" width="124" height="42" alt="ORD"></a><button class="sidebar-close" type="button" data-sidebar-close aria-label="Close navigation">{}</button></div>
 <a class="workspace-switcher" href="/workspaces" title="Switch workspace"><span class="workspace-avatar">O</span><div><strong class="block text-white">{site_name}</strong><span>{site_subtext}</span></div></a>
-<nav aria-label="Main navigation"><p class="workspace-nav-label">Workspace</p><a class="workspace-nav-item{dashboard_active}" href="/"{dashboard_current}>{dashboard_icon}<span>Dashboard</span></a><a class="workspace-nav-item{account_active}" href="/account"{account_current}>{account_icon}<span>My account</span></a><a class="workspace-nav-item{sites_active}" href="/workspaces"{sites_current}>{dashboard_icon}<span>Workspaces</span></a><a class="workspace-nav-item{types_active}" href="/content-types"{types_current}>{content_icon}<span>Content types</span></a>{collection_links}<p class="workspace-nav-label mt-7">Manage website</p><a class="workspace-nav-item{media_active}" href="/media"{media_current}>{media_icon}<span>Media</span></a><a class="workspace-nav-item{themes_active}" href="/themes"{themes_current}>{themes_icon}<span>Themes</span></a><a class="workspace-nav-item{menus_active}" href="/menus"{menus_current}>{menus_icon}<span>Menus</span></a>{upcoming}</nav>
+<nav aria-label="Main navigation"><p class="workspace-nav-label">Workspace</p><a class="workspace-nav-item{dashboard_active}" href="/"{dashboard_current}>{dashboard_icon}<span>Dashboard</span></a><a class="workspace-nav-item{account_active}" href="/account"{account_current}>{account_icon}<span>My account</span></a><a class="workspace-nav-item{sites_active}" href="/workspaces"{sites_current}>{dashboard_icon}<span>Workspaces</span></a><a class="workspace-nav-item{types_active}" href="/content-types"{types_current}>{content_icon}<span>Content types</span></a>{collection_links}<p class="workspace-nav-label mt-7">Manage website</p><a class="workspace-nav-item{media_active}" href="/media"{media_current}>{media_icon}<span>Media</span></a><a class="workspace-nav-item{themes_active}" href="/themes"{themes_current}>{themes_icon}<span>Themes</span></a><a class="workspace-nav-item{customizer_active}" href="/customizer"{customizer_current}>{customizer_icon}<span>Customizer</span></a><a class="workspace-nav-item{menus_active}" href="/menus"{menus_current}>{menus_icon}<span>Menus</span></a>{upcoming}</nav>
 <div class="workspace-sidebar-bottom"><a class="workspace-user" href="/account"><span class="workspace-avatar">{initial}</span><span><strong>{username}</strong><small>{email}</small></span></a>
 <form method="post" action="/logout" hx-post="/logout" hx-target="#logout-message" hx-disabled-elt="find button"><input type="hidden" name="csrf" value="{token}"><button class="workspace-nav-item sidebar-signout" type="submit">{}<span>Sign out</span></button><div id="logout-message" role="status"></div></form>
 </div>

@@ -380,7 +380,9 @@ fn parse_items(values: &Values, entries: &[(u64, String, String)]) -> Vec<Item> 
             && let Some(child) = parent.children.last_mut()
         {
             child.children.push(item);
-        } else if depth >= 1 && let Some(parent) = items.last_mut() {
+        } else if depth >= 1
+            && let Some(parent) = items.last_mut()
+        {
             parent.children.push(item);
         } else {
             items.push(item);
@@ -412,14 +414,13 @@ fn validate<'a>(values: &'a Values, items: &[Item]) -> Result<&'a str, &'static 
         );
     }
     if each_item(items).any(|item| {
-            !item.href.starts_with("entry:")
-                && !item.href.starts_with('/')
-                && !item.href.starts_with("https://")
-                && !item.href.starts_with("http://")
-                && !item.href.starts_with("mailto:")
-                && !item.href.starts_with("tel:")
-        })
-    {
+        !item.href.starts_with("entry:")
+            && !item.href.starts_with('/')
+            && !item.href.starts_with("https://")
+            && !item.href.starts_with("http://")
+            && !item.href.starts_with("mailto:")
+            && !item.href.starts_with("tel:")
+    }) {
         return Err(
             "Custom links must start with /, https://, http://, mailto:, or tel: — or pick an entry.",
         );
@@ -469,7 +470,16 @@ async fn list(State(state): State<AppState>, headers: HeaderMap) -> PageResult {
     let body = format!(
         r#"<section class="dashboard"><div class="dashboard-heading"><div><p class="eyebrow">NAVIGATION</p><h1>Menus</h1><p class="intro">Link lists for this site’s themes.</p></div><a class="site-action" href="/menus/new">+ New menu</a></div><div class="grid gap-4">{cards}</div></section>"#
     );
-    Ok(menu_page(&state, &headers, &ctx, "Menus", "Menus", &body, StatusCode::OK).await)
+    Ok(menu_page(
+        &state,
+        &headers,
+        &ctx,
+        "Menus",
+        "Menus",
+        &body,
+        StatusCode::OK,
+    )
+    .await)
 }
 
 async fn new_menu(State(state): State<AppState>, headers: HeaderMap) -> PageResult {
@@ -482,7 +492,16 @@ async fn new_menu(State(state): State<AppState>, headers: HeaderMap) -> PageResu
         None,
         &entries,
     );
-    Ok(menu_page(&state, &headers, &ctx, "New menu", "New menu", &body, StatusCode::OK).await)
+    Ok(menu_page(
+        &state,
+        &headers,
+        &ctx,
+        "New menu",
+        "New menu",
+        &body,
+        StatusCode::OK,
+    )
+    .await)
 }
 
 async fn create(
@@ -628,7 +647,16 @@ async fn edit_page(
         None,
         &entries,
     );
-    Ok(menu_page(&state, &headers, &ctx, &crumb, "Edit menu", &body, StatusCode::OK).await)
+    Ok(menu_page(
+        &state,
+        &headers,
+        &ctx,
+        &crumb,
+        "Edit menu",
+        &body,
+        StatusCode::OK,
+    )
+    .await)
 }
 
 async fn update(
@@ -720,7 +748,16 @@ async fn confirm_delete(
     let body = format!(
         r#"<section class="card w-full"><p class="eyebrow">DELETE MENU</p><h1>Delete “{name}”?</h1><p class="intro">Themes using this menu will render nothing in its place. This cannot be undone.</p><form method="post" action="/menus/{id}/delete">{hidden}<button class="primary entry-delete-confirm" type="submit">Delete menu</button></form><p class="alternate"><a href="/menus/{id}">Cancel</a></p></section>"#
     );
-    Ok(menu_page(&state, &headers, &ctx, "Delete menu", "Delete menu", &body, StatusCode::OK).await)
+    Ok(menu_page(
+        &state,
+        &headers,
+        &ctx,
+        "Delete menu",
+        "Delete menu",
+        &body,
+        StatusCode::OK,
+    )
+    .await)
 }
 
 async fn delete(

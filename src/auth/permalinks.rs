@@ -21,6 +21,11 @@ pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
             "slug",
             "ALTER TABLE content_entries ADD COLUMN slug VARCHAR(120) CHARACTER SET ascii NULL",
         ),
+        (
+            "workspaces",
+            "homepage_entry_id",
+            "ALTER TABLE workspaces ADD COLUMN homepage_entry_id BIGINT UNSIGNED NULL, ADD CONSTRAINT workspace_homepage_entry FOREIGN KEY (homepage_entry_id) REFERENCES content_entries(id) ON DELETE SET NULL",
+        ),
     ] {
         let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?")
             .bind(table).bind(column).fetch_one(pool).await?;
@@ -103,6 +108,7 @@ pub(super) fn valid_pattern(pattern: &str) -> bool {
                 | "uploads"
                 | "dashboard"
                 | "content-types"
+                | "customizer"
                 | "workspaces"
                 | "health"
                 | "sites"
@@ -173,7 +179,9 @@ pub(super) fn preview_path(workspace_id: u64, pattern: &str, slug: &str) -> Opti
 }
 
 pub(super) fn routes() -> Router<AppState> {
-    Router::new().route("/sites/{workspace_id}/{*path}", get(public_preview))
+    Router::new()
+        .route("/sites/{workspace_id}", get(preview_home))
+        .route("/sites/{workspace_id}/{*path}", get(public_preview))
 }
 
 fn not_found() -> Response {
@@ -209,7 +217,7 @@ pub(super) async fn public_by_domain(
     let Some(domain) = host(&headers, &uri) else {
         return not_found();
     };
-    if split_path(uri.path()).is_none() {
+    if uri.path() != "/" && split_path(uri.path()).is_none() {
         return not_found();
     }
     let sites = match sqlx::query("SELECT id FROM workspaces WHERE domain = ? LIMIT 2")
@@ -224,6 +232,10 @@ pub(super) async fn public_by_domain(
         return not_found();
     }
     public_entry(&state.pool, sites[0].get("id"), uri.path()).await
+}
+
+async fn preview_home(State(state): State<AppState>, Path(workspace_id): Path<u64>) -> Response {
+    public_entry(&state.pool, workspace_id, "/").await
 }
 
 async fn public_preview(
@@ -244,14 +256,40 @@ fn split_path(path: &str) -> Option<(String, &str)> {
 }
 
 async fn public_entry(pool: &MySqlPool, workspace_id: u64, path: &str) -> Response {
-    let Some((pattern, slug)) = split_path(path) else {
-        return not_found();
-    };
-    let row = match sqlx::query("SELECT e.title, CAST(e.data AS CHAR) AS data, e.slug, t.id AS collection_id, t.theme AS collection_theme, w.site_title, w.site_language, w.noindex, w.domain FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE w.id = ? AND t.permalink_pattern = ? AND e.slug = ? AND e.status = 'published'")
-        .bind(workspace_id).bind(&pattern).bind(slug).fetch_optional(pool).await {
-        Ok(Some(row)) => row,
-        Ok(None) => return not_found(),
-        Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    let (row, pattern) = if path == "/" {
+        let homepage: Option<u64> =
+            match sqlx::query_scalar("SELECT homepage_entry_id FROM workspaces WHERE id = ?")
+                .bind(workspace_id)
+                .fetch_optional(pool)
+                .await
+            {
+                Ok(row) => row.flatten(),
+                Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            };
+        let Some(entry_id) = homepage else {
+            return not_found();
+        };
+        let row = match sqlx::query("SELECT e.title, CAST(e.data AS CHAR) AS data, e.slug, t.id AS collection_id, t.theme AS collection_theme, t.permalink_pattern, w.site_title, w.site_language, w.noindex, w.domain FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE e.id = ? AND t.workspace_id = ? AND e.status = 'published'")
+            .bind(entry_id).bind(workspace_id).fetch_optional(pool).await {
+            Ok(Some(row)) => row,
+            Ok(None) => return not_found(),
+            Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        };
+        let pattern: String = row
+            .get::<Option<String>, _>("permalink_pattern")
+            .unwrap_or_default();
+        (row, pattern)
+    } else {
+        let Some((pattern, slug)) = split_path(path) else {
+            return not_found();
+        };
+        let row = match sqlx::query("SELECT e.title, CAST(e.data AS CHAR) AS data, e.slug, t.id AS collection_id, t.theme AS collection_theme, w.site_title, w.site_language, w.noindex, w.domain FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE w.id = ? AND t.permalink_pattern = ? AND e.slug = ? AND e.status = 'published'")
+            .bind(workspace_id).bind(&pattern).bind(slug).fetch_optional(pool).await {
+            Ok(Some(row)) => row,
+            Ok(None) => return not_found(),
+            Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        };
+        (row, pattern)
     };
     let values: HashMap<String, String> = match serde_json::from_str(row.get::<&str, _>("data")) {
         Ok(values) => values,
@@ -322,9 +360,10 @@ async fn public_entry(pool: &MySqlPool, workspace_id: u64, path: &str) -> Respon
                     vars: HashMap::from([
                         ("title".into(), web::escape(entry.get::<&str, _>("title"))),
                         ("slug".into(), web::escape(slug)),
-                        ("url".into(), web::escape(
-                            &entry_path(&pattern, slug).unwrap_or_default(),
-                        )),
+                        (
+                            "url".into(),
+                            web::escape(&entry_path(&pattern, slug).unwrap_or_default()),
+                        ),
                     ]),
                     fields,
                 })
@@ -340,8 +379,18 @@ async fn public_entry(pool: &MySqlPool, workspace_id: u64, path: &str) -> Respon
             ("domain".into(), web::escape(row.get::<&str, _>("domain"))),
         ]);
         let menus = super::menus::rendered_menus(pool, workspace_id).await;
+        let (site_values, site_html_fields) =
+            super::customizer::site_values(pool, workspace_id).await;
         return Html(super::themes::render_entry(
-            &theme, &vars, &body, &values, &html_fields, &entries, &menus,
+            &theme,
+            &vars,
+            &body,
+            &values,
+            &html_fields,
+            &entries,
+            &menus,
+            &site_values,
+            &site_html_fields,
         ))
         .into_response();
     }

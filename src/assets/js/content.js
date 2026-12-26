@@ -313,7 +313,7 @@
       const remove = group.querySelector('[data-content-media-remove]');
       const clear = group.querySelector('[data-content-media-clear]');
       const status = group.querySelector('[data-content-media-status]');
-      const pendingMessage = 'Upload the selected file before saving this entry, or cancel the file selection.';
+      const pendingMessage = 'Upload the selected file before saving this form, or cancel the file selection.';
       let busy = false;
 
       if (!uploadForms.has(form)) {
@@ -386,7 +386,7 @@
           selected: value.value,
           choose: (asset) => {
             chooseAsset(asset);
-            message(`${asset.name} selected. Save the entry to keep this selection.`);
+            message(`${asset.name} selected. Save the form to keep this selection.`);
           },
         });
       });
@@ -422,7 +422,7 @@
             throw new Error('Could not confirm the uploaded file.');
           }
           chooseAsset(asset);
-          message(`${asset.name} uploaded and selected. Save the entry to keep this selection.`);
+          message(`${asset.name} uploaded and selected. Save the form to keep this selection.`);
         } catch (error) {
           upload.hidden = false;
           clear.hidden = false;
