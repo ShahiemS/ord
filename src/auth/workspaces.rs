@@ -56,7 +56,7 @@ const LANGUAGES: &[(&str, &str)] = &[
 ];
 
 pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
-    sqlx::query(
+    sqlx::query(&crate::db::sql(
         "CREATE TABLE IF NOT EXISTS workspaces (
         id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
         owner_id BIGINT UNSIGNED NOT NULL,
@@ -72,7 +72,7 @@ pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
         UNIQUE KEY owner_domain (owner_id, domain),
         FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
     ) ENGINE=InnoDB",
-    )
+    ))
     .execute(pool)
     .await?;
     for (column, statement) in [
@@ -89,10 +89,10 @@ pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
             "ALTER TABLE workspaces ADD COLUMN noindex TINYINT(1) NOT NULL DEFAULT 0",
         ),
     ] {
-        let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'workspaces' AND COLUMN_NAME = ?")
+        let exists: i64 = sqlx::query_scalar(&crate::db::sql("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'workspaces' AND COLUMN_NAME = ?"))
             .bind(column).fetch_one(pool).await?;
         if exists == 0
-            && let Err(error) = sqlx::query(statement).execute(pool).await
+            && let Err(error) = sqlx::query(&crate::db::sql(statement)).execute(pool).await
             && !error
                 .as_database_error()
                 .and_then(|error| error.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>())
@@ -120,7 +120,7 @@ pub(super) struct WorkspaceSummary {
 }
 
 pub(super) async fn current_workspace(state: &AppState, user_id: u64) -> Option<WorkspaceSummary> {
-    sqlx::query("SELECT w.id, w.site_title, w.domain FROM workspaces w JOIN users u ON u.current_workspace_id = w.id WHERE u.id = ? AND w.owner_id = ?")
+    sqlx::query(&crate::db::sql("SELECT w.id, w.site_title, w.domain FROM workspaces w JOIN users u ON u.current_workspace_id = w.id WHERE u.id = ? AND w.owner_id = ?"))
         .bind(user_id)
         .bind(user_id)
         .fetch_optional(&state.pool)
@@ -135,12 +135,14 @@ pub(super) async fn current_workspace(state: &AppState, user_id: u64) -> Option<
 }
 
 async fn set_current_workspace(state: &AppState, user_id: u64, workspace_id: Option<u64>) -> bool {
-    sqlx::query("UPDATE users SET current_workspace_id = ? WHERE id = ?")
-        .bind(workspace_id)
-        .bind(user_id)
-        .execute(&state.pool)
-        .await
-        .is_ok()
+    sqlx::query(&crate::db::sql(
+        "UPDATE users SET current_workspace_id = ? WHERE id = ?",
+    ))
+    .bind(workspace_id)
+    .bind(user_id)
+    .execute(&state.pool)
+    .await
+    .is_ok()
 }
 
 #[derive(Default)]
@@ -300,7 +302,7 @@ fn format_options(options: &[(&str, &str, &str)], selected: &str) -> String {
 }
 
 async fn homepage_options(pool: &MySqlPool, workspace_id: u64) -> Vec<(u64, String)> {
-    sqlx::query("SELECT e.id, e.title, t.name AS collection, t.permalink_pattern, e.slug FROM content_entries e JOIN content_types t ON t.id = e.content_type_id WHERE t.workspace_id = ? AND e.status = 'published' ORDER BY t.name, e.title, e.id")
+    sqlx::query(&crate::db::sql("SELECT e.id, e.title, t.name AS collection, t.permalink_pattern, e.slug FROM content_entries e JOIN content_types t ON t.id = e.content_type_id WHERE t.workspace_id = ? AND e.status = 'published' ORDER BY t.name, e.title, e.id"))
         .bind(workspace_id)
         .fetch_all(pool)
         .await
@@ -475,7 +477,7 @@ async fn edit_page(
         Ok(user) => user,
         Err(response) => return response,
     };
-    let row = match sqlx::query("SELECT domain, site_title, timezone, date_format, time_format, site_language, noindex, homepage_entry_id FROM workspaces WHERE id = ? AND owner_id = ?")
+    let row = match sqlx::query(&crate::db::sql("SELECT domain, site_title, timezone, date_format, time_format, site_language, noindex, homepage_entry_id FROM workspaces WHERE id = ? AND owner_id = ?"))
         .bind(id).bind(user.id).fetch_optional(&state.pool).await {
         Ok(Some(row)) => row,
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
@@ -515,9 +517,9 @@ pub(super) async fn update(
         Ok(user) => user,
         Err(response) => return response,
     };
-    match sqlx::query(
+    match sqlx::query(&crate::db::sql(
         "SELECT id, date_format, time_format, noindex FROM workspaces WHERE id = ? AND owner_id = ?",
-    )
+    ))
     .bind(id)
     .bind(user.id)
     .fetch_optional(&state.pool)
@@ -708,7 +710,7 @@ async fn save(
         .await;
     }
     if let Some(entry_id) = input.homepage_entry_id {
-        let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM content_entries e JOIN content_types t ON t.id = e.content_type_id WHERE e.id = ? AND t.workspace_id = ? AND e.status = 'published'")
+        let exists: i64 = sqlx::query_scalar(&crate::db::sql("SELECT COUNT(*) FROM content_entries e JOIN content_types t ON t.id = e.content_type_id WHERE e.id = ? AND t.workspace_id = ? AND e.status = 'published'"))
             .bind(entry_id)
             .bind(workspace_id.unwrap_or(0))
             .fetch_one(&state.pool)
@@ -767,10 +769,10 @@ async fn save(
         None
     };
     let result = if let Some(id) = workspace_id {
-        sqlx::query("UPDATE workspaces SET domain = ?, site_title = ?, timezone = ?, site_language = ?, date_format = ?, time_format = ?, noindex = ?, favicon = COALESCE(?, favicon), homepage_entry_id = ? WHERE id = ? AND owner_id = ?")
+        sqlx::query(&crate::db::sql("UPDATE workspaces SET domain = ?, site_title = ?, timezone = ?, site_language = ?, date_format = ?, time_format = ?, noindex = ?, favicon = COALESCE(?, favicon), homepage_entry_id = ? WHERE id = ? AND owner_id = ?"))
             .bind(&input.domain).bind(&input.site_title).bind(&input.timezone).bind(&input.site_language).bind(&input.date_format).bind(&input.time_format).bind(input.noindex).bind(icon).bind(input.homepage_entry_id).bind(id).bind(user.id).execute(&state.pool).await
     } else {
-        sqlx::query("INSERT INTO workspaces (owner_id, domain, site_title, timezone, site_language, date_format, time_format, noindex, favicon, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())")
+        sqlx::query(&crate::db::sql("INSERT INTO workspaces (owner_id, domain, site_title, timezone, site_language, date_format, time_format, noindex, favicon, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())"))
             .bind(user.id).bind(&input.domain).bind(&input.site_title).bind(&input.timezone).bind(&input.site_language).bind(&input.date_format).bind(&input.time_format).bind(input.noindex).bind(icon).execute(&state.pool).await
     };
     match result {
@@ -816,7 +818,7 @@ async fn list(State(state): State<AppState>, headers: HeaderMap) -> Response {
         Err(response) => return response,
     };
     let active_id = current_workspace(&state, user.id).await.map(|site| site.id);
-    let rows = match sqlx::query("SELECT id, domain, site_title, favicon IS NOT NULL AS has_icon FROM workspaces WHERE owner_id = ? ORDER BY created_at DESC, id DESC").bind(user.id).fetch_all(&state.pool).await {
+    let rows = match sqlx::query(&crate::db::sql("SELECT id, domain, site_title, favicon IS NOT NULL AS has_icon FROM workspaces WHERE owner_id = ? ORDER BY created_at DESC, id DESC")).bind(user.id).fetch_all(&state.pool).await {
         Ok(rows) => rows, Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
     let mut cards = String::new();
@@ -859,7 +861,7 @@ async fn show(
         Ok(user) => user,
         Err(response) => return response,
     };
-    let row = match sqlx::query("SELECT domain, site_title, timezone, date_format, time_format, site_language, noindex, favicon IS NOT NULL AS has_icon FROM workspaces WHERE id = ? AND owner_id = ?").bind(id).bind(user.id).fetch_optional(&state.pool).await {
+    let row = match sqlx::query(&crate::db::sql("SELECT domain, site_title, timezone, date_format, time_format, site_language, noindex, favicon IS NOT NULL AS has_icon FROM workspaces WHERE id = ? AND owner_id = ?")).bind(id).bind(user.id).fetch_optional(&state.pool).await {
         Ok(Some(row)) => row, Ok(None) => return StatusCode::NOT_FOUND.into_response(), Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
     if !set_current_workspace(&state, user.id, Some(id)).await {
@@ -931,9 +933,9 @@ async fn favicon(
         Ok(user) => user,
         Err(response) => return response,
     };
-    match sqlx::query_scalar::<_, Option<Vec<u8>>>(
+    match sqlx::query_scalar::<_, Option<Vec<u8>>>(&crate::db::sql(
         "SELECT favicon FROM workspaces WHERE id = ? AND owner_id = ?",
-    )
+    ))
     .bind(id)
     .bind(user.id)
     .fetch_optional(&state.pool)
@@ -1423,16 +1425,17 @@ mod tests {
         let (status, _, body) = request(&app, "GET", location, vec![], cookies, "", false).await;
         assert_eq!(status, StatusCode::OK);
         assert!(String::from_utf8_lossy(&body).contains("active workspace"));
-        let current: Option<u64> =
-            sqlx::query_scalar("SELECT current_workspace_id FROM users WHERE username = ?")
-                .bind(name)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let current: Option<u64> = sqlx::query_scalar(&crate::db::sql(
+            "SELECT current_workspace_id FROM users WHERE username = ?",
+        ))
+        .bind(name)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(current, Some(second_id));
-        let first_id: u64 = sqlx::query_scalar(
+        let first_id: u64 = sqlx::query_scalar(&crate::db::sql(
             "SELECT w.id FROM workspaces w JOIN users u ON u.id = w.owner_id WHERE u.username = ? AND w.domain = ?",
-        )
+        ))
         .bind(name)
         .bind(&domain)
         .fetch_one(&pool)
@@ -1460,12 +1463,13 @@ mod tests {
         let (status, _, _) =
             request(&app, "GET", &first_location, vec![], cookies, "", false).await;
         assert_eq!(status, StatusCode::OK);
-        let current: Option<u64> =
-            sqlx::query_scalar("SELECT current_workspace_id FROM users WHERE username = ?")
-                .bind(name)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let current: Option<u64> = sqlx::query_scalar(&crate::db::sql(
+            "SELECT current_workspace_id FROM users WHERE username = ?",
+        ))
+        .bind(name)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(current, Some(first_id));
         let edit_app = super::super::router(pool.clone(), true).await.unwrap();
         let edit_path = format!("{first_location}/edit");
@@ -1532,11 +1536,13 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(String::from_utf8_lossy(&body).contains(&format!("action=\"{edit_path}\"")));
-        let old_icon: Vec<u8> = sqlx::query_scalar("SELECT favicon FROM workspaces WHERE id = ?")
-            .bind(first_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        let old_icon: Vec<u8> = sqlx::query_scalar(&crate::db::sql(
+            "SELECT favicon FROM workspaces WHERE id = ?",
+        ))
+        .bind(first_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         let edited_domain = format!("edited-{domain}");
         let edited = [
             ("csrf", token.as_str()),
@@ -1559,7 +1565,7 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::SEE_OTHER);
         assert_eq!(headers[header::LOCATION], first_location);
-        let row = sqlx::query("SELECT domain, site_title, timezone, site_language, date_format, time_format, favicon FROM workspaces WHERE id = ?").bind(first_id).fetch_one(&pool).await.unwrap();
+        let row = sqlx::query(&crate::db::sql("SELECT domain, site_title, timezone, site_language, date_format, time_format, favicon FROM workspaces WHERE id = ?")).bind(first_id).fetch_one(&pool).await.unwrap();
         assert_eq!(row.get::<String, _>("domain"), edited_domain);
         assert_eq!(row.get::<String, _>("site_title"), "Updated workspace");
         assert_eq!(row.get::<String, _>("timezone"), "Asia/Tokyo");
@@ -1602,11 +1608,13 @@ mod tests {
             StatusCode::SEE_OTHER
         );
         super::initialize(&pool).await.unwrap();
-        let stored = sqlx::query("SELECT date_format, time_format FROM workspaces WHERE id = ?")
-            .bind(first_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        let stored = sqlx::query(&crate::db::sql(
+            "SELECT date_format, time_format FROM workspaces WHERE id = ?",
+        ))
+        .bind(first_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(stored.get::<String, _>("date_format"), "dmy_slash");
         assert_eq!(stored.get::<String, _>("time_format"), "12h");
         let mut duplicate = edited;
@@ -1653,18 +1661,20 @@ mod tests {
             .0,
             StatusCode::OK
         );
-        let icon: Vec<u8> = sqlx::query_scalar("SELECT favicon FROM workspaces WHERE id = ?")
-            .bind(first_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        let icon: Vec<u8> = sqlx::query_scalar(&crate::db::sql(
+            "SELECT favicon FROM workspaces WHERE id = ?",
+        ))
+        .bind(first_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_ne!(icon, old_icon);
         assert!(icon.starts_with(b"\x89PNG"));
         let (_, _, body) =
             request(&edit_app, "GET", "/ord-manage/", vec![], cookies, "", false).await;
         assert!(String::from_utf8_lossy(&body).contains("Updated workspace"));
         for (name, _, _) in users {
-            sqlx::query("DELETE FROM users WHERE username = ?")
+            sqlx::query(&crate::db::sql("DELETE FROM users WHERE username = ?"))
                 .bind(name)
                 .execute(&pool)
                 .await

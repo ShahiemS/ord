@@ -227,7 +227,7 @@ fn form_panel(
         Kind::Register => ("email", "Email address", "email", "email"),
     };
     let password_help = if matches!(kind, Kind::Register) {
-        r#"<p class="field-hint" id="password-help">At least 12 characters, up to 128 bytes.</p>"#
+        r#"<p class="field-hint" id="password-help">At least 8 characters.</p>"#
     } else {
         ""
     };
@@ -710,7 +710,7 @@ fn account_panel(user: &User, token: &str, message: Option<(&str, bool)>) -> Str
         passwords.push_str(&format!(r#"<label class="text-[16px]" for="{id}">{label}</label><div class="password-field"><input class="h-14 text-[18px]" type="password" id="{id}" name="{id}" autocomplete="{autocomplete}" maxlength="128" {required}><button class="password-toggle" type="button" data-password-toggle aria-controls="{id}" aria-label="Show password" aria-pressed="false" title="Show password" hidden><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="eye-slash" d="m3 3 18 18"/></svg></button></div>"#));
     }
     format!(
-        r##"<section class="card w-full" id="account-panel" aria-labelledby="account-title"><h1 id="account-title" class="text-[32px]">My account</h1><p class="intro">Update your details. Enter your current password to save changes.</p>{message}<form method="post" action="/ord-manage/account" hx-post="/ord-manage/account" hx-target="#account-panel" hx-swap="outerHTML" hx-disabled-elt="find button[type='submit']" hx-history="false"><input type="hidden" name="csrf" value="{token}"><label class="text-[16px]" for="account-username">Username</label><input class="h-14 text-[18px]" id="account-username" name="username" value="{username}" autocomplete="username" minlength="3" maxlength="32" pattern="[A-Za-z0-9_]+" required><label class="text-[16px]" for="account-email">Email address</label><input class="h-14 text-[18px]" id="account-email" type="email" name="email" value="{email}" autocomplete="email" maxlength="254" required><p class="field-hint mt-6">Leave both new-password fields empty to keep your password. A new password must be at least 12 characters and at most 128 bytes.</p>{passwords}<p class="field-hint mt-4">Saving signs out other sessions and refreshes this session.</p><button class="primary text-[18px]" type="submit">Save changes</button></form></section>"##
+        r##"<section class="card w-full" id="account-panel" aria-labelledby="account-title"><h1 id="account-title" class="text-[32px]">My account</h1><p class="intro">Update your details. Enter your current password to save changes.</p>{message}<form method="post" action="/ord-manage/account" hx-post="/ord-manage/account" hx-target="#account-panel" hx-swap="outerHTML" hx-disabled-elt="find button[type='submit']" hx-history="false"><input type="hidden" name="csrf" value="{token}"><label class="text-[16px]" for="account-username">Username</label><input class="h-14 text-[18px]" id="account-username" name="username" value="{username}" autocomplete="username" minlength="3" maxlength="32" pattern="[A-Za-z0-9_]+" required><label class="text-[16px]" for="account-email">Email address</label><input class="h-14 text-[18px]" id="account-email" type="email" name="email" value="{email}" autocomplete="email" maxlength="254" required><p class="field-hint mt-6">Leave both new-password fields empty to keep your password. A new password must be at least 8 characters.</p>{passwords}<p class="field-hint mt-4">Saving signs out other sessions and refreshes this session.</p><button class="primary text-[18px]" type="submit">Save changes</button></form></section>"##
     )
 }
 
@@ -1538,15 +1538,17 @@ mod tests {
             .0,
             StatusCode::OK
         );
-        let hash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE username = ?")
-            .bind(&new_name)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        let hash: String = sqlx::query_scalar(&crate::db::sql(
+            "SELECT password_hash FROM users WHERE username = ?",
+        ))
+        .bind(&new_name)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert!(hash.starts_with("$argon2id$"));
         assert_ne!(hash, "new-long-password");
         for name in [&new_name, &other] {
-            sqlx::query("DELETE FROM users WHERE username = ?")
+            sqlx::query(&crate::db::sql("DELETE FROM users WHERE username = ?"))
                 .bind(name)
                 .execute(&pool)
                 .await
@@ -1677,7 +1679,7 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::SEE_OTHER);
         assert_eq!(headers[header::LOCATION], "/ord-manage/login");
-        sqlx::query("DELETE FROM users WHERE username = ?")
+        sqlx::query(&crate::db::sql("DELETE FROM users WHERE username = ?"))
             .bind(username)
             .execute(&pool)
             .await

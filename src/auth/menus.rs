@@ -27,7 +27,7 @@ struct Item {
 }
 
 pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
-    sqlx::query(
+    sqlx::query(&crate::db::sql(
         "CREATE TABLE IF NOT EXISTS menus (
         id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
         workspace_id BIGINT UNSIGNED NOT NULL,
@@ -39,7 +39,7 @@ pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
         UNIQUE KEY workspace_menu_slug (workspace_id, slug),
         FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
     ) ENGINE=InnoDB",
-    )
+    ))
     .execute(pool)
     .await?;
     Ok(())
@@ -59,7 +59,7 @@ pub(super) fn routes() -> Router<AppState> {
 }
 
 async fn entry_links(pool: &MySqlPool, workspace_id: u64) -> HashMap<u64, String> {
-    sqlx::query("SELECT e.id, e.slug, t.permalink_pattern FROM content_entries e JOIN content_types t ON t.id = e.content_type_id WHERE t.workspace_id = ? AND e.status = 'published'")
+    sqlx::query(&crate::db::sql("SELECT e.id, e.slug, t.permalink_pattern FROM content_entries e JOIN content_types t ON t.id = e.content_type_id WHERE t.workspace_id = ? AND e.status = 'published'"))
         .bind(workspace_id)
         .fetch_all(pool)
         .await
@@ -133,24 +133,26 @@ fn menu_html(name: &str, items: &[Item], links: &HashMap<u64, String>) -> String
 
 pub(super) async fn rendered_menus(pool: &MySqlPool, workspace_id: u64) -> Values {
     let links = entry_links(pool, workspace_id).await;
-    sqlx::query("SELECT slug, name, items FROM menus WHERE workspace_id = ?")
-        .bind(workspace_id)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|row| {
-            let items: Vec<Item> = serde_json::from_str(row.get::<&str, _>("items")).ok()?;
-            Some((
-                row.get::<String, _>("slug"),
-                menu_html(row.get::<&str, _>("name"), &items, &links),
-            ))
-        })
-        .collect()
+    sqlx::query(&crate::db::sql(
+        "SELECT slug, name, items FROM menus WHERE workspace_id = ?",
+    ))
+    .bind(workspace_id)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default()
+    .into_iter()
+    .filter_map(|row| {
+        let items: Vec<Item> = serde_json::from_str(row.get::<&str, _>("items")).ok()?;
+        Some((
+            row.get::<String, _>("slug"),
+            menu_html(row.get::<&str, _>("name"), &items, &links),
+        ))
+    })
+    .collect()
 }
 
 async fn entry_options(pool: &MySqlPool, workspace_id: u64) -> Vec<(u64, String, String)> {
-    sqlx::query("SELECT e.id, e.title, t.name AS collection FROM content_entries e JOIN content_types t ON t.id = e.content_type_id WHERE t.workspace_id = ? AND e.status = 'published' ORDER BY t.name, e.title, e.id LIMIT 200")
+    sqlx::query(&crate::db::sql("SELECT e.id, e.title, t.name AS collection FROM content_entries e JOIN content_types t ON t.id = e.content_type_id WHERE t.workspace_id = ? AND e.status = 'published' ORDER BY t.name, e.title, e.id LIMIT 200"))
         .bind(workspace_id)
         .fetch_all(pool)
         .await
@@ -457,7 +459,7 @@ async fn menu_page(
 
 async fn list(State(state): State<AppState>, headers: HeaderMap) -> PageResult {
     let ctx = context(&state, &headers).await?;
-    let rows = database(sqlx::query("SELECT id, name, slug, JSON_LENGTH(items) AS count FROM menus WHERE workspace_id = ? ORDER BY name, id")
+    let rows = database(sqlx::query(&crate::db::sql("SELECT id, name, slug, JSON_LENGTH(items) AS count FROM menus WHERE workspace_id = ? ORDER BY name, id"))
         .bind(ctx.workspace_id).fetch_all(&state.pool).await)?;
     let mut cards = String::new();
     for row in rows {
@@ -544,7 +546,7 @@ async fn create(
             "Could not save the menu.",
         )
     })?;
-    let result = sqlx::query("INSERT INTO menus (workspace_id, name, slug, items, created_at, updated_at) VALUES (?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP())")
+    let result = sqlx::query(&crate::db::sql("INSERT INTO menus (workspace_id, name, slug, items, created_at, updated_at) VALUES (?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP())"))
         .bind(ctx.workspace_id).bind(name).bind(value(&values, "slug").trim()).bind(json)
         .execute(&state.pool).await;
     match result {
@@ -590,11 +592,13 @@ struct Loaded {
 
 async fn load_menu(pool: &MySqlPool, workspace_id: u64, id: u64) -> Result<Loaded, Response> {
     let row = database(
-        sqlx::query("SELECT name, slug, items FROM menus WHERE id = ? AND workspace_id = ?")
-            .bind(id)
-            .bind(workspace_id)
-            .fetch_optional(pool)
-            .await,
+        sqlx::query(&crate::db::sql(
+            "SELECT name, slug, items FROM menus WHERE id = ? AND workspace_id = ?",
+        ))
+        .bind(id)
+        .bind(workspace_id)
+        .fetch_optional(pool)
+        .await,
     )?
     .ok_or_else(|| {
         failure(
@@ -701,7 +705,7 @@ async fn update(
             "Could not save the menu.",
         )
     })?;
-    let result = sqlx::query("UPDATE menus SET name = ?, slug = ?, items = ?, updated_at = UTC_TIMESTAMP() WHERE id = ? AND workspace_id = ?")
+    let result = sqlx::query(&crate::db::sql("UPDATE menus SET name = ?, slug = ?, items = ?, updated_at = UTC_TIMESTAMP() WHERE id = ? AND workspace_id = ?"))
         .bind(name).bind(value(&values, "slug").trim()).bind(json)
         .bind(id).bind(ctx.workspace_id).execute(&state.pool).await;
     match result {
@@ -773,11 +777,13 @@ async fn delete(
     verify(&state, &headers, &ctx, &values)?;
     load_menu(&state.pool, ctx.workspace_id, id).await?;
     database(
-        sqlx::query("DELETE FROM menus WHERE id = ? AND workspace_id = ?")
-            .bind(id)
-            .bind(ctx.workspace_id)
-            .execute(&state.pool)
-            .await,
+        sqlx::query(&crate::db::sql(
+            "DELETE FROM menus WHERE id = ? AND workspace_id = ?",
+        ))
+        .bind(id)
+        .bind(ctx.workspace_id)
+        .execute(&state.pool)
+        .await,
     )?;
     Ok(web::redirect(&headers, "/ord-manage/menus"))
 }

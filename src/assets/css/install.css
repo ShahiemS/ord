@@ -1,0 +1,59 @@
+.install-steps {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    margin-bottom: 26px;
+    flex-wrap: wrap;
+}
+
+.install-step {
+    background: var(--surface);
+    border: 1.5px solid var(--line);
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 600;
+    padding: 7px 14px;
+    border-radius: 999px;
+    white-space: nowrap;
+}
+
+.install-step.active {
+    background: var(--lav);
+    border-color: var(--accent);
+    color: var(--accent-dark);
+}
+
+.install-step.done {
+    border-color: var(--accent);
+    color: var(--accent);
+}
+
+.install-step-arrow {
+    color: #b4bac7;
+    font-weight: 700;
+}
+
+.install-advanced {
+    margin: 18px 0 4px;
+    border: 1.5px dashed var(--line);
+    border-radius: 10px;
+    padding: 12px 16px;
+    background: #f7f8fc;
+}
+
+.install-advanced summary {
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--muted);
+    user-select: none;
+}
+
+.install-advanced summary:hover {
+    color: var(--accent-dark);
+}
+
+.install-advanced[open] summary {
+    margin-bottom: 4px;
+}

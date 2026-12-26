@@ -99,7 +99,7 @@ fn user_from_row(row: sqlx::mysql::MySqlRow) -> ApiResult<User> {
 }
 
 pub async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
-    sqlx::query(
+    sqlx::query(&crate::db::sql(
         "CREATE TABLE IF NOT EXISTS users (
         id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
         email VARCHAR(254) CHARACTER SET ascii COLLATE ascii_general_ci NOT NULL UNIQUE,
@@ -109,10 +109,10 @@ pub async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
         last_login_at DATETIME NULL,
         current_workspace_id BIGINT UNSIGNED NULL
     ) ENGINE=InnoDB",
-    )
+    ))
     .execute(pool)
     .await?;
-    sqlx::query(
+    sqlx::query(&crate::db::sql(
         "CREATE TABLE IF NOT EXISTS sessions (
         token_hash BINARY(32) NOT NULL PRIMARY KEY,
         user_id BIGINT UNSIGNED NOT NULL,
@@ -120,7 +120,7 @@ pub async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
         INDEX (expires_at),
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     ) ENGINE=InnoDB",
-    )
+    ))
     .execute(pool)
     .await?;
     workspaces::initialize(pool).await?;
@@ -130,33 +130,35 @@ pub async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
     permalinks::initialize(pool).await?;
     themes::initialize(pool).await?;
     menus::initialize(pool).await?;
-    let has_column: i64 = sqlx::query_scalar(
+    let has_column: i64 = sqlx::query_scalar(&crate::db::sql(
         "SELECT COUNT(*) FROM information_schema.COLUMNS
         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' AND COLUMN_NAME = 'current_workspace_id'",
-    )
+    ))
     .fetch_one(pool)
     .await?;
     if has_column == 0 {
-        sqlx::query("ALTER TABLE users ADD COLUMN current_workspace_id BIGINT UNSIGNED NULL")
-            .execute(pool)
-            .await
-            .or_else(|error| {
-                if error.to_string().contains("Duplicate column name") {
-                    Ok(sqlx::mysql::MySqlQueryResult::default())
-                } else {
-                    Err(error)
-                }
-            })?;
+        sqlx::query(&crate::db::sql(
+            "ALTER TABLE users ADD COLUMN current_workspace_id BIGINT UNSIGNED NULL",
+        ))
+        .execute(pool)
+        .await
+        .or_else(|error| {
+            if error.to_string().contains("Duplicate column name") {
+                Ok(sqlx::mysql::MySqlQueryResult::default())
+            } else {
+                Err(error)
+            }
+        })?;
     }
-    let has_fk: i64 = sqlx::query_scalar(
+    let has_fk: i64 = sqlx::query_scalar(&crate::db::sql(
         "SELECT COUNT(*) FROM information_schema.TABLE_CONSTRAINTS
         WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = 'users'
         AND CONSTRAINT_NAME = 'fk_current_workspace' AND CONSTRAINT_TYPE = 'FOREIGN KEY'",
-    )
+    ))
     .fetch_one(pool)
     .await?;
     if has_fk == 0 {
-        sqlx::query("ALTER TABLE users ADD CONSTRAINT fk_current_workspace FOREIGN KEY (current_workspace_id) REFERENCES workspaces(id) ON DELETE SET NULL")
+        sqlx::query(&crate::db::sql("ALTER TABLE users ADD CONSTRAINT fk_current_workspace FOREIGN KEY (current_workspace_id) REFERENCES workspaces(id) ON DELETE SET NULL"))
             .execute(pool)
             .await
             .or_else(|error| {
@@ -324,10 +326,10 @@ fn validate_registration(input: &Register) -> ApiResult<()> {
             "Username must be 3-32 letters, numbers, or underscores",
         ));
     }
-    if input.password.chars().count() < 12 || input.password.len() > 128 {
+    if input.password.chars().count() < 8 || input.password.len() > 128 {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
-            "Password must be at least 12 characters and at most 128 bytes",
+            "Password must be at least 8 characters",
         ));
     }
     Ok(())
@@ -339,6 +341,36 @@ fn hash_password(password: &str) -> ApiResult<String> {
         .hash_password(password.as_bytes(), &salt)
         .map(|hash| hash.to_string())
         .map_err(internal)
+}
+
+pub(crate) async fn create_account(
+    pool: &MySqlPool,
+    email: &str,
+    username: &str,
+    password: &str,
+) -> Result<u64, &'static str> {
+    let email = normalize_email(email).map_err(|error| error.1)?;
+    if !valid_username(username) {
+        return Err("Username must be 3-32 letters, numbers, or underscores");
+    }
+    if password.chars().count() < 8 || password.len() > 128 {
+        return Err("Password must be at least 8 characters");
+    }
+    let password = password.to_owned();
+    let hash = tokio::task::spawn_blocking(move || hash_password(&password))
+        .await
+        .map_err(|_| "Could not secure the password")?
+        .map_err(|error| error.1)?;
+    let result = sqlx::query(&crate::db::sql("INSERT INTO users (email, username, password_hash, registered_at) VALUES (?, ?, ?, UTC_TIMESTAMP())"))
+        .bind(email).bind(username).bind(hash).execute(pool).await
+        .map_err(|error| {
+            if error.as_database_error().is_some_and(|error| error.is_unique_violation()) {
+                "Email or username is already registered"
+            } else {
+                "Could not create the account"
+            }
+        })?;
+    Ok(result.last_insert_id())
 }
 
 async fn register(
@@ -358,7 +390,7 @@ async fn register(
     })
     .await
     .map_err(internal)??;
-    let result = sqlx::query("INSERT INTO users (email, username, password_hash, registered_at) VALUES (?, ?, ?, UTC_TIMESTAMP())")
+    let result = sqlx::query(&crate::db::sql("INSERT INTO users (email, username, password_hash, registered_at) VALUES (?, ?, ?, UTC_TIMESTAMP())"))
         .bind(email).bind(input.username).bind(hash).execute(&state.pool).await
         .map_err(|error| {
             if error.as_database_error().is_some_and(|error| error.is_unique_violation()) {
@@ -370,11 +402,13 @@ async fn register(
 }
 
 async fn fetch_user(pool: &MySqlPool, id: u64) -> ApiResult<User> {
-    let row = sqlx::query(&format!("SELECT {USER_COLUMNS} FROM users WHERE id = ?"))
-        .bind(id)
-        .fetch_one(pool)
-        .await
-        .map_err(internal)?;
+    let row = sqlx::query(&crate::db::sql(&format!(
+        "SELECT {USER_COLUMNS} FROM users WHERE id = ?"
+    )))
+    .bind(id)
+    .fetch_one(pool)
+    .await
+    .map_err(internal)?;
     user_from_row(row)
 }
 
@@ -392,12 +426,14 @@ async fn login(
     if input.password.len() > 128 {
         return Err(unauthorized());
     }
-    let row = sqlx::query("SELECT id, password_hash FROM users WHERE email = ? OR username = ?")
-        .bind(&identifier)
-        .bind(&identifier)
-        .fetch_optional(&state.pool)
-        .await
-        .map_err(internal)?;
+    let row = sqlx::query(&crate::db::sql(
+        "SELECT id, password_hash FROM users WHERE email = ? OR username = ?",
+    ))
+    .bind(&identifier)
+    .bind(&identifier)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(internal)?;
     let (id, hash) = match row {
         Some(row) => (
             Some(row.try_get::<u64, _>("id").map_err(internal)?),
@@ -424,17 +460,21 @@ async fn login(
     let id = id.filter(|_| valid).ok_or_else(unauthorized)?;
     let token = new_token();
     let mut tx = state.pool.begin().await.map_err(internal)?;
-    sqlx::query("DELETE FROM sessions WHERE expires_at <= UTC_TIMESTAMP()")
-        .execute(&mut *tx)
-        .await
-        .map_err(internal)?;
-    sqlx::query("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, DATE_ADD(UTC_TIMESTAMP(), INTERVAL 1 DAY))")
+    sqlx::query(&crate::db::sql(
+        "DELETE FROM sessions WHERE expires_at <= UTC_TIMESTAMP()",
+    ))
+    .execute(&mut *tx)
+    .await
+    .map_err(internal)?;
+    sqlx::query(&crate::db::sql("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, DATE_ADD(UTC_TIMESTAMP(), INTERVAL 1 DAY))"))
         .bind(token_hash(&token)).bind(id).execute(&mut *tx).await.map_err(internal)?;
-    sqlx::query("UPDATE users SET last_login_at = UTC_TIMESTAMP() WHERE id = ?")
-        .bind(id)
-        .execute(&mut *tx)
-        .await
-        .map_err(internal)?;
+    sqlx::query(&crate::db::sql(
+        "UPDATE users SET last_login_at = UTC_TIMESTAMP() WHERE id = ?",
+    ))
+    .bind(id)
+    .execute(&mut *tx)
+    .await
+    .map_err(internal)?;
     let user = fetch_user_in_transaction(&mut tx, id).await?;
     tx.commit().await.map_err(internal)?;
     let cookie = session_cookie(&token, state.secure_cookies, SESSION_SECONDS);
@@ -445,11 +485,13 @@ async fn fetch_user_in_transaction(
     tx: &mut sqlx::Transaction<'_, sqlx::MySql>,
     id: u64,
 ) -> ApiResult<User> {
-    let row = sqlx::query(&format!("SELECT {USER_COLUMNS} FROM users WHERE id = ?"))
-        .bind(id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(internal)?;
+    let row = sqlx::query(&crate::db::sql(&format!(
+        "SELECT {USER_COLUMNS} FROM users WHERE id = ?"
+    )))
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(internal)?;
     user_from_row(row)
 }
 
@@ -518,11 +560,13 @@ async fn update_account(
             "Enter your current password",
         ));
     }
-    let old_hash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = ?")
-        .bind(user.id)
-        .fetch_one(&state.pool)
-        .await
-        .map_err(internal)?;
+    let old_hash: String = sqlx::query_scalar(&crate::db::sql(
+        "SELECT password_hash FROM users WHERE id = ?",
+    ))
+    .bind(user.id)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(internal)?;
     let verified_hash = old_hash.clone();
     let permit = state
         .hashing
@@ -551,50 +595,53 @@ async fn update_account(
     .await
     .map_err(internal)??;
     let mut tx = state.pool.begin().await.map_err(internal)?;
-    let current_hash: Option<String> =
-        sqlx::query_scalar("SELECT password_hash FROM users WHERE id = ? FOR UPDATE")
-            .bind(user.id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(internal)?;
+    let current_hash: Option<String> = sqlx::query_scalar(&crate::db::sql(
+        "SELECT password_hash FROM users WHERE id = ? FOR UPDATE",
+    ))
+    .bind(user.id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(internal)?;
     if current_hash.as_deref() != Some(old_hash.as_str()) {
         return Err(ApiError(
             StatusCode::CONFLICT,
             "Your account changed. Refresh and try again",
         ));
     }
-    let session_valid: Option<u64> = sqlx::query_scalar("SELECT user_id FROM sessions WHERE token_hash = ? AND user_id = ? AND expires_at > UTC_TIMESTAMP() FOR UPDATE")
+    let session_valid: Option<u64> = sqlx::query_scalar(&crate::db::sql("SELECT user_id FROM sessions WHERE token_hash = ? AND user_id = ? AND expires_at > UTC_TIMESTAMP() FOR UPDATE"))
         .bind(token_hash(session_token(headers).unwrap_or_default())).bind(user.id).fetch_optional(&mut *tx).await.map_err(internal)?;
     if session_valid.is_none() {
         return Err(ApiError(StatusCode::UNAUTHORIZED, "Please sign in again"));
     }
-    sqlx::query("UPDATE users SET username = ?, email = ?, password_hash = ? WHERE id = ?")
-        .bind(input.username)
-        .bind(email)
-        .bind(hash)
-        .bind(user.id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| {
-            if error
-                .as_database_error()
-                .is_some_and(|error| error.is_unique_violation())
-            {
-                ApiError(
-                    StatusCode::CONFLICT,
-                    "Email or username is already registered",
-                )
-            } else {
-                internal(error)
-            }
-        })?;
-    sqlx::query("DELETE FROM sessions WHERE user_id = ?")
+    sqlx::query(&crate::db::sql(
+        "UPDATE users SET username = ?, email = ?, password_hash = ? WHERE id = ?",
+    ))
+    .bind(input.username)
+    .bind(email)
+    .bind(hash)
+    .bind(user.id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| {
+        if error
+            .as_database_error()
+            .is_some_and(|error| error.is_unique_violation())
+        {
+            ApiError(
+                StatusCode::CONFLICT,
+                "Email or username is already registered",
+            )
+        } else {
+            internal(error)
+        }
+    })?;
+    sqlx::query(&crate::db::sql("DELETE FROM sessions WHERE user_id = ?"))
         .bind(user.id)
         .execute(&mut *tx)
         .await
         .map_err(internal)?;
     let token = new_token();
-    sqlx::query("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, DATE_ADD(UTC_TIMESTAMP(), INTERVAL 1 DAY))")
+    sqlx::query(&crate::db::sql("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, DATE_ADD(UTC_TIMESTAMP(), INTERVAL 1 DAY))"))
         .bind(token_hash(&token)).bind(user.id).execute(&mut *tx).await.map_err(internal)?;
     tx.commit().await.map_err(internal)?;
     Ok(session_cookie(
@@ -609,9 +656,9 @@ async fn me(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Json
         StatusCode::UNAUTHORIZED,
         "Authentication required",
     ))?;
-    let id = sqlx::query_scalar::<_, u64>(
+    let id = sqlx::query_scalar::<_, u64>(&crate::db::sql(
         "SELECT user_id FROM sessions WHERE token_hash = ? AND expires_at > UTC_TIMESTAMP()",
-    )
+    ))
     .bind(token_hash(token))
     .fetch_optional(&state.pool)
     .await
@@ -629,7 +676,7 @@ async fn logout(
     Json(_): Json<serde::de::IgnoredAny>,
 ) -> ApiResult<impl IntoResponse> {
     if let Some(token) = session_token(&headers) {
-        sqlx::query("DELETE FROM sessions WHERE token_hash = ?")
+        sqlx::query(&crate::db::sql("DELETE FROM sessions WHERE token_hash = ?"))
             .bind(token_hash(token))
             .execute(&state.pool)
             .await
@@ -872,12 +919,13 @@ mod tests {
         assert!(user["registered_at"].as_str().unwrap().ends_with('Z'));
         assert!(user["last_login_at"].is_null());
         let id = user["id"].as_u64().unwrap();
-        let stored_hash =
-            sqlx::query_scalar::<_, String>("SELECT password_hash FROM users WHERE id = ?")
-                .bind(id)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let stored_hash = sqlx::query_scalar::<_, String>(&crate::db::sql(
+            "SELECT password_hash FROM users WHERE id = ?",
+        ))
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert!(stored_hash.starts_with("$argon2id$"));
         assert_eq!(
             request(
@@ -954,14 +1002,14 @@ mod tests {
             .split(';')
             .next()
             .unwrap();
-        sqlx::query("UPDATE sessions SET expires_at = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 DAY) WHERE user_id = ?").bind(id).execute(&pool).await.unwrap();
+        sqlx::query(&crate::db::sql("UPDATE sessions SET expires_at = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 DAY) WHERE user_id = ?")).bind(id).execute(&pool).await.unwrap();
         assert_eq!(
             request(&app, "GET", "/ord-manage/auth/me", json!({}), Some(cookie))
                 .await
                 .0,
             StatusCode::UNAUTHORIZED
         );
-        sqlx::query("DELETE FROM users WHERE id = ?")
+        sqlx::query(&crate::db::sql("DELETE FROM users WHERE id = ?"))
             .bind(id)
             .execute(&pool)
             .await

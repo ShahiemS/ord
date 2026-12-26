@@ -20,7 +20,7 @@ fn failure(status: StatusCode, message: &str) -> Response {
 }
 
 pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
-    sqlx::query(
+    sqlx::query(&crate::db::sql(
         "CREATE TABLE IF NOT EXISTS site_fields (
             id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
             workspace_id BIGINT UNSIGNED NOT NULL,
@@ -31,7 +31,7 @@ pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
             UNIQUE KEY workspace_field (workspace_id, field_key),
             FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
         ) ENGINE=InnoDB",
-    )
+    ))
     .execute(pool)
     .await?;
     Ok(())
@@ -58,7 +58,7 @@ struct SiteField {
 
 async fn site_fields(pool: &MySqlPool, workspace_id: u64) -> Result<Vec<SiteField>, Response> {
     Ok(database(
-        sqlx::query("SELECT id, label, field_key, kind, field_value FROM site_fields WHERE workspace_id = ? ORDER BY id")
+        sqlx::query(&crate::db::sql("SELECT id, label, field_key, kind, field_value FROM site_fields WHERE workspace_id = ? ORDER BY id"))
             .bind(workspace_id)
             .fetch_all(pool)
             .await,
@@ -77,12 +77,13 @@ async fn site_fields(pool: &MySqlPool, workspace_id: u64) -> Result<Vec<SiteFiel
 pub(super) async fn site_values(pool: &MySqlPool, workspace_id: u64) -> (Values, HashSet<String>) {
     let mut values = Values::new();
     let mut html = HashSet::new();
-    for row in
-        sqlx::query("SELECT field_key, kind, field_value FROM site_fields WHERE workspace_id = ?")
-            .bind(workspace_id)
-            .fetch_all(pool)
-            .await
-            .unwrap_or_default()
+    for row in sqlx::query(&crate::db::sql(
+        "SELECT field_key, kind, field_value FROM site_fields WHERE workspace_id = ?",
+    ))
+    .bind(workspace_id)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default()
     {
         let key: String = row.get("field_key");
         if row.get::<&str, _>("kind") == "rich_text" {
@@ -197,7 +198,7 @@ async fn save(
             ));
         }
         database(
-            sqlx::query("INSERT INTO site_fields (workspace_id, label, field_key, kind, field_value) VALUES (?, 'Default logo', 'logo', 'media', ?) ON DUPLICATE KEY UPDATE field_value = VALUES(field_value)")
+            sqlx::query(&crate::db::sql("INSERT INTO site_fields (workspace_id, label, field_key, kind, field_value) VALUES (?, 'Default logo', 'logo', 'media', ?) ON DUPLICATE KEY UPDATE field_value = VALUES(field_value)"))
                 .bind(ctx.workspace_id)
                 .bind(logo.trim())
                 .execute(&state.pool)
@@ -226,12 +227,14 @@ async fn save(
             ));
         }
         database(
-            sqlx::query("UPDATE site_fields SET field_value = ? WHERE id = ? AND workspace_id = ?")
-                .bind(content::field_stored_value(&field.kind, input))
-                .bind(field.id)
-                .bind(ctx.workspace_id)
-                .execute(&state.pool)
-                .await,
+            sqlx::query(&crate::db::sql(
+                "UPDATE site_fields SET field_value = ? WHERE id = ? AND workspace_id = ?",
+            ))
+            .bind(content::field_stored_value(&field.kind, input))
+            .bind(field.id)
+            .bind(ctx.workspace_id)
+            .execute(&state.pool)
+            .await,
         )?;
     }
     Ok(web::redirect(&headers, "/ord-manage/customizer?saved=1"))
@@ -262,9 +265,9 @@ async fn add_field(
         ));
     }
     let count: i64 = database(
-        sqlx::query_scalar(
+        sqlx::query_scalar(&crate::db::sql(
             "SELECT COUNT(*) FROM site_fields WHERE workspace_id = ? AND field_key != 'logo'",
-        )
+        ))
         .bind(ctx.workspace_id)
         .fetch_one(&state.pool)
         .await,
@@ -275,7 +278,7 @@ async fn add_field(
             "You have reached the limit of 32 custom fields.",
         ));
     }
-    let result = sqlx::query("INSERT INTO site_fields (workspace_id, label, field_key, kind, field_value) VALUES (?, ?, ?, ?, '')")
+    let result = sqlx::query(&crate::db::sql("INSERT INTO site_fields (workspace_id, label, field_key, kind, field_value) VALUES (?, ?, ?, ?, '')"))
         .bind(ctx.workspace_id)
         .bind(label)
         .bind(key)
@@ -298,7 +301,7 @@ async fn add_field(
 
 async fn load_field(state: &AppState, ctx: &Context, id: u64) -> Result<SiteField, Response> {
     database(
-        sqlx::query("SELECT id, label, field_key, kind, field_value FROM site_fields WHERE id = ? AND workspace_id = ?")
+        sqlx::query(&crate::db::sql("SELECT id, label, field_key, kind, field_value FROM site_fields WHERE id = ? AND workspace_id = ?"))
             .bind(id)
             .bind(ctx.workspace_id)
             .fetch_optional(&state.pool)
@@ -354,11 +357,13 @@ async fn delete_field(
         ));
     }
     database(
-        sqlx::query("DELETE FROM site_fields WHERE id = ? AND workspace_id = ?")
-            .bind(id)
-            .bind(ctx.workspace_id)
-            .execute(&state.pool)
-            .await,
+        sqlx::query(&crate::db::sql(
+            "DELETE FROM site_fields WHERE id = ? AND workspace_id = ?",
+        ))
+        .bind(id)
+        .bind(ctx.workspace_id)
+        .execute(&state.pool)
+        .await,
     )?;
     Ok(web::redirect(&headers, "/ord-manage/customizer?deleted=1"))
 }

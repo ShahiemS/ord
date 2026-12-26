@@ -27,18 +27,23 @@ pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
             "ALTER TABLE workspaces ADD COLUMN homepage_entry_id BIGINT UNSIGNED NULL, ADD CONSTRAINT workspace_homepage_entry FOREIGN KEY (homepage_entry_id) REFERENCES content_entries(id) ON DELETE SET NULL",
         ),
     ] {
-        let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?")
-            .bind(table).bind(column).fetch_one(pool).await?;
+        let exists: i64 = sqlx::query_scalar(&crate::db::sql("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?"))
+            .bind(crate::db::table(table))
+            .bind(column)
+            .fetch_one(pool)
+            .await?;
         if exists == 0
-            && let Err(error) = sqlx::query(statement).execute(pool).await
+            && let Err(error) = sqlx::query(&crate::db::sql(statement)).execute(pool).await
             && !mysql_error(&error, 1060)
         {
             return Err(error);
         }
     }
-    sqlx::query("UPDATE content_entries SET slug = CONCAT('entry-', id) WHERE slug IS NULL")
-        .execute(pool)
-        .await?;
+    sqlx::query(&crate::db::sql(
+        "UPDATE content_entries SET slug = CONCAT('entry-', id) WHERE slug IS NULL",
+    ))
+    .execute(pool)
+    .await?;
     for (table, index, statement) in [
         (
             "workspaces",
@@ -56,10 +61,13 @@ pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
             "ALTER TABLE content_entries ADD UNIQUE KEY collection_entry_slug (content_type_id, slug)",
         ),
     ] {
-        let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ?")
-            .bind(table).bind(index).fetch_one(pool).await?;
+        let exists: i64 = sqlx::query_scalar(&crate::db::sql("SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ?"))
+            .bind(crate::db::table(table))
+            .bind(index)
+            .fetch_one(pool)
+            .await?;
         if exists == 0
-            && let Err(error) = sqlx::query(statement).execute(pool).await
+            && let Err(error) = sqlx::query(&crate::db::sql(statement)).execute(pool).await
             && !mysql_error(&error, 1061)
         {
             return Err(error);
@@ -157,9 +165,9 @@ pub(super) async fn available_slug(
         } else {
             format!("{base}-{ordinal}")
         };
-        let exists: i64 = sqlx::query_scalar(
+        let exists: i64 = sqlx::query_scalar(&crate::db::sql(
             "SELECT COUNT(*) FROM content_entries WHERE content_type_id = ? AND slug = ?",
-        )
+        ))
         .bind(collection_id)
         .bind(&slug)
         .fetch_one(&mut *connection)
@@ -265,10 +273,12 @@ pub(super) async fn public_by_domain(
     if uri.path() != "/" && split_path(uri.path()).is_none() {
         return not_found();
     }
-    let sites = match sqlx::query("SELECT id FROM workspaces WHERE domain = ? LIMIT 2")
-        .bind(domain)
-        .fetch_all(&state.pool)
-        .await
+    let sites = match sqlx::query(&crate::db::sql(
+        "SELECT id FROM workspaces WHERE domain = ? LIMIT 2",
+    ))
+    .bind(domain)
+    .fetch_all(&state.pool)
+    .await
     {
         Ok(rows) => rows,
         Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -285,11 +295,13 @@ pub(super) async fn public_home(
     uri: &Uri,
 ) -> Option<Response> {
     let domain = host(headers, uri)?;
-    let sites = sqlx::query("SELECT id FROM workspaces WHERE domain = ? LIMIT 2")
-        .bind(domain)
-        .fetch_all(&state.pool)
-        .await
-        .ok()?;
+    let sites = sqlx::query(&crate::db::sql(
+        "SELECT id FROM workspaces WHERE domain = ? LIMIT 2",
+    ))
+    .bind(domain)
+    .fetch_all(&state.pool)
+    .await
+    .ok()?;
     Some(match sites.as_slice() {
         [site] => public_entry(&state.pool, site.get("id"), "/", headers).await,
         [] => return None,
@@ -330,19 +342,20 @@ async fn public_entry(
     headers: &HeaderMap,
 ) -> Response {
     let (row, pattern) = if path == "/" {
-        let homepage: Option<u64> =
-            match sqlx::query_scalar("SELECT homepage_entry_id FROM workspaces WHERE id = ?")
-                .bind(workspace_id)
-                .fetch_optional(pool)
-                .await
-            {
-                Ok(row) => row.flatten(),
-                Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-            };
+        let homepage: Option<u64> = match sqlx::query_scalar(&crate::db::sql(
+            "SELECT homepage_entry_id FROM workspaces WHERE id = ?",
+        ))
+        .bind(workspace_id)
+        .fetch_optional(pool)
+        .await
+        {
+            Ok(row) => row.flatten(),
+            Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        };
         let Some(entry_id) = homepage else {
             return not_found();
         };
-        let row = match sqlx::query("SELECT e.id AS entry_id, e.title, CAST(e.data AS CHAR) AS data, e.slug, t.id AS collection_id, t.theme AS collection_theme, t.permalink_pattern, w.site_title, w.site_language, w.noindex, w.domain FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE e.id = ? AND t.workspace_id = ? AND e.status = 'published'")
+        let row = match sqlx::query(&crate::db::sql("SELECT e.id AS entry_id, e.title, CAST(e.data AS CHAR) AS data, e.slug, t.id AS collection_id, t.theme AS collection_theme, t.permalink_pattern, w.site_title, w.site_language, w.noindex, w.domain FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE e.id = ? AND t.workspace_id = ? AND e.status = 'published'"))
             .bind(entry_id).bind(workspace_id).fetch_optional(pool).await {
             Ok(Some(row)) => row,
             Ok(None) => return not_found(),
@@ -356,7 +369,7 @@ async fn public_entry(
         let Some((pattern, slug)) = split_path(path) else {
             return not_found();
         };
-        let row = match sqlx::query("SELECT e.id AS entry_id, e.title, CAST(e.data AS CHAR) AS data, e.slug, t.id AS collection_id, t.theme AS collection_theme, w.site_title, w.site_language, w.noindex, w.domain FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE w.id = ? AND t.permalink_pattern = ? AND e.slug = ? AND e.status = 'published'")
+        let row = match sqlx::query(&crate::db::sql("SELECT e.id AS entry_id, e.title, CAST(e.data AS CHAR) AS data, e.slug, t.id AS collection_id, t.theme AS collection_theme, w.site_title, w.site_language, w.noindex, w.domain FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE w.id = ? AND t.permalink_pattern = ? AND e.slug = ? AND e.status = 'published'"))
             .bind(workspace_id).bind(&pattern).bind(slug).fetch_optional(pool).await {
             Ok(Some(row)) => row,
             Ok(None) => return not_found(),
@@ -368,9 +381,9 @@ async fn public_entry(
         Ok(values) => values,
         Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
-    let fields = match sqlx::query(
+    let fields = match sqlx::query(&crate::db::sql(
         "SELECT label, field_key, kind FROM content_fields WHERE content_type_id = ? ORDER BY id",
-    )
+    ))
     .bind(row.get::<u64, _>("collection_id"))
     .fetch_all(pool)
     .await
@@ -418,7 +431,7 @@ async fn public_entry(
     )
     .await
     {
-        let siblings = sqlx::query("SELECT title, slug, CAST(data AS CHAR) AS data FROM content_entries WHERE content_type_id = ? AND status = 'published' ORDER BY updated_at DESC, id DESC LIMIT 50")
+        let siblings = sqlx::query(&crate::db::sql("SELECT title, slug, CAST(data AS CHAR) AS data FROM content_entries WHERE content_type_id = ? AND status = 'published' ORDER BY updated_at DESC, id DESC LIMIT 50"))
             .bind(row.get::<u64, _>("collection_id"))
             .fetch_all(pool)
             .await
@@ -485,7 +498,7 @@ async fn admin_bar(
     row: &sqlx::mysql::MySqlRow,
 ) -> Option<String> {
     let token = super::session_token(headers)?;
-    let active: Option<i64> = sqlx::query_scalar("SELECT IFNULL(u.current_workspace_id = w.id, 0) FROM sessions s JOIN users u ON u.id = s.user_id JOIN workspaces w ON w.owner_id = u.id WHERE s.token_hash = ? AND s.expires_at > UTC_TIMESTAMP() AND w.id = ?")
+    let active: Option<i64> = sqlx::query_scalar(&crate::db::sql("SELECT IFNULL(u.current_workspace_id = w.id, 0) FROM sessions s JOIN users u ON u.id = s.user_id JOIN workspaces w ON w.owner_id = u.id WHERE s.token_hash = ? AND s.expires_at > UTC_TIMESTAMP() AND w.id = ?"))
         .bind(super::token_hash(token)).bind(workspace_id).fetch_optional(pool).await.ok().flatten();
     let active = active? != 0;
     let go = |path: String| {

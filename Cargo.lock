@@ -1057,6 +1057,7 @@ dependencies = [
  "axum",
  "chrono",
  "chrono-tz",
+ "dotenvy",
  "image",
  "rand",
  "serde",

@@ -28,7 +28,7 @@ type PageResult = Result<Response, Response>;
 type UploadFile = (String, Vec<u8>);
 
 pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
-    sqlx::query(
+    sqlx::query(&crate::db::sql(
         "CREATE TABLE IF NOT EXISTS media_assets (
         id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
         workspace_id BIGINT UNSIGNED NOT NULL,
@@ -47,17 +47,17 @@ pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
         INDEX workspace_created (workspace_id, created_at, id),
         FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
     ) ENGINE=InnoDB",
-    )
+    ))
     .execute(pool)
     .await?;
-    sqlx::query(
+    sqlx::query(&crate::db::sql(
         "CREATE TABLE IF NOT EXISTS media_filenames (
         media_id BIGINT UNSIGNED NOT NULL,
         filename VARCHAR(180) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
         PRIMARY KEY (media_id, filename),
         FOREIGN KEY (media_id) REFERENCES media_assets(id) ON DELETE CASCADE
     ) ENGINE=InnoDB",
-    )
+    ))
     .execute(pool)
     .await?;
     Ok(())
@@ -495,12 +495,14 @@ async fn upload(
     let mut uploaded = Vec::with_capacity(batch.len());
     let mut tx = database(state.pool.begin().await)?;
     database(
-        sqlx::query("SELECT id FROM users WHERE id = ? FOR UPDATE")
-            .bind(ctx.user.id)
-            .fetch_one(&mut *tx)
-            .await,
+        sqlx::query(&crate::db::sql(
+            "SELECT id FROM users WHERE id = ? FOR UPDATE",
+        ))
+        .bind(ctx.user.id)
+        .fetch_one(&mut *tx)
+        .await,
     )?;
-    let used: u64 = database(sqlx::query_scalar("SELECT CAST(COALESCE(SUM(m.byte_size + COALESCE(OCTET_LENGTH(m.thumbnail), 0)), 0) AS UNSIGNED) FROM media_assets m JOIN workspaces w ON w.id = m.workspace_id WHERE w.owner_id = ?")
+    let used: u64 = database(sqlx::query_scalar(&crate::db::sql("SELECT CAST(COALESCE(SUM(m.byte_size + COALESCE(OCTET_LENGTH(m.thumbnail), 0)), 0) AS UNSIGNED) FROM media_assets m JOIN workspaces w ON w.id = m.workspace_id WHERE w.owner_id = ?"))
         .bind(ctx.user.id).fetch_one(&mut *tx).await)?;
     let added: u64 = batch
         .iter()
@@ -525,7 +527,7 @@ async fn upload(
             name: original_name.clone(),
             mime_type: prepared.mime,
         };
-        let result = database(sqlx::query("INSERT INTO media_assets (workspace_id, public_key, filename, original_name, mime_type, byte_size, width, height, alt_text, data, thumbnail, created_at, updated_at) SELECT id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP() FROM workspaces WHERE id = ? AND owner_id = ?")
+        let result = database(sqlx::query(&crate::db::sql("INSERT INTO media_assets (workspace_id, public_key, filename, original_name, mime_type, byte_size, width, height, alt_text, data, thumbnail, created_at, updated_at) SELECT id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP() FROM workspaces WHERE id = ? AND owner_id = ?"))
         .bind(key).bind(&prepared.filename).bind(&original_name).bind(prepared.mime).bind(prepared.data.len() as u64)
         .bind(prepared.width).bind(prepared.height).bind(alt).bind(prepared.data).bind(prepared.thumbnail)
         .bind(ctx.workspace_id).bind(ctx.user.id).execute(&mut *tx).await)?;
@@ -575,9 +577,9 @@ impl Asset {
 
 async fn load(state: &AppState, ctx: &Context, id: u64) -> Result<Asset, Response> {
     database(
-        sqlx::query(&format!(
+        sqlx::query(&crate::db::sql(&format!(
             "{METADATA} WHERE m.id = ? AND m.workspace_id = ? AND w.owner_id = ?"
-        ))
+        )))
         .bind(id)
         .bind(ctx.workspace_id)
         .bind(ctx.user.id)
@@ -594,15 +596,17 @@ async fn lock_asset(
     id: u64,
 ) -> Result<Asset, Response> {
     database(
-        sqlx::query("SELECT id FROM users WHERE id = ? FOR UPDATE")
-            .bind(ctx.user.id)
-            .fetch_one(&mut **tx)
-            .await,
+        sqlx::query(&crate::db::sql(
+            "SELECT id FROM users WHERE id = ? FOR UPDATE",
+        ))
+        .bind(ctx.user.id)
+        .fetch_one(&mut **tx)
+        .await,
     )?;
     database(
-        sqlx::query(&format!(
+        sqlx::query(&crate::db::sql(&format!(
             "{METADATA} WHERE m.id = ? AND m.workspace_id = ? AND w.owner_id = ? FOR UPDATE"
-        ))
+        )))
         .bind(id)
         .bind(ctx.workspace_id)
         .bind(ctx.user.id)
@@ -614,7 +618,7 @@ async fn lock_asset(
 }
 
 async fn remember_filename(tx: &mut Transaction<'_, MySql>, asset: &Asset) -> Result<(), Response> {
-    database(sqlx::query("INSERT INTO media_filenames (media_id, filename) VALUES (?, ?) ON DUPLICATE KEY UPDATE media_id = media_id")
+    database(sqlx::query(&crate::db::sql("INSERT INTO media_filenames (media_id, filename) VALUES (?, ?) ON DUPLICATE KEY UPDATE media_id = media_id"))
         .bind(asset.id).bind(&asset.filename).execute(&mut **tx).await)?;
     Ok(())
 }
@@ -699,7 +703,7 @@ async fn picker(
         .filter(|page| (1..=10000).contains(page))
         .unwrap_or(1);
     let mut assets = database(
-        sqlx::query(&format!("{METADATA} WHERE m.workspace_id = ? AND w.owner_id = ? AND LOCATE(?, m.original_name) > 0 ORDER BY m.created_at DESC, m.id DESC LIMIT ? OFFSET ?"))
+        sqlx::query(&crate::db::sql(&format!("{METADATA} WHERE m.workspace_id = ? AND w.owner_id = ? AND LOCATE(?, m.original_name) > 0 ORDER BY m.created_at DESC, m.id DESC LIMIT ? OFFSET ?")))
             .bind(ctx.workspace_id)
             .bind(ctx.user.id)
             .bind(search)
@@ -739,14 +743,14 @@ async fn library(
     Query(query): Query<Values>,
 ) -> PageResult {
     let ctx = context(&state, &headers).await?;
-    let total: i64 = database(sqlx::query_scalar("SELECT COUNT(*) FROM media_assets m JOIN workspaces w ON w.id = m.workspace_id WHERE m.workspace_id = ? AND w.owner_id = ?")
+    let total: i64 = database(sqlx::query_scalar(&crate::db::sql("SELECT COUNT(*) FROM media_assets m JOIN workspaces w ON w.id = m.workspace_id WHERE m.workspace_id = ? AND w.owner_id = ?"))
         .bind(ctx.workspace_id).bind(ctx.user.id).fetch_one(&state.pool).await)?;
     let pages = (total as u64).div_ceil(PAGE_SIZE).max(1);
     let current = value(&query, "page")
         .parse::<u64>()
         .unwrap_or(1)
         .clamp(1, pages);
-    let rows = database(sqlx::query(&format!("{METADATA} WHERE m.workspace_id = ? AND w.owner_id = ? ORDER BY m.created_at DESC, m.id DESC LIMIT ? OFFSET ?"))
+    let rows = database(sqlx::query(&crate::db::sql(&format!("{METADATA} WHERE m.workspace_id = ? AND w.owner_id = ? ORDER BY m.created_at DESC, m.id DESC LIMIT ? OFFSET ?")))
         .bind(ctx.workspace_id).bind(ctx.user.id).bind(PAGE_SIZE).bind((current - 1) * PAGE_SIZE).fetch_all(&state.pool).await)?;
     let cards = rows
         .into_iter()
@@ -947,7 +951,7 @@ async fn update_details(
     let alt = values
         .get("alt_text")
         .map_or(asset.alt.as_str(), |alt| alt.trim());
-    database(sqlx::query("UPDATE media_assets SET filename = ?, original_name = ?, alt_text = ?, updated_at = UTC_TIMESTAMP() WHERE id = ? AND workspace_id = ?")
+    database(sqlx::query(&crate::db::sql("UPDATE media_assets SET filename = ?, original_name = ?, alt_text = ?, updated_at = UTC_TIMESTAMP() WHERE id = ? AND workspace_id = ?"))
         .bind(filename).bind(name).bind(alt).bind(id).bind(ctx.workspace_id).execute(&mut *tx).await)?;
     database(tx.commit().await)?;
     Ok(web::redirect(
@@ -996,7 +1000,7 @@ async fn replace_image(
     }
     let mut tx = database(state.pool.begin().await)?;
     let asset = lock_asset(&mut tx, &ctx, id).await?;
-    let used: u64 = database(sqlx::query_scalar("SELECT CAST(COALESCE(SUM(m.byte_size + COALESCE(OCTET_LENGTH(m.thumbnail), 0)), 0) AS UNSIGNED) FROM media_assets m JOIN workspaces w ON w.id = m.workspace_id WHERE w.owner_id = ? AND m.id <> ?")
+    let used: u64 = database(sqlx::query_scalar(&crate::db::sql("SELECT CAST(COALESCE(SUM(m.byte_size + COALESCE(OCTET_LENGTH(m.thumbnail), 0)), 0) AS UNSIGNED) FROM media_assets m JOIN workspaces w ON w.id = m.workspace_id WHERE w.owner_id = ? AND m.id <> ?"))
         .bind(ctx.user.id).bind(id).fetch_one(&mut *tx).await)?;
     let added = prepared.data.len() as u64
         + prepared
@@ -1025,7 +1029,7 @@ async fn replace_image(
     if filename != asset.filename {
         remember_filename(&mut tx, &asset).await?;
     }
-    database(sqlx::query("UPDATE media_assets SET filename = ?, original_name = ?, mime_type = ?, byte_size = ?, width = ?, height = ?, data = ?, thumbnail = ?, updated_at = UTC_TIMESTAMP() WHERE id = ? AND workspace_id = ?")
+    database(sqlx::query(&crate::db::sql("UPDATE media_assets SET filename = ?, original_name = ?, mime_type = ?, byte_size = ?, width = ?, height = ?, data = ?, thumbnail = ?, updated_at = UTC_TIMESTAMP() WHERE id = ? AND workspace_id = ?"))
         .bind(filename).bind(original_name).bind(prepared.mime).bind(prepared.data.len() as u64)
         .bind(prepared.width).bind(prepared.height).bind(prepared.data).bind(prepared.thumbnail)
         .bind(id).bind(ctx.workspace_id).execute(&mut *tx).await)?;
@@ -1071,11 +1075,13 @@ async fn delete(
         ));
     }
     let result = database(
-        sqlx::query("DELETE FROM media_assets WHERE id = ? AND workspace_id = ?")
-            .bind(id)
-            .bind(ctx.workspace_id)
-            .execute(&state.pool)
-            .await,
+        sqlx::query(&crate::db::sql(
+            "DELETE FROM media_assets WHERE id = ? AND workspace_id = ?",
+        ))
+        .bind(id)
+        .bind(ctx.workspace_id)
+        .execute(&state.pool)
+        .await,
     )?;
     if result.rows_affected() == 0 {
         return Err(failure(StatusCode::NOT_FOUND, "Media not found."));
@@ -1124,7 +1130,9 @@ async fn bulk_delete(
     let placeholders = std::iter::repeat_n("?", ids.len())
         .collect::<Vec<_>>()
         .join(",");
-    let sql = format!("DELETE FROM media_assets WHERE workspace_id = ? AND id IN ({placeholders})");
+    let sql = crate::db::sql(&format!(
+        "DELETE FROM media_assets WHERE workspace_id = ? AND id IN ({placeholders})"
+    ));
     let mut query = sqlx::query(&sql).bind(ctx.workspace_id);
     for id in &ids {
         query = query.bind(id);
@@ -1150,7 +1158,7 @@ async fn download(
     if !valid_key(&key) {
         return Err(StatusCode::NOT_FOUND.into_response());
     }
-    let row = database(sqlx::query("SELECT m.filename, m.mime_type, m.data FROM media_assets m WHERE m.public_key = ? AND (CAST(m.filename AS BINARY) = ? OR EXISTS (SELECT 1 FROM media_filenames f WHERE f.media_id = m.id AND f.filename = CAST(? AS BINARY)))")
+    let row = database(sqlx::query(&crate::db::sql("SELECT m.filename, m.mime_type, m.data FROM media_assets m WHERE m.public_key = ? AND (CAST(m.filename AS BINARY) = ? OR EXISTS (SELECT 1 FROM media_filenames f WHERE f.media_id = m.id AND f.filename = CAST(? AS BINARY)))"))
         .bind(&key).bind(&filename).bind(&filename).fetch_optional(&state.pool).await)?
         .ok_or_else(|| StatusCode::NOT_FOUND.into_response())?;
     if row.get::<&str, _>("filename") != filename {
@@ -1186,9 +1194,9 @@ async fn thumbnail(State(state): State<AppState>, Path(key): Path<String>) -> Pa
         return Err(StatusCode::NOT_FOUND.into_response());
     }
     let bytes = database(
-        sqlx::query_scalar::<_, Option<Vec<u8>>>(
+        sqlx::query_scalar::<_, Option<Vec<u8>>>(&crate::db::sql(
             "SELECT thumbnail FROM media_assets WHERE public_key = ?",
-        )
+        ))
         .bind(key)
         .fetch_optional(&state.pool)
         .await,
@@ -1232,7 +1240,7 @@ mod tests {
 
     async fn stored_asset(pool: &MySqlPool, id: u64) -> Asset {
         Asset::from_row(
-            sqlx::query(&format!("{METADATA} WHERE m.id = ?"))
+            sqlx::query(&crate::db::sql(&format!("{METADATA} WHERE m.id = ?")))
                 .bind(id)
                 .fetch_one(pool)
                 .await
@@ -1482,19 +1490,22 @@ mod tests {
         )
         .await;
         let session = cookie(&headers, "ord_session=");
-        let user: u64 = sqlx::query_scalar("SELECT id FROM users WHERE username = ?")
-            .bind(&name)
-            .fetch_one(pool)
-            .await
-            .unwrap();
-        let site = sqlx::query("INSERT INTO workspaces (owner_id, domain, site_title, timezone, site_language, created_at) VALUES (?, ?, 'Media test', 'UTC', 'en', UTC_TIMESTAMP())")
+        let user: u64 =
+            sqlx::query_scalar(&crate::db::sql("SELECT id FROM users WHERE username = ?"))
+                .bind(&name)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        let site = sqlx::query(&crate::db::sql("INSERT INTO workspaces (owner_id, domain, site_title, timezone, site_language, created_at) VALUES (?, ?, 'Media test', 'UTC', 'en', UTC_TIMESTAMP())"))
             .bind(user).bind(format!("{name}.example.test")).execute(pool).await.unwrap().last_insert_id();
-        sqlx::query("UPDATE users SET current_workspace_id = ? WHERE id = ?")
-            .bind(site)
-            .bind(user)
-            .execute(pool)
-            .await
-            .unwrap();
+        sqlx::query(&crate::db::sql(
+            "UPDATE users SET current_workspace_id = ? WHERE id = ?",
+        ))
+        .bind(site)
+        .bind(user)
+        .execute(pool)
+        .await
+        .unwrap();
         let (status, headers, body) =
             request(app, "GET", "/ord-manage/media", vec![], &session, "").await;
         assert_eq!(status, StatusCode::OK);
@@ -1543,9 +1554,9 @@ mod tests {
             .0,
             StatusCode::SEE_OTHER
         );
-        let id: u64 = sqlx::query_scalar(
+        let id: u64 = sqlx::query_scalar(&crate::db::sql(
             "SELECT id FROM media_assets WHERE workspace_id = ? ORDER BY id DESC LIMIT 1",
-        )
+        ))
         .bind(site)
         .fetch_one(&pool)
         .await
@@ -1760,7 +1771,7 @@ mod tests {
             request(&app, "GET", &renamed_url, vec![], "", "").await.2,
             replacement
         );
-        let second_site = sqlx::query("INSERT INTO workspaces (owner_id, domain, site_title, timezone, site_language, created_at) VALUES (?, ?, 'Replacement isolation', 'UTC', 'en', UTC_TIMESTAMP())")
+        let second_site = sqlx::query(&crate::db::sql("INSERT INTO workspaces (owner_id, domain, site_title, timezone, site_language, created_at) VALUES (?, ?, 'Replacement isolation', 'UTC', 'en', UTC_TIMESTAMP())"))
             .bind(alice).bind(format!("replacement-{alice}.example.test")).execute(&pool).await.unwrap().last_insert_id();
         request(
             &app,
@@ -1825,7 +1836,7 @@ mod tests {
             .0,
             StatusCode::SEE_OTHER
         );
-        let quota_id: u64 = sqlx::query_scalar("SELECT id FROM media_assets WHERE workspace_id = ? AND id <> ? ORDER BY id DESC LIMIT 1")
+        let quota_id: u64 = sqlx::query_scalar(&crate::db::sql("SELECT id FROM media_assets WHERE workspace_id = ? AND id <> ? ORDER BY id DESC LIMIT 1"))
             .bind(site).bind(id).fetch_one(&pool).await.unwrap();
         assert_eq!(
             request(
@@ -1840,12 +1851,14 @@ mod tests {
             .0,
             StatusCode::BAD_REQUEST
         );
-        sqlx::query("UPDATE media_assets SET byte_size = ? WHERE id = ?")
-            .bind(MAX_ACCOUNT)
-            .bind(quota_id)
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(&crate::db::sql(
+            "UPDATE media_assets SET byte_size = ? WHERE id = ?",
+        ))
+        .bind(MAX_ACCOUNT)
+        .bind(quota_id)
+        .execute(&pool)
+        .await
+        .unwrap();
         assert_eq!(
             request(
                 &app,
@@ -1866,12 +1879,14 @@ mod tests {
         let jpeg = colored_image(ImageFormat::Jpeg, 12, 7);
         let prepared = prepare_upload("new.jpg", jpeg.clone()).unwrap();
         let cost = prepared.data.len() as u64 + prepared.thumbnail.unwrap().len() as u64;
-        sqlx::query("UPDATE media_assets SET byte_size = ? WHERE id = ?")
-            .bind(MAX_ACCOUNT - cost)
-            .bind(quota_id)
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(&crate::db::sql(
+            "UPDATE media_assets SET byte_size = ? WHERE id = ?",
+        ))
+        .bind(MAX_ACCOUNT - cost)
+        .bind(quota_id)
+        .execute(&pool)
+        .await
+        .unwrap();
         assert_eq!(
             request(
                 &app,
@@ -1919,15 +1934,16 @@ mod tests {
                 StatusCode::NOT_FOUND
             );
         }
-        let aliases: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM media_filenames WHERE media_id = ?")
-                .bind(id)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let aliases: i64 = sqlx::query_scalar(&crate::db::sql(
+            "SELECT COUNT(*) FROM media_filenames WHERE media_id = ?",
+        ))
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(aliases, 0);
         for user in [alice, bob] {
-            sqlx::query("DELETE FROM users WHERE id = ?")
+            sqlx::query(&crate::db::sql("DELETE FROM users WHERE id = ?"))
                 .bind(user)
                 .execute(&pool)
                 .await
@@ -1999,12 +2015,13 @@ mod tests {
             .0,
             StatusCode::BAD_REQUEST
         );
-        let count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM media_assets WHERE workspace_id = ?")
-                .bind(site)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let count: i64 = sqlx::query_scalar(&crate::db::sql(
+            "SELECT COUNT(*) FROM media_assets WHERE workspace_id = ?",
+        ))
+        .bind(site)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(count, 0);
         let files = [
             ("first.png", png.as_slice()),
@@ -2021,9 +2038,9 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::SEE_OTHER);
         assert_eq!(headers[header::LOCATION], "/ord-manage/media?uploaded=2");
-        let count: i64 = sqlx::query_scalar(
+        let count: i64 = sqlx::query_scalar(&crate::db::sql(
             "SELECT COUNT(*) FROM media_assets WHERE workspace_id = ? AND alt_text = 'Batch alt'",
-        )
+        ))
         .bind(site)
         .fetch_one(&pool)
         .await
@@ -2043,9 +2060,9 @@ mod tests {
         assert!(html.contains("2 files uploaded."));
         assert!(html.contains("first.png") && html.contains("second.png"));
         assert_eq!(html.matches("/thumbnail\"").count(), 2);
-        let cost: u64 = sqlx::query_scalar("SELECT CAST(byte_size + OCTET_LENGTH(thumbnail) AS UNSIGNED) FROM media_assets WHERE workspace_id = ? LIMIT 1")
+        let cost: u64 = sqlx::query_scalar(&crate::db::sql("SELECT CAST(byte_size + OCTET_LENGTH(thumbnail) AS UNSIGNED) FROM media_assets WHERE workspace_id = ? LIMIT 1"))
             .bind(site).fetch_one(&pool).await.unwrap();
-        sqlx::query("UPDATE media_assets SET byte_size = byte_size + ? WHERE workspace_id = ? ORDER BY id LIMIT 1")
+        sqlx::query(&crate::db::sql("UPDATE media_assets SET byte_size = byte_size + ? WHERE workspace_id = ? ORDER BY id LIMIT 1"))
             .bind(MAX_ACCOUNT - 3 * cost).bind(site).execute(&pool).await.unwrap();
         assert_eq!(
             request(
@@ -2060,14 +2077,15 @@ mod tests {
             .0,
             StatusCode::PAYLOAD_TOO_LARGE
         );
-        let count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM media_assets WHERE workspace_id = ?")
-                .bind(site)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let count: i64 = sqlx::query_scalar(&crate::db::sql(
+            "SELECT COUNT(*) FROM media_assets WHERE workspace_id = ?",
+        ))
+        .bind(site)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(count, 2);
-        sqlx::query("DELETE FROM users WHERE id = ?")
+        sqlx::query(&crate::db::sql("DELETE FROM users WHERE id = ?"))
             .bind(user)
             .execute(&pool)
             .await
@@ -2140,16 +2158,16 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::SEE_OTHER);
         assert_eq!(headers[header::LOCATION], "/ord-manage/media?uploaded=1");
-        let id: u64 = sqlx::query_scalar(
+        let id: u64 = sqlx::query_scalar(&crate::db::sql(
             "SELECT id FROM media_assets WHERE workspace_id = ? ORDER BY id DESC LIMIT 1",
-        )
+        ))
         .bind(site)
         .fetch_one(&pool)
         .await
         .unwrap();
         let detail = format!("/ord-manage/media/{id}");
         let row =
-            sqlx::query("SELECT CAST(public_key AS CHAR CHARACTER SET utf8mb4) AS public_key, filename, alt_text FROM media_assets WHERE id = ?")
+            sqlx::query(&crate::db::sql("SELECT CAST(public_key AS CHAR CHARACTER SET utf8mb4) AS public_key, filename, alt_text FROM media_assets WHERE id = ?"))
                 .bind(id)
                 .fetch_one(&pool)
                 .await
@@ -2321,12 +2339,13 @@ mod tests {
             .0,
             StatusCode::SEE_OTHER
         );
-        let stored_alt: String =
-            sqlx::query_scalar("SELECT alt_text FROM media_assets WHERE id = ?")
-                .bind(id)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let stored_alt: String = sqlx::query_scalar(&crate::db::sql(
+            "SELECT alt_text FROM media_assets WHERE id = ?",
+        ))
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(stored_alt, "猫".repeat(500));
         for (name, data) in [
             ("bad.png", b"not an image".to_vec()),
@@ -2372,11 +2391,11 @@ mod tests {
         )
         .await;
         assert_eq!(headers[header::LOCATION], "/ord-manage/media?uploaded=1");
-        let pdf_id: u64 = sqlx::query_scalar("SELECT id FROM media_assets WHERE workspace_id = ? AND original_name = 'guide.pdf' ORDER BY id DESC LIMIT 1")
+        let pdf_id: u64 = sqlx::query_scalar(&crate::db::sql("SELECT id FROM media_assets WHERE workspace_id = ? AND original_name = 'guide.pdf' ORDER BY id DESC LIMIT 1"))
             .bind(site).fetch_one(&pool).await.unwrap();
-        let pdf_key: String = sqlx::query_scalar(
+        let pdf_key: String = sqlx::query_scalar(&crate::db::sql(
             "SELECT CAST(public_key AS CHAR CHARACTER SET utf8mb4) FROM media_assets WHERE id = ?",
-        )
+        ))
         .bind(pdf_id)
         .fetch_one(&pool)
         .await
@@ -2404,7 +2423,7 @@ mod tests {
             .0,
             StatusCode::NOT_FOUND
         );
-        let second_site = sqlx::query("INSERT INTO workspaces (owner_id, domain, site_title, timezone, site_language, created_at) VALUES (?, ?, 'Second media site', 'UTC', 'en', UTC_TIMESTAMP())")
+        let second_site = sqlx::query(&crate::db::sql("INSERT INTO workspaces (owner_id, domain, site_title, timezone, site_language, created_at) VALUES (?, ?, 'Second media site', 'UTC', 'en', UTC_TIMESTAMP())"))
             .bind(alice).bind(format!("second-{alice}.example.test")).execute(&pool).await.unwrap().last_insert_id();
         request(
             &app,
@@ -2460,12 +2479,14 @@ mod tests {
             .0,
             StatusCode::NOT_FOUND
         );
-        sqlx::query("UPDATE media_assets SET byte_size = ? WHERE id = ?")
-            .bind(MAX_ACCOUNT)
-            .bind(id)
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(&crate::db::sql(
+            "UPDATE media_assets SET byte_size = ? WHERE id = ?",
+        ))
+        .bind(MAX_ACCOUNT)
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
         let second_site_string = second_site.to_string();
         let second_fields = [
             ("csrf", csrf.as_str()),
@@ -2484,12 +2505,14 @@ mod tests {
             .0,
             StatusCode::PAYLOAD_TOO_LARGE
         );
-        sqlx::query("UPDATE media_assets SET byte_size = ? WHERE id = ?")
-            .bind(png.len() as u64)
-            .bind(id)
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(&crate::db::sql(
+            "UPDATE media_assets SET byte_size = ? WHERE id = ?",
+        ))
+        .bind(png.len() as u64)
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
         request(
             &app,
             "GET",
@@ -2573,7 +2596,7 @@ mod tests {
             StatusCode::OK
         );
         for user in [alice, bob] {
-            sqlx::query("DELETE FROM users WHERE id = ?")
+            sqlx::query(&crate::db::sql("DELETE FROM users WHERE id = ?"))
                 .bind(user)
                 .execute(&pool)
                 .await

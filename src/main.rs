@@ -1,4 +1,6 @@
 mod auth;
+mod db;
+mod install;
 
 use axum::{Router, routing::get};
 use sqlx::mysql::MySqlPoolOptions;
@@ -6,6 +8,24 @@ use std::{env, net::SocketAddr, time::Duration};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    dotenvy::dotenv().ok();
+    let address = env::var("BIND_ADDRESS").unwrap_or_else(|_| match env::var("PORT") {
+        Ok(port) => format!("0.0.0.0:{port}"),
+        Err(_) => "127.0.0.1:18765".into(),
+    });
+    if env::var("DATABASE_URL").is_err() {
+        let listener = tokio::net::TcpListener::bind(&address).await?;
+        let (app, installed) = install::router();
+        println!("ORD installer is running on {address} — open http://{address}/install");
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(installed)
+        .await?;
+        dotenvy::dotenv().ok();
+    }
+    db::set_prefix(env::var("TABLE_PREFIX").unwrap_or_default());
     let database_url = env::var("DATABASE_URL")
         .map_err(|_| "DATABASE_URL must be set to a MySQL connection URL")?;
     let pool = MySqlPoolOptions::new()
@@ -23,7 +43,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = Router::new()
         .route("/health", get(|| async { "OK" }))
         .merge(auth::router(pool, secure_cookies).await?);
-    let address = env::var("BIND_ADDRESS").unwrap_or_else(|_| "127.0.0.1:18765".into());
     let listener = tokio::net::TcpListener::bind(&address).await?;
     println!("ORD is running on {address}");
     axum::serve(

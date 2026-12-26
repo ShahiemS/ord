@@ -56,7 +56,9 @@ pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
             FOREIGN KEY (content_type_id) REFERENCES content_types(id) ON DELETE CASCADE
         ) ENGINE=InnoDB",
     ] {
-        sqlx::query(statement).execute(pool).await?;
+        sqlx::query(&crate::db::sql(statement))
+            .execute(pool)
+            .await?;
     }
     Ok(())
 }
@@ -98,15 +100,15 @@ pub(super) async fn navigation(
     pool: &MySqlPool,
     workspace_id: u64,
 ) -> Result<Vec<(u64, String)>, sqlx::Error> {
-    Ok(
-        sqlx::query("SELECT id, name FROM content_types WHERE workspace_id = ? ORDER BY name, id")
-            .bind(workspace_id)
-            .fetch_all(pool)
-            .await?
-            .into_iter()
-            .map(|row| (row.get("id"), row.get("name")))
-            .collect(),
-    )
+    Ok(sqlx::query(&crate::db::sql(
+        "SELECT id, name FROM content_types WHERE workspace_id = ? ORDER BY name, id",
+    ))
+    .bind(workspace_id)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .map(|row| (row.get("id"), row.get("name")))
+    .collect())
 }
 
 struct Context {
@@ -315,7 +317,7 @@ async fn create_collection(
         )
         .await);
     }
-    let result = sqlx::query("INSERT INTO content_types (workspace_id, name, slug, description, permalink_pattern, created_at) VALUES (?, ?, ?, ?, ?, UTC_TIMESTAMP())")
+    let result = sqlx::query(&crate::db::sql("INSERT INTO content_types (workspace_id, name, slug, description, permalink_pattern, created_at) VALUES (?, ?, ?, ?, ?, UTC_TIMESTAMP())"))
         .bind(ctx.workspace_id).bind(name).bind(slug).bind(description).bind((!pattern.is_empty()).then_some(pattern)).execute(&state.pool).await;
     match result {
         Ok(result) => Ok(web::redirect(
@@ -367,7 +369,7 @@ async fn load_collection(
     workspace_id: u64,
     id: u64,
 ) -> Result<Collection, Response> {
-    let row = database(sqlx::query("SELECT id, name, slug, description, permalink_pattern, theme FROM content_types WHERE id = ? AND workspace_id = ?")
+    let row = database(sqlx::query(&crate::db::sql("SELECT id, name, slug, description, permalink_pattern, theme FROM content_types WHERE id = ? AND workspace_id = ?"))
         .bind(id).bind(workspace_id).fetch_optional(pool).await)?
         .ok_or_else(|| failure(StatusCode::NOT_FOUND, "Collection not found in the active workspace."))?;
     Ok(Collection {
@@ -387,7 +389,7 @@ async fn list(
     Query(flags): Query<Values>,
 ) -> PageResult {
     let ctx = context(&state, &headers).await?;
-    let rows = database(sqlx::query("SELECT t.id, t.name, t.description, (SELECT COUNT(*) FROM content_entries e WHERE e.content_type_id = t.id) AS entry_count FROM content_types t WHERE t.workspace_id = ? ORDER BY t.name, t.id")
+    let rows = database(sqlx::query(&crate::db::sql("SELECT t.id, t.name, t.description, (SELECT COUNT(*) FROM content_entries e WHERE e.content_type_id = t.id) AS entry_count FROM content_types t WHERE t.workspace_id = ? ORDER BY t.name, t.id"))
         .bind(ctx.workspace_id).fetch_all(&state.pool).await)?;
     let mut cards = String::new();
     for row in rows {
@@ -439,7 +441,7 @@ async fn fields<'a>(
     executor: impl sqlx::Executor<'a, Database = sqlx::MySql>,
     id: u64,
 ) -> Result<Vec<Field>, Response> {
-    Ok(database(sqlx::query("SELECT label, field_key, kind, is_required FROM content_fields WHERE content_type_id = ? ORDER BY id")
+    Ok(database(sqlx::query(&crate::db::sql("SELECT label, field_key, kind, is_required FROM content_fields WHERE content_type_id = ? ORDER BY id"))
         .bind(id).fetch_all(executor).await)?.into_iter().map(|row| Field {
             label: row.get("label"), key: row.get("field_key"), kind: row.get("kind"), required: row.get::<i8, _>("is_required") != 0,
         }).collect())
@@ -460,10 +462,12 @@ async fn collection(
     let theme_options = super::themes::installed();
     let permalink_settings = permalink_form(&item, &hidden(&state, &headers, &ctx), &theme_options);
     let count: i64 = database(
-        sqlx::query_scalar("SELECT COUNT(*) FROM content_entries WHERE content_type_id = ?")
-            .bind(id)
-            .fetch_one(&state.pool)
-            .await,
+        sqlx::query_scalar(&crate::db::sql(
+            "SELECT COUNT(*) FROM content_entries WHERE content_type_id = ?",
+        ))
+        .bind(id)
+        .fetch_one(&state.pool)
+        .await,
     )?;
     let mut rows = String::new();
     for field in &definitions {
@@ -614,9 +618,9 @@ async fn save_permalink(
             return Err(failure(StatusCode::BAD_REQUEST, "Choose a valid theme."));
         }
     };
-    let result = sqlx::query(
+    let result = sqlx::query(&crate::db::sql(
         "UPDATE content_types SET permalink_pattern = ?, theme = ? WHERE id = ? AND workspace_id = ?",
-    )
+    ))
     .bind((!pattern.is_empty()).then_some(pattern))
     .bind(theme)
     .bind(id)
@@ -672,17 +676,21 @@ async fn add_field(
     }
     let mut tx = database(state.pool.begin().await)?;
     database(
-        sqlx::query("SELECT id FROM content_types WHERE id = ? AND workspace_id = ? FOR UPDATE")
-            .bind(id)
-            .bind(ctx.workspace_id)
-            .fetch_one(&mut *tx)
-            .await,
+        sqlx::query(&crate::db::sql(
+            "SELECT id FROM content_types WHERE id = ? AND workspace_id = ? FOR UPDATE",
+        ))
+        .bind(id)
+        .bind(ctx.workspace_id)
+        .fetch_one(&mut *tx)
+        .await,
     )?;
     let count: i64 = database(
-        sqlx::query_scalar("SELECT COUNT(*) FROM content_fields WHERE content_type_id = ?")
-            .bind(id)
-            .fetch_one(&mut *tx)
-            .await,
+        sqlx::query_scalar(&crate::db::sql(
+            "SELECT COUNT(*) FROM content_fields WHERE content_type_id = ?",
+        ))
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await,
     )?;
     if count >= 32 {
         return Err(failure(
@@ -690,7 +698,7 @@ async fn add_field(
             "This collection has reached the limit of 32 custom fields.",
         ));
     }
-    let result = sqlx::query("INSERT INTO content_fields (content_type_id, label, field_key, kind, is_required) VALUES (?, ?, ?, ?, ?)")
+    let result = sqlx::query(&crate::db::sql("INSERT INTO content_fields (content_type_id, label, field_key, kind, is_required) VALUES (?, ?, ?, ?, ?)"))
         .bind(id).bind(label).bind(key).bind(kind).bind(value(&values, "required") == "true").execute(&mut *tx).await;
     if result.as_ref().err().is_some_and(|error| {
         error
@@ -718,7 +726,7 @@ async fn entries(
 ) -> PageResult {
     let ctx = context(&state, &headers).await?;
     let item = load_collection(&state.pool, ctx.workspace_id, id).await?;
-    let rows = database(sqlx::query("SELECT e.id, e.title, e.status, e.slug, DATE_FORMAT(e.updated_at, '%Y-%m-%d %H:%i:%s') AS updated, w.timezone, w.date_format, w.time_format FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE t.id = ? AND w.id = ? AND w.owner_id = ? ORDER BY e.updated_at DESC, e.id DESC")
+    let rows = database(sqlx::query(&crate::db::sql("SELECT e.id, e.title, e.status, e.slug, DATE_FORMAT(e.updated_at, '%Y-%m-%d %H:%i:%s') AS updated, w.timezone, w.date_format, w.time_format FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE t.id = ? AND w.id = ? AND w.owner_id = ? ORDER BY e.updated_at DESC, e.id DESC"))
         .bind(id).bind(ctx.workspace_id).bind(ctx.user.id).fetch_all(&state.pool).await)?;
     let mut cards = String::new();
     for row in rows {
@@ -1188,7 +1196,7 @@ fn entry_metadata(timestamps: Option<(&str, &str)>) -> String {
 }
 
 pub(super) async fn media_options(pool: &MySqlPool, workspace_id: u64) -> Vec<(String, String)> {
-    sqlx::query("SELECT CAST(public_key AS CHAR CHARACTER SET utf8mb4) AS public_key, filename, original_name FROM media_assets WHERE workspace_id = ? ORDER BY created_at DESC, id DESC LIMIT 200")
+    sqlx::query(&crate::db::sql("SELECT CAST(public_key AS CHAR CHARACTER SET utf8mb4) AS public_key, filename, original_name FROM media_assets WHERE workspace_id = ? ORDER BY created_at DESC, id DESC LIMIT 200"))
         .bind(workspace_id)
         .fetch_all(pool)
         .await
@@ -1220,7 +1228,7 @@ async fn entry_page(
         Err(response) => return response,
     };
     let metadata = if let Some(entry_id) = entry_id {
-        match sqlx::query("SELECT DATE_FORMAT(e.created_at, '%Y-%m-%d %H:%i:%s') AS created, DATE_FORMAT(e.updated_at, '%Y-%m-%d %H:%i:%s') AS updated, w.timezone, w.date_format, w.time_format FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE e.id = ? AND t.id = ? AND w.id = ? AND w.owner_id = ?")
+        match sqlx::query(&crate::db::sql("SELECT DATE_FORMAT(e.created_at, '%Y-%m-%d %H:%i:%s') AS created, DATE_FORMAT(e.updated_at, '%Y-%m-%d %H:%i:%s') AS updated, w.timezone, w.date_format, w.time_format FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE e.id = ? AND t.id = ? AND w.id = ? AND w.owner_id = ?"))
             .bind(entry_id).bind(item.id).bind(ctx.workspace_id).bind(ctx.user.id).fetch_optional(&state.pool).await {
             Ok(Some(row)) => {
                 let Ok(timezone) = row.get::<&str, _>("timezone").parse::<chrono_tz::Tz>() else {
@@ -1290,7 +1298,7 @@ async fn edit_entry(
 ) -> PageResult {
     let ctx = context(&state, &headers).await?;
     let item = load_collection(&state.pool, ctx.workspace_id, id).await?;
-    let row = database(sqlx::query("SELECT title, status, slug, CAST(data AS CHAR) AS data FROM content_entries WHERE id = ? AND content_type_id = ?")
+    let row = database(sqlx::query(&crate::db::sql("SELECT title, status, slug, CAST(data AS CHAR) AS data FROM content_entries WHERE id = ? AND content_type_id = ?"))
         .bind(entry_id).bind(id).fetch_optional(&state.pool).await)?
         .ok_or_else(|| failure(StatusCode::NOT_FOUND, "Entry not found."))?;
     let stored: Values = serde_json::from_str(row.get::<&str, _>("data")).map_err(|_| {
@@ -1338,10 +1346,12 @@ async fn confirm_delete_collection(
     let ctx = context(&state, &headers).await?;
     let item = load_collection(&state.pool, ctx.workspace_id, id).await?;
     let count: i64 = database(
-        sqlx::query_scalar("SELECT COUNT(*) FROM content_entries WHERE content_type_id = ?")
-            .bind(id)
-            .fetch_one(&state.pool)
-            .await,
+        sqlx::query_scalar(&crate::db::sql(
+            "SELECT COUNT(*) FROM content_entries WHERE content_type_id = ?",
+        ))
+        .bind(id)
+        .fetch_one(&state.pool)
+        .await,
     )?;
     let name = web::escape(&item.name);
     let entries = if count == 0 {
@@ -1388,11 +1398,13 @@ async fn delete_collection(
         ));
     }
     let result = database(
-        sqlx::query("DELETE FROM content_types WHERE id = ? AND workspace_id = ?")
-            .bind(id)
-            .bind(ctx.workspace_id)
-            .execute(&state.pool)
-            .await,
+        sqlx::query(&crate::db::sql(
+            "DELETE FROM content_types WHERE id = ? AND workspace_id = ?",
+        ))
+        .bind(id)
+        .bind(ctx.workspace_id)
+        .execute(&state.pool)
+        .await,
     )?;
     if result.rows_affected() == 0 {
         return Err(failure(StatusCode::NOT_FOUND, "Collection not found."));
@@ -1411,9 +1423,9 @@ async fn confirm_delete_entry(
     let ctx = context(&state, &headers).await?;
     let item = load_collection(&state.pool, ctx.workspace_id, id).await?;
     let title = database(
-        sqlx::query_scalar::<_, String>(
+        sqlx::query_scalar::<_, String>(&crate::db::sql(
             "SELECT title FROM content_entries WHERE id = ? AND content_type_id = ?",
-        )
+        ))
         .bind(entry_id)
         .bind(id)
         .fetch_optional(&state.pool)
@@ -1454,18 +1466,22 @@ async fn delete_entry(
     }
     let mut tx = database(state.pool.begin().await)?;
     database(
-        sqlx::query("SELECT id FROM content_types WHERE id = ? AND workspace_id = ? FOR UPDATE")
-            .bind(id)
-            .bind(ctx.workspace_id)
-            .fetch_one(&mut *tx)
-            .await,
+        sqlx::query(&crate::db::sql(
+            "SELECT id FROM content_types WHERE id = ? AND workspace_id = ? FOR UPDATE",
+        ))
+        .bind(id)
+        .bind(ctx.workspace_id)
+        .fetch_one(&mut *tx)
+        .await,
     )?;
     let result = database(
-        sqlx::query("DELETE FROM content_entries WHERE id = ? AND content_type_id = ?")
-            .bind(entry_id)
-            .bind(id)
-            .execute(&mut *tx)
-            .await,
+        sqlx::query(&crate::db::sql(
+            "DELETE FROM content_entries WHERE id = ? AND content_type_id = ?",
+        ))
+        .bind(entry_id)
+        .bind(id)
+        .execute(&mut *tx)
+        .await,
     )?;
     if result.rows_affected() == 0 {
         return Err(failure(StatusCode::NOT_FOUND, "Entry not found."));
@@ -1507,17 +1523,19 @@ async fn save_entry(
     let item = load_collection(&state.pool, ctx.workspace_id, id).await?;
     let mut tx = database(state.pool.begin().await)?;
     database(
-        sqlx::query("SELECT id FROM content_types WHERE id = ? AND workspace_id = ? FOR UPDATE")
-            .bind(id)
-            .bind(ctx.workspace_id)
-            .fetch_one(&mut *tx)
-            .await,
+        sqlx::query(&crate::db::sql(
+            "SELECT id FROM content_types WHERE id = ? AND workspace_id = ? FOR UPDATE",
+        ))
+        .bind(id)
+        .bind(ctx.workspace_id)
+        .fetch_one(&mut *tx)
+        .await,
     )?;
     let existing_slug = if let Some(entry_id) = entry_id {
         let row = database(
-            sqlx::query(
+            sqlx::query(&crate::db::sql(
                 "SELECT id, slug FROM content_entries WHERE id = ? AND content_type_id = ?",
-            )
+            ))
             .bind(entry_id)
             .bind(id)
             .fetch_optional(&mut *tx)
@@ -1558,7 +1576,7 @@ async fn save_entry(
     } else {
         database(permalinks::available_slug(&mut tx, id, value(&values, "title")).await)?
     };
-    let duplicate = database(sqlx::query_scalar::<_, u64>("SELECT id FROM content_entries WHERE content_type_id = ? AND slug = ? AND id <> ? LIMIT 1")
+    let duplicate = database(sqlx::query_scalar::<_, u64>(&crate::db::sql("SELECT id FROM content_entries WHERE content_type_id = ? AND slug = ? AND id <> ? LIMIT 1"))
         .bind(id).bind(&slug).bind(entry_id.unwrap_or(0)).fetch_optional(&mut *tx).await)?;
     if duplicate.is_some() {
         database(tx.rollback().await)?;
@@ -1578,11 +1596,11 @@ async fn save_entry(
         return Ok(response);
     }
     let saved_id = if let Some(entry_id) = entry_id {
-        database(sqlx::query("UPDATE content_entries SET title = ?, status = ?, data = ?, slug = ?, updated_at = UTC_TIMESTAMP() WHERE id = ? AND content_type_id = ?")
+        database(sqlx::query(&crate::db::sql("UPDATE content_entries SET title = ?, status = ?, data = ?, slug = ?, updated_at = UTC_TIMESTAMP() WHERE id = ? AND content_type_id = ?"))
             .bind(value(&values, "title").trim()).bind(value(&values, "status")).bind(data).bind(&slug).bind(entry_id).bind(id).execute(&mut *tx).await)?;
         entry_id
     } else {
-        database(sqlx::query("INSERT INTO content_entries (content_type_id, title, status, data, slug, created_at, updated_at) VALUES (?, ?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP())")
+        database(sqlx::query(&crate::db::sql("INSERT INTO content_entries (content_type_id, title, status, data, slug, created_at, updated_at) VALUES (?, ?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP())"))
             .bind(id).bind(value(&values, "title").trim()).bind(value(&values, "status")).bind(data).bind(&slug).execute(&mut *tx).await)?.last_insert_id()
     };
     database(tx.commit().await)?;
@@ -2042,12 +2060,13 @@ mod tests {
                 .unwrap();
             let token = super::super::new_token();
             let cookies = format!("{session}; __Host-ord_csrf={token}");
-            let user_id: u64 = sqlx::query_scalar("SELECT id FROM users WHERE username = ?")
-                .bind(&name)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-            let site = sqlx::query("INSERT INTO workspaces (owner_id, domain, site_title, timezone, site_language, created_at) VALUES (?, ?, 'Test site', 'UTC', 'en', UTC_TIMESTAMP())")
+            let user_id: u64 =
+                sqlx::query_scalar(&crate::db::sql("SELECT id FROM users WHERE username = ?"))
+                    .bind(&name)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            let site = sqlx::query(&crate::db::sql("INSERT INTO workspaces (owner_id, domain, site_title, timezone, site_language, created_at) VALUES (?, ?, 'Test site', 'UTC', 'en', UTC_TIMESTAMP())"))
                 .bind(user_id).bind(format!("{}.example.com", name.replace('_', "-"))).execute(&pool).await.unwrap().last_insert_id();
             assert_eq!(
                 request(
@@ -2156,12 +2175,13 @@ mod tests {
         let (status, saved_headers, _) =
             request(&app, "POST", &create_path, &input, cookies, form).await;
         assert_eq!(status, StatusCode::SEE_OTHER);
-        let entry_id: u64 =
-            sqlx::query_scalar("SELECT id FROM content_entries WHERE content_type_id = ?")
-                .bind(id)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let entry_id: u64 = sqlx::query_scalar(&crate::db::sql(
+            "SELECT id FROM content_entries WHERE content_type_id = ?",
+        ))
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         let edit_path = format!("{collection_path}/entries/{entry_id}/edit");
         assert_eq!(
             saved_headers[header::LOCATION],
@@ -2251,7 +2271,7 @@ mod tests {
         );
         let (_, _, html) = request(&app, "GET", "/ord-manage/", "", other_cookies, form).await;
         assert!(!html.contains("Articles"));
-        let second_site = sqlx::query("INSERT INTO workspaces (owner_id, domain, site_title, timezone, site_language, created_at) VALUES (?, ?, 'Second site', 'UTC', 'en', UTC_TIMESTAMP())")
+        let second_site = sqlx::query(&crate::db::sql("INSERT INTO workspaces (owner_id, domain, site_title, timezone, site_language, created_at) VALUES (?, ?, 'Second site', 'UTC', 'en', UTC_TIMESTAMP())"))
             .bind(user_id).bind(format!("second-{site}.example.com")).execute(&pool).await.unwrap().last_insert_id();
         assert_eq!(
             request(
@@ -2314,12 +2334,13 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert!(html.contains("Updated entry"));
         assert!(!html.contains(">Products</span>"));
-        let initial_slug: String =
-            sqlx::query_scalar("SELECT slug FROM content_entries WHERE id = ?")
-                .bind(entry_id)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let initial_slug: String = sqlx::query_scalar(&crate::db::sql(
+            "SELECT slug FROM content_entries WHERE id = ?",
+        ))
+        .bind(entry_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(initial_slug, "first-entry");
         let public_path = "/blog/first-entry";
         let preview = format!("/sites/{site}{public_path}");
@@ -2387,11 +2408,13 @@ mod tests {
         assert!(!body.contains("ord_session"));
         assert!(!headers.contains_key(header::SET_COOKIE));
         assert_eq!(headers[header::CACHE_CONTROL], "no-store");
-        let domain: String = sqlx::query_scalar("SELECT domain FROM workspaces WHERE id = ?")
-            .bind(site)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        let domain: String = sqlx::query_scalar(&crate::db::sql(
+            "SELECT domain FROM workspaces WHERE id = ?",
+        ))
+        .bind(site)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(
             public_request(&app, "GET", public_path, &domain).await.0,
             StatusCode::OK
@@ -2473,12 +2496,14 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
         assert!(!body.contains("<script>"));
-        sqlx::query("UPDATE workspaces SET timezone = 'Europe/Amsterdam' WHERE id = ?")
-            .bind(site)
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("UPDATE content_entries SET created_at = '2026-01-10 23:30:00', updated_at = '2026-07-10 23:30:00' WHERE id = ?")
+        sqlx::query(&crate::db::sql(
+            "UPDATE workspaces SET timezone = 'Europe/Amsterdam' WHERE id = ?",
+        ))
+        .bind(site)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(&crate::db::sql("UPDATE content_entries SET created_at = '2026-01-10 23:30:00', updated_at = '2026-07-10 23:30:00' WHERE id = ?"))
             .bind(entry_id).execute(&pool).await.unwrap();
         let (_, _, editor) = request(&app, "GET", &edit_path, "", cookies, form).await;
         assert!(editor.contains("2026-01-11 00:30 CET"));
@@ -2487,9 +2512,9 @@ mod tests {
         assert!(!editor.contains("Open on workspace domain"));
         assert!(editor.contains("<dt>Created</dt>"));
         assert!(editor.contains("<dt>Last changed</dt>"));
-        sqlx::query(
+        sqlx::query(&crate::db::sql(
             "UPDATE workspaces SET date_format = 'dmy_slash', time_format = '12h' WHERE id = ?",
-        )
+        ))
         .bind(site)
         .execute(&pool)
         .await
@@ -2509,11 +2534,13 @@ mod tests {
         assert!(listing.contains("11/07/2026 1:30 AM CEST"));
         assert!(listing.contains(&format!("href=\"{custom_preview}\"")));
         assert!(listing.contains(">Preview</a>"));
-        sqlx::query("UPDATE workspaces SET timezone = 'Asia/Kolkata' WHERE id = ?")
-            .bind(site)
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(&crate::db::sql(
+            "UPDATE workspaces SET timezone = 'Asia/Kolkata' WHERE id = ?",
+        ))
+        .bind(site)
+        .execute(&pool)
+        .await
+        .unwrap();
         let (_, _, changed_timezone) = request(&app, "GET", &edit_path, "", cookies, form).await;
         assert!(changed_timezone.contains("11/01/2026 5:00 AM IST"));
         assert!(changed_timezone.contains("11/07/2026 5:00 AM IST"));
@@ -2540,7 +2567,7 @@ mod tests {
                 StatusCode::SEE_OTHER
             );
         }
-        let generated: Vec<String> = sqlx::query_scalar("SELECT slug FROM content_entries WHERE content_type_id = ? AND title = 'Same title' ORDER BY id")
+        let generated: Vec<String> = sqlx::query_scalar(&crate::db::sql("SELECT slug FROM content_entries WHERE content_type_id = ? AND title = 'Same title' ORDER BY id"))
             .bind(id).fetch_all(&pool).await.unwrap();
         assert_eq!(generated, ["same-title", "same-title-2"]);
         let conflict = format!("{hidden}&name=News&slug=news&permalink_pattern=/blog/{{slug}}");
@@ -2580,9 +2607,9 @@ mod tests {
             .0,
             StatusCode::CONFLICT
         );
-        let second_collection_id: u64 = sqlx::query_scalar(
+        let second_collection_id: u64 = sqlx::query_scalar(&crate::db::sql(
             "SELECT id FROM content_types WHERE workspace_id = ? AND slug = 'articles'",
-        )
+        ))
         .bind(second_site)
         .fetch_one(&pool)
         .await
@@ -2632,12 +2659,14 @@ mod tests {
         let (_, _, body) = public_request(&app, "GET", "/blog/custom-post", &domain).await;
         assert!(body.contains("Public post"));
         assert!(!body.contains("Different workspace"));
-        sqlx::query("UPDATE workspaces SET domain = ? WHERE id = ?")
-            .bind(&domain)
-            .bind(other_site)
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(&crate::db::sql(
+            "UPDATE workspaces SET domain = ? WHERE id = ?",
+        ))
+        .bind(&domain)
+        .bind(other_site)
+        .execute(&pool)
+        .await
+        .unwrap();
         assert_eq!(
             public_request(&app, "GET", "/blog/custom-post", &domain)
                 .await
@@ -2714,22 +2743,24 @@ mod tests {
             StatusCode::NOT_FOUND
         );
         let news_id: u64 = news_path.rsplit('/').next().unwrap().parse().unwrap();
-        let legacy_id = sqlx::query("INSERT INTO content_entries (content_type_id, title, status, data, created_at, updated_at) VALUES (?, 'Legacy private', 'published', '{}', UTC_TIMESTAMP(), UTC_TIMESTAMP())")
+        let legacy_id = sqlx::query(&crate::db::sql("INSERT INTO content_entries (content_type_id, title, status, data, created_at, updated_at) VALUES (?, 'Legacy private', 'published', '{}', UTC_TIMESTAMP(), UTC_TIMESTAMP())"))
             .bind(news_id).execute(&pool).await.unwrap().last_insert_id();
         super::super::permalinks::initialize(&pool).await.unwrap();
-        let legacy_slug: String =
-            sqlx::query_scalar("SELECT slug FROM content_entries WHERE id = ?")
-                .bind(legacy_id)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let legacy_slug: String = sqlx::query_scalar(&crate::db::sql(
+            "SELECT slug FROM content_entries WHERE id = ?",
+        ))
+        .bind(legacy_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(legacy_slug, format!("entry-{legacy_id}"));
-        let pattern: Option<String> =
-            sqlx::query_scalar("SELECT permalink_pattern FROM content_types WHERE id = ?")
-                .bind(news_id)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let pattern: Option<String> = sqlx::query_scalar(&crate::db::sql(
+            "SELECT permalink_pattern FROM content_types WHERE id = ?",
+        ))
+        .bind(news_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert!(pattern.is_none());
         assert_eq!(
             request(&app, "POST", &pattern_path, &enable, cookies, form)
@@ -2855,12 +2886,13 @@ mod tests {
             form,
         )
         .await;
-        let remaining: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM content_entries WHERE id = ?")
-                .bind(entry_id)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let remaining: i64 = sqlx::query_scalar(&crate::db::sql(
+            "SELECT COUNT(*) FROM content_entries WHERE id = ?",
+        ))
+        .bind(entry_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(remaining, 1);
         let (_, _, listing) = request(
             &app,
@@ -2916,7 +2948,7 @@ mod tests {
             StatusCode::OK
         );
         for (user, _, _, _) in users {
-            sqlx::query("DELETE FROM users WHERE id = ?")
+            sqlx::query(&crate::db::sql("DELETE FROM users WHERE id = ?"))
                 .bind(user)
                 .execute(&pool)
                 .await

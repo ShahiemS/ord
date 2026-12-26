@@ -179,10 +179,13 @@ pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
             "ALTER TABLE content_types ADD COLUMN theme VARCHAR(60) CHARACTER SET ascii NULL",
         ),
     ] {
-        let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?")
-            .bind(table).bind(column).fetch_one(pool).await?;
+        let exists: i64 = sqlx::query_scalar(&crate::db::sql("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?"))
+            .bind(crate::db::table(table))
+            .bind(column)
+            .fetch_one(pool)
+            .await?;
         if exists == 0
-            && let Err(error) = sqlx::query(statement).execute(pool).await
+            && let Err(error) = sqlx::query(&crate::db::sql(statement)).execute(pool).await
             && !error
                 .as_database_error()
                 .and_then(|error| error.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>())
@@ -224,7 +227,7 @@ pub(super) async fn resolved_theme(
         return Some(theme);
     }
     let workspace_theme: Option<String> =
-        sqlx::query_scalar("SELECT theme FROM workspaces WHERE id = ?")
+        sqlx::query_scalar(&crate::db::sql("SELECT theme FROM workspaces WHERE id = ?"))
             .bind(workspace_id)
             .fetch_optional(pool)
             .await
@@ -495,7 +498,7 @@ pub(super) fn database<T>(result: Result<T, sqlx::Error>) -> Result<T, Response>
 async fn list(State(state): State<AppState>, headers: HeaderMap) -> PageResult {
     let ctx = context(&state, &headers).await?;
     let active: Option<String> = database(
-        sqlx::query_scalar("SELECT theme FROM workspaces WHERE id = ?")
+        sqlx::query_scalar(&crate::db::sql("SELECT theme FROM workspaces WHERE id = ?"))
             .bind(ctx.workspace_id)
             .fetch_one(&state.pool)
             .await,
@@ -537,7 +540,7 @@ async fn show(
         return Err(failure(StatusCode::NOT_FOUND, "Theme not found."));
     };
     let active: Option<String> = database(
-        sqlx::query_scalar("SELECT theme FROM workspaces WHERE id = ?")
+        sqlx::query_scalar(&crate::db::sql("SELECT theme FROM workspaces WHERE id = ?"))
             .bind(ctx.workspace_id)
             .fetch_one(&state.pool)
             .await,
@@ -566,9 +569,9 @@ async fn show(
         ""
     };
     let collections = database(
-        sqlx::query(
+        sqlx::query(&crate::db::sql(
             "SELECT name FROM content_types WHERE theme = ? AND workspace_id = ? ORDER BY name",
-        )
+        ))
         .bind(&slug)
         .bind(ctx.workspace_id)
         .fetch_all(&state.pool)
@@ -674,12 +677,14 @@ async fn activate(
         return Err(failure(StatusCode::NOT_FOUND, "Theme not found."));
     }
     database(
-        sqlx::query("UPDATE workspaces SET theme = ? WHERE id = ? AND owner_id = ?")
-            .bind(theme)
-            .bind(ctx.workspace_id)
-            .bind(ctx.user.id)
-            .execute(&state.pool)
-            .await,
+        sqlx::query(&crate::db::sql(
+            "UPDATE workspaces SET theme = ? WHERE id = ? AND owner_id = ?",
+        ))
+        .bind(theme)
+        .bind(ctx.workspace_id)
+        .bind(ctx.user.id)
+        .execute(&state.pool)
+        .await,
     )?;
     Ok(web::redirect(
         &headers,
