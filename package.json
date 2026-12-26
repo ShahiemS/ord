@@ -1,0 +1,12 @@
+{
+  "name": "ord-cms-assets",
+  "private": true,
+  "scripts": {
+    "build:css": "tailwindcss -i ./src/auth/styles.css -o ./src/auth/site.css --minify",
+    "watch:css": "tailwindcss -i ./src/auth/styles.css -o ./src/auth/site.css --watch"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "4.1.18",
+    "tailwindcss": "4.1.18"
+  }
+}

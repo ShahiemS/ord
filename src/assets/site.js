@@ -1,0 +1,80 @@
+(() => {
+  function enablePasswordToggles() {
+    document.querySelectorAll('[data-password-toggle]').forEach((button) => {
+      button.hidden = false;
+    });
+  }
+
+  document.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-password-toggle]');
+    if (!button) return;
+    const input = document.getElementById(button.getAttribute('aria-controls'));
+    if (!input || !['password', 'text'].includes(input.type)) return;
+    const visible = input.type === 'password';
+    input.type = visible ? 'text' : 'password';
+    const label = visible ? 'Hide password' : 'Show password';
+    button.setAttribute('aria-pressed', String(visible));
+    button.setAttribute('aria-label', label);
+    button.title = label;
+  });
+
+  const sidebar = document.getElementById('dashboard-sidebar');
+  const sidebarToggle = document.querySelector('[data-sidebar-toggle]');
+  const backdrop = document.querySelector('.sidebar-backdrop');
+  const content = document.querySelector('.workspace-content');
+  const mobile = window.matchMedia('(max-width: 850px)');
+
+  function setSidebar(open) {
+    if (!sidebar || !sidebarToggle) return;
+    document.body.dataset.sidebarOpen = String(open);
+    sidebarToggle.setAttribute('aria-expanded', String(open));
+    backdrop.hidden = !open;
+    content.inert = open;
+    if (open) sidebar.querySelector('[data-sidebar-close]').focus();
+    else if (mobile.matches) sidebarToggle.focus();
+  }
+
+  if (sidebarToggle) {
+    sidebarToggle.hidden = false;
+    sidebarToggle.addEventListener('click', () => setSidebar(document.body.dataset.sidebarOpen !== 'true'));
+    document.querySelectorAll('[data-sidebar-close]').forEach((button) => {
+      button.addEventListener('click', () => setSidebar(false));
+    });
+    sidebar.querySelectorAll('a').forEach((link) => {
+      link.addEventListener('click', () => { if (mobile.matches) setSidebar(false); });
+    });
+    document.addEventListener('keydown', (event) => {
+      if (document.body.dataset.sidebarOpen !== 'true') return;
+      if (event.key === 'Escape') setSidebar(false);
+      if (event.key !== 'Tab') return;
+      const controls = [...sidebar.querySelectorAll('a[href], button:not(:disabled)')];
+      const first = controls[0];
+      const last = controls[controls.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    });
+    mobile.addEventListener('change', () => setSidebar(false));
+  }
+
+  document.addEventListener('toggle', (event) => {
+    if (event.target.id !== 'permalink-editor' || !event.target.open) return;
+    const input = event.target.querySelector('input[name="slug"]');
+    if (input) {
+      input.focus();
+      input.select();
+    }
+  }, true);
+
+  document.addEventListener('invalid', (event) => {
+    const details = event.target.closest('details');
+    if (details) details.open = true;
+  }, true);
+
+  enablePasswordToggles();
+  document.addEventListener('htmx:afterSwap', enablePasswordToggles);
+})();

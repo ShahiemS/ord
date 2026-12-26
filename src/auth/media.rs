@@ -1,0 +1,2326 @@
+use super::{AppState, User, web, workspaces};
+use axum::{
+    Form, Json, Router,
+    extract::{DefaultBodyLimit, Multipart, Path, Query, State, multipart::Field},
+    http::{HeaderMap, StatusCode, header},
+    response::{Html, IntoResponse, Response},
+    routing::{get, post},
+};
+use image::{ImageFormat, ImageReader, Limits};
+use sqlx::{MySql, MySqlPool, Row, Transaction, mysql::MySqlRow};
+use std::{
+    collections::{HashMap, HashSet},
+    io::Cursor,
+};
+use tokio::sync::Semaphore;
+
+const MAX_FILE: usize = 10 * 1024 * 1024;
+const MAX_FILES: usize = 20;
+const MAX_BATCH: usize = 50 * 1024 * 1024;
+const MAX_ACCOUNT: u64 = 250 * 1024 * 1024;
+const PAGE_SIZE: u64 = 24;
+const ACCEPT: &str = ".png,.jpg,.jpeg,.webp,.gif,.pdf,.txt,.csv,.zip,.docx,.xlsx,.pptx";
+const METADATA: &str = "SELECT m.id, CAST(m.public_key AS CHAR CHARACTER SET utf8mb4) AS public_key, m.filename, m.original_name, m.mime_type, m.byte_size, m.width, m.height, m.alt_text FROM media_assets m JOIN workspaces w ON w.id = m.workspace_id";
+static IMAGE_JOBS: Semaphore = Semaphore::const_new(2);
+type Values = HashMap<String, String>;
+type PageResult = Result<Response, Response>;
+type UploadFile = (String, Vec<u8>);
+
+pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS media_assets (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        workspace_id BIGINT UNSIGNED NOT NULL,
+        public_key CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,
+        filename VARCHAR(180) CHARACTER SET ascii NOT NULL,
+        original_name VARCHAR(180) CHARACTER SET utf8mb4 NOT NULL,
+        mime_type VARCHAR(100) CHARACTER SET ascii NOT NULL,
+        byte_size BIGINT UNSIGNED NOT NULL,
+        width INT UNSIGNED NULL,
+        height INT UNSIGNED NULL,
+        alt_text VARCHAR(500) CHARACTER SET utf8mb4 NOT NULL DEFAULT '',
+        data MEDIUMBLOB NOT NULL,
+        thumbnail MEDIUMBLOB NULL,
+        created_at DATETIME NOT NULL,
+        updated_at DATETIME NOT NULL,
+        INDEX workspace_created (workspace_id, created_at, id),
+        FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS media_filenames (
+        media_id BIGINT UNSIGNED NOT NULL,
+        filename VARCHAR(180) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+        PRIMARY KEY (media_id, filename),
+        FOREIGN KEY (media_id) REFERENCES media_assets(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub(super) fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/media", get(library))
+        .route(
+            "/media/upload",
+            post(upload).layer(DefaultBodyLimit::max(MAX_BATCH + 131072)),
+        )
+        .route(
+            "/media/{id}",
+            get(detail)
+                .post(update_details)
+                .layer(DefaultBodyLimit::max(16384)),
+        )
+        .route(
+            "/media/{id}/replace",
+            post(replace_image).layer(DefaultBodyLimit::max(MAX_FILE + 16384)),
+        )
+        .route("/media/{id}/delete", get(confirm_delete).post(delete))
+        .route("/uploads/{key}/thumbnail", get(thumbnail))
+        .route("/uploads/{key}/{filename}", get(download))
+}
+
+struct Context {
+    user: User,
+    workspace_id: u64,
+    csrf: String,
+}
+
+async fn context(state: &AppState, headers: &HeaderMap) -> Result<Context, Response> {
+    let user = match super::me(State(state.clone()), headers.clone()).await {
+        Ok(Json(user)) => user,
+        Err(error) if error.0 == StatusCode::UNAUTHORIZED => {
+            return Err(web::redirect(headers, "/login"));
+        }
+        Err(_) => {
+            return Err(failure(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not load your account.",
+            ));
+        }
+    };
+    let site = workspaces::current_workspace(state, user.id)
+        .await
+        .ok_or_else(|| web::redirect(headers, "/workspaces"))?;
+    Ok(Context {
+        user,
+        workspace_id: site.id,
+        csrf: web::csrf_token(headers, state.secure_cookies),
+    })
+}
+
+fn failure(status: StatusCode, message: &str) -> Response {
+    let message = web::escape(message);
+    (status, Html(web::document("Media", "workspace-page", &format!(
+        r#"<main><section class="mx-auto w-full rounded-xl border border-slate-200 bg-white p-8"><h1>Media</h1><p class="my-5 text-red-700" role="alert">{message}</p><a href="/media">Back to media</a></section></main>"#
+    )))).into_response()
+}
+
+fn database<T>(result: Result<T, sqlx::Error>) -> Result<T, Response> {
+    result.map_err(|_| {
+        failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not load or save media. Please try again.",
+        )
+    })
+}
+
+fn value<'a>(values: &'a Values, key: &str) -> &'a str {
+    values.get(key).map(String::as_str).unwrap_or_default()
+}
+
+fn verify(
+    state: &AppState,
+    headers: &HeaderMap,
+    ctx: &Context,
+    values: &Values,
+) -> Result<(), Response> {
+    if !web::valid_csrf(headers, value(values, "csrf"), state.secure_cookies) {
+        return Err(failure(
+            StatusCode::FORBIDDEN,
+            "This form expired. Refresh and try again.",
+        ));
+    }
+    if value(values, "workspace_id").parse::<u64>().ok() != Some(ctx.workspace_id) {
+        return Err(failure(
+            StatusCode::CONFLICT,
+            "Your active workspace changed. Reopen the form in the correct workspace.",
+        ));
+    }
+    Ok(())
+}
+
+fn hidden(ctx: &Context) -> String {
+    format!(
+        r#"<input type="hidden" name="csrf" value="{}"><input type="hidden" name="workspace_id" value="{}">"#,
+        ctx.csrf, ctx.workspace_id
+    )
+}
+
+async fn page(state: &AppState, ctx: &Context, title: &str, body: &str) -> Response {
+    let content = web::workspace_content(state, &ctx.user, &ctx.csrf, "Media", body).await;
+    (
+        [(
+            header::SET_COOKIE,
+            web::csrf_cookie(&ctx.csrf, state.secure_cookies),
+        )],
+        Html(web::document(title, "workspace-page", &content)),
+    )
+        .into_response()
+}
+
+fn valid_alt(alt: &str) -> bool {
+    alt.chars().count() <= 500 && !alt.chars().any(char::is_control)
+}
+
+struct Prepared {
+    filename: String,
+    mime: &'static str,
+    width: Option<u32>,
+    height: Option<u32>,
+    thumbnail: Option<Vec<u8>>,
+    data: Vec<u8>,
+}
+
+fn normalized_filename(name: &str) -> Result<String, &'static str> {
+    if name.is_empty()
+        || name.chars().count() > 180
+        || name.chars().any(char::is_control)
+        || name.contains(['/', '\\'])
+    {
+        return Err(
+            "Choose a file with a name of 1-180 characters, without paths or control characters.",
+        );
+    }
+    let (stem, extension) = name
+        .rsplit_once('.')
+        .ok_or("Choose a supported file type.")?;
+    let extension = extension.to_ascii_lowercase();
+    let stem: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let stem = stem.trim_matches('-');
+    Ok(format!(
+        "{}.{}",
+        if stem.is_empty() { "file" } else { stem },
+        extension
+    ))
+}
+
+fn filename_matches_mime(name: &str, mime: &str) -> bool {
+    let extension = name
+        .rsplit_once('.')
+        .map(|(_, extension)| extension)
+        .unwrap_or_default();
+    match mime {
+        "image/png" => extension == "png",
+        "image/jpeg" => matches!(extension, "jpg" | "jpeg"),
+        "image/webp" => extension == "webp",
+        "image/gif" => extension == "gif",
+        "application/pdf" => extension == "pdf",
+        "application/zip" => extension == "zip",
+        "text/plain; charset=utf-8" => extension == "txt",
+        "text/csv; charset=utf-8" => extension == "csv",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => {
+            extension == "docx"
+        }
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => extension == "xlsx",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation" => {
+            extension == "pptx"
+        }
+        _ => false,
+    }
+}
+
+fn with_extension(name: &str, extension: &str) -> String {
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    let stem: String = stem.chars().take(179 - extension.len()).collect();
+    format!("{stem}.{extension}")
+}
+
+fn prepare_upload(name: &str, data: Vec<u8>) -> Result<Prepared, &'static str> {
+    let filename = normalized_filename(name)?;
+    if data.is_empty() || data.len() > MAX_FILE {
+        return Err("Choose a non-empty file of 10 MB or smaller.");
+    }
+    let extension = filename
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_owned())
+        .unwrap_or_default();
+    let mut prepared = Prepared {
+        filename,
+        mime: "",
+        width: None,
+        height: None,
+        thumbnail: None,
+        data,
+    };
+    let image_format = match extension.as_str() {
+        "png" => Some((ImageFormat::Png, "image/png")),
+        "jpg" | "jpeg" => Some((ImageFormat::Jpeg, "image/jpeg")),
+        "webp" => Some((ImageFormat::WebP, "image/webp")),
+        "gif" => Some((ImageFormat::Gif, "image/gif")),
+        _ => None,
+    };
+    if let Some((format, mime)) = image_format {
+        if image::guess_format(&prepared.data).ok() != Some(format) {
+            return Err("The image contents do not match its file extension.");
+        }
+        let mut reader = ImageReader::with_format(Cursor::new(&prepared.data), format);
+        let mut limits = Limits::default();
+        limits.max_image_width = Some(8192);
+        limits.max_image_height = Some(8192);
+        limits.max_alloc = Some(64 * 1024 * 1024);
+        reader.limits(limits);
+        let image = reader
+            .decode()
+            .map_err(|_| "The image is invalid or too large to process.")?;
+        if u64::from(image.width()) * u64::from(image.height()) > 16_000_000 {
+            return Err("Images must be 16 megapixels or smaller.");
+        }
+        let mut thumbnail = Cursor::new(Vec::new());
+        image
+            .thumbnail(360, 240)
+            .write_to(&mut thumbnail, ImageFormat::Png)
+            .map_err(|_| "Could not create an image thumbnail.")?;
+        prepared.mime = mime;
+        prepared.width = Some(image.width());
+        prepared.height = Some(image.height());
+        prepared.thumbnail = Some(thumbnail.into_inner());
+    } else {
+        let zip = prepared.data.starts_with(b"PK\x03\x04")
+            || prepared.data.starts_with(b"PK\x05\x06")
+            || prepared.data.starts_with(b"PK\x07\x08");
+        prepared.mime = match extension.as_str() {
+            "pdf" if prepared.data.starts_with(b"%PDF-") => "application/pdf",
+            "zip" if zip => "application/zip",
+            "docx" if zip => {
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            }
+            "xlsx" if zip => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "pptx" if zip => {
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            }
+            "txt" | "csv"
+                if std::str::from_utf8(&prepared.data).is_ok_and(|text| {
+                    !text
+                        .chars()
+                        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+                }) =>
+            {
+                if extension == "csv" {
+                    "text/csv; charset=utf-8"
+                } else {
+                    "text/plain; charset=utf-8"
+                }
+            }
+            _ => {
+                return Err(
+                    "Supported files: PNG, JPEG, WebP, GIF, PDF, TXT, CSV, ZIP, DOCX, XLSX, and PPTX. The file contents must match its type.",
+                );
+            }
+        };
+    }
+    Ok(prepared)
+}
+
+async fn read_field(mut field: Field<'_>, limit: usize) -> Result<Vec<u8>, Response> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = field.chunk().await.map_err(|_| {
+        failure(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "The upload is invalid or too large.",
+        )
+    })? {
+        if bytes.len().saturating_add(chunk.len()) > limit {
+            return Err(failure(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Each file must be 10 MB or smaller, with 50 MB total per upload. Text settings must be shorter.",
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+async fn read_upload_form(
+    mut multipart: Multipart,
+    max_files: usize,
+    max_bytes: usize,
+) -> Result<(Values, Vec<UploadFile>), Response> {
+    let mut values = Values::new();
+    let mut seen = HashSet::new();
+    let mut files = Vec::new();
+    let mut total_bytes = 0;
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|_| failure(StatusCode::BAD_REQUEST, "Invalid upload form."))?
+    {
+        let name = field.name().unwrap_or_default().to_owned();
+        if !["csrf", "workspace_id", "alt_text", "file"].contains(&name.as_str())
+            || (name != "file" && !seen.insert(name.clone()))
+        {
+            return Err(failure(
+                StatusCode::BAD_REQUEST,
+                "The form contains unknown or duplicate fields.",
+            ));
+        }
+        if name == "file" {
+            if files.len() == max_files {
+                return Err(failure(
+                    StatusCode::BAD_REQUEST,
+                    &format!("Choose up to {max_files} files at a time."),
+                ));
+            }
+            let filename = field.file_name().unwrap_or_default();
+            if filename.chars().take(181).count() > 180 {
+                return Err(failure(
+                    StatusCode::BAD_REQUEST,
+                    "File names must be 180 characters or fewer.",
+                ));
+            }
+            let filename = filename.to_owned();
+            let bytes = read_field(field, MAX_FILE.min(max_bytes - total_bytes)).await?;
+            total_bytes += bytes.len();
+            files.push((filename, bytes));
+        } else {
+            let bytes = read_field(field, 4096).await?;
+            values.insert(
+                name,
+                String::from_utf8(bytes).map_err(|_| {
+                    failure(
+                        StatusCode::BAD_REQUEST,
+                        "Media settings must be valid text.",
+                    )
+                })?,
+            );
+        }
+    }
+    if files.is_empty() {
+        return Err(failure(StatusCode::BAD_REQUEST, "Choose files to upload."));
+    }
+    Ok((values, files))
+}
+
+async fn process_upload(name: String, bytes: Vec<u8>) -> Result<Prepared, Response> {
+    let permit = IMAGE_JOBS.acquire().await.map_err(|_| {
+        failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Please try uploading again.",
+        )
+    })?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        prepare_upload(&name, bytes).map_err(|message| format!("{name}: {message}"))
+    })
+    .await
+    .map_err(|_| {
+        failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not process the file.",
+        )
+    })?
+    .map_err(|message| failure(StatusCode::BAD_REQUEST, &message))
+}
+
+async fn upload(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    multipart: Multipart,
+) -> PageResult {
+    let ctx = context(&state, &headers).await?;
+    let (values, files) = read_upload_form(multipart, MAX_FILES, MAX_BATCH).await?;
+    verify(&state, &headers, &ctx, &values)?;
+    let alt = value(&values, "alt_text").trim();
+    if !valid_alt(alt) {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "Alt text must be 500 characters or fewer, without control characters.",
+        ));
+    }
+    let mut batch = Vec::with_capacity(files.len());
+    for (original_name, bytes) in files {
+        let prepared = process_upload(original_name.clone(), bytes).await?;
+        batch.push((original_name, prepared));
+    }
+    let count = batch.len();
+    let mut tx = database(state.pool.begin().await)?;
+    database(
+        sqlx::query("SELECT id FROM users WHERE id = ? FOR UPDATE")
+            .bind(ctx.user.id)
+            .fetch_one(&mut *tx)
+            .await,
+    )?;
+    let used: u64 = database(sqlx::query_scalar("SELECT CAST(COALESCE(SUM(m.byte_size + COALESCE(OCTET_LENGTH(m.thumbnail), 0)), 0) AS UNSIGNED) FROM media_assets m JOIN workspaces w ON w.id = m.workspace_id WHERE w.owner_id = ?")
+        .bind(ctx.user.id).fetch_one(&mut *tx).await)?;
+    let added: u64 = batch
+        .iter()
+        .map(|(_, prepared)| {
+            prepared.data.len() as u64
+                + prepared
+                    .thumbnail
+                    .as_ref()
+                    .map_or(0, |data| data.len() as u64)
+        })
+        .sum();
+    if used.saturating_add(added) > MAX_ACCOUNT {
+        return Err(failure(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Your account's 250 MB media storage limit has been reached. Delete unused media before uploading.",
+        ));
+    }
+    for (original_name, prepared) in batch {
+        let result = database(sqlx::query("INSERT INTO media_assets (workspace_id, public_key, filename, original_name, mime_type, byte_size, width, height, alt_text, data, thumbnail, created_at, updated_at) SELECT id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP() FROM workspaces WHERE id = ? AND owner_id = ?")
+        .bind(super::new_token()).bind(&prepared.filename).bind(&original_name).bind(prepared.mime).bind(prepared.data.len() as u64)
+        .bind(prepared.width).bind(prepared.height).bind(alt).bind(prepared.data).bind(prepared.thumbnail)
+        .bind(ctx.workspace_id).bind(ctx.user.id).execute(&mut *tx).await)?;
+        if result.rows_affected() == 0 {
+            return Err(failure(StatusCode::NOT_FOUND, "Workspace not found."));
+        }
+    }
+    database(tx.commit().await)?;
+    Ok(web::redirect(&headers, &format!("/media?uploaded={count}")))
+}
+
+struct Asset {
+    id: u64,
+    key: String,
+    filename: String,
+    name: String,
+    mime: String,
+    size: u64,
+    width: Option<u32>,
+    height: Option<u32>,
+    alt: String,
+}
+
+impl Asset {
+    fn from_row(row: MySqlRow) -> Self {
+        Self {
+            id: row.get("id"),
+            key: row.get("public_key"),
+            filename: row.get("filename"),
+            name: row.get("original_name"),
+            mime: row.get("mime_type"),
+            size: row.get("byte_size"),
+            width: row.get("width"),
+            height: row.get("height"),
+            alt: row.get("alt_text"),
+        }
+    }
+
+    fn url(&self) -> String {
+        format!("/uploads/{}/{}", self.key, self.filename)
+    }
+    fn image(&self) -> bool {
+        self.mime.starts_with("image/")
+    }
+}
+
+async fn load(state: &AppState, ctx: &Context, id: u64) -> Result<Asset, Response> {
+    database(
+        sqlx::query(&format!(
+            "{METADATA} WHERE m.id = ? AND m.workspace_id = ? AND w.owner_id = ?"
+        ))
+        .bind(id)
+        .bind(ctx.workspace_id)
+        .bind(ctx.user.id)
+        .fetch_optional(&state.pool)
+        .await,
+    )?
+    .map(Asset::from_row)
+    .ok_or_else(|| failure(StatusCode::NOT_FOUND, "Media not found."))
+}
+
+async fn lock_asset(
+    tx: &mut Transaction<'_, MySql>,
+    ctx: &Context,
+    id: u64,
+) -> Result<Asset, Response> {
+    database(
+        sqlx::query("SELECT id FROM users WHERE id = ? FOR UPDATE")
+            .bind(ctx.user.id)
+            .fetch_one(&mut **tx)
+            .await,
+    )?;
+    database(
+        sqlx::query(&format!(
+            "{METADATA} WHERE m.id = ? AND m.workspace_id = ? AND w.owner_id = ? FOR UPDATE"
+        ))
+        .bind(id)
+        .bind(ctx.workspace_id)
+        .bind(ctx.user.id)
+        .fetch_optional(&mut **tx)
+        .await,
+    )?
+    .map(Asset::from_row)
+    .ok_or_else(|| failure(StatusCode::NOT_FOUND, "Media not found."))
+}
+
+async fn remember_filename(tx: &mut Transaction<'_, MySql>, asset: &Asset) -> Result<(), Response> {
+    database(sqlx::query("INSERT INTO media_filenames (media_id, filename) VALUES (?, ?) ON DUPLICATE KEY UPDATE media_id = media_id")
+        .bind(asset.id).bind(&asset.filename).execute(&mut **tx).await)?;
+    Ok(())
+}
+
+fn size_label(size: u64) -> String {
+    if size >= 1024 * 1024 {
+        format!("{:.1} MB", size as f64 / (1024.0 * 1024.0))
+    } else if size >= 1024 {
+        format!("{:.0} KB", size as f64 / 1024.0)
+    } else {
+        format!("{size} bytes")
+    }
+}
+
+fn file_icon() -> &'static str {
+    r#"<svg class="size-12 text-brand/70" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></svg>"#
+}
+
+fn upload_form(ctx: &Context) -> String {
+    let hidden = hidden(ctx);
+    format!(
+        r#"<dialog id="media-upload-dialog" data-media-dialog class="fixed inset-0 m-auto max-h-[90dvh] w-[calc(100%-2rem)] max-w-2xl overflow-y-auto rounded-xl border border-slate-200 bg-white p-5 text-[var(--ink)] shadow-xl backdrop:bg-slate-950/50 sm:p-7" aria-labelledby="upload-heading"><div class="mb-5 flex items-center justify-between gap-4"><h2 class="m-0 text-xl" id="upload-heading">Upload media</h2><form method="dialog"><button class="grid size-9 place-items-center rounded-md p-0 text-slate-500 hover:bg-slate-100" aria-label="Close upload" type="submit"><svg class="size-5" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></form></div>
+<form method="post" action="/media/upload" enctype="multipart/form-data" data-media-upload>{hidden}
+<label class="mt-0 flex cursor-pointer flex-col items-center gap-3 rounded-xl border-2 border-dashed border-slate-200 bg-slate-50 px-5 py-8 text-center transition-colors hover:border-brand/50 focus-within:ring-2 focus-within:ring-brand data-[dragging=true]:border-brand data-[dragging=true]:bg-brand/10" data-media-dropzone>
+<input class="sr-only" type="file" name="file" id="media-file" accept="{ACCEPT}" multiple required data-media-file aria-describedby="media-upload-help media-file-status">
+<span class="grid size-12 place-items-center rounded-xl bg-brand/10 text-brand"><svg class="size-6" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5"/></svg></span>
+<span class="text-base font-semibold text-[var(--ink)]">Drop files here, or <span class="text-brand underline underline-offset-4">browse files</span></span><span class="text-sm text-slate-500">Select up to 20 images or files at once.</span></label>
+<p class="mt-3 text-sm text-slate-500" id="media-upload-help">PNG, JPEG, WebP, GIF, PDF, TXT, CSV, ZIP, and Office documents. Up to 10 MB per file and 50 MB per upload; images up to 16 megapixels. 250 MB total storage per account.</p>
+<p class="mt-2 text-sm font-semibold text-brand" id="media-file-status" data-media-file-status role="status" aria-live="polite"></p>
+<div class="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3" data-media-preview hidden></div>
+<label class="mb-2 mt-5 text-sm font-semibold" for="upload-alt">Alt text <span class="font-normal text-slate-500">(optional)</span></label><input id="upload-alt" name="alt_text" maxlength="500" placeholder="Describe the image for someone who cannot see it.">
+<p class="mt-2 text-xs text-slate-500">Used for all selected images. You can edit each file's alt text after uploading.</p>
+<div class="mt-5 flex flex-wrap items-center justify-between gap-4"><p class="max-w-2xl text-sm text-amber-800">Files are public to anyone with their media URL. Do not upload sensitive documents.</p><button class="inline-flex items-center gap-2 rounded-md bg-brand px-4 py-3 font-semibold text-white hover:bg-brand-dark" type="submit"><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5"/></svg><span data-upload-label>Upload files</span></button></div></form></dialog>"#
+    )
+}
+
+fn asset_card(asset: &Asset) -> String {
+    let id = asset.id;
+    let name = web::escape(&asset.name);
+    let preview = if asset.image() {
+        format!(
+            r#"<img class="h-full w-full object-contain p-3" src="/uploads/{}/thumbnail" alt="{}" loading="lazy" decoding="async">"#,
+            asset.key,
+            web::escape(&asset.alt)
+        )
+    } else {
+        file_icon().into()
+    };
+    let kind = if asset.image() && asset.alt.is_empty() {
+        "No alt text".into()
+    } else {
+        web::escape(&asset.mime)
+    };
+    let size = size_label(asset.size);
+    format!(
+        r#"<article class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm"><a class="flex h-44 items-center justify-center bg-slate-50" href="/media/{id}" aria-label="Edit media: {name}">{preview}</a><div class="p-4"><a class="block truncate font-semibold text-[var(--ink)] hover:text-brand" href="/media/{id}" title="{name}">{name}</a><p class="mt-1 truncate text-xs text-slate-500">{size} · {kind}</p><div class="mt-4 flex items-center justify-between gap-3 text-sm"><a class="font-semibold" href="/media/{id}">Details &amp; URL</a><a class="text-red-700 hover:text-red-800" href="/media/{id}/delete">Delete</a></div></div></article>"#
+    )
+}
+
+async fn library(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Values>,
+) -> PageResult {
+    let ctx = context(&state, &headers).await?;
+    let total: i64 = database(sqlx::query_scalar("SELECT COUNT(*) FROM media_assets m JOIN workspaces w ON w.id = m.workspace_id WHERE m.workspace_id = ? AND w.owner_id = ?")
+        .bind(ctx.workspace_id).bind(ctx.user.id).fetch_one(&state.pool).await)?;
+    let pages = (total as u64).div_ceil(PAGE_SIZE).max(1);
+    let current = value(&query, "page")
+        .parse::<u64>()
+        .unwrap_or(1)
+        .clamp(1, pages);
+    let rows = database(sqlx::query(&format!("{METADATA} WHERE m.workspace_id = ? AND w.owner_id = ? ORDER BY m.created_at DESC, m.id DESC LIMIT ? OFFSET ?"))
+        .bind(ctx.workspace_id).bind(ctx.user.id).bind(PAGE_SIZE).bind((current - 1) * PAGE_SIZE).fetch_all(&state.pool).await)?;
+    let cards = rows
+        .into_iter()
+        .map(Asset::from_row)
+        .map(|asset| asset_card(&asset))
+        .collect::<String>();
+    let cards = if cards.is_empty() {
+        format!(
+            r#"<section class="col-span-full flex flex-col items-center rounded-xl border border-slate-200 bg-white px-6 py-12 text-center">{}<h2 class="mb-2 mt-5 text-2xl">A home for your images and files.</h2><p class="text-slate-500">Choose Upload media to add your first image or file.</p></section>"#,
+            file_icon()
+        )
+    } else {
+        cards
+    };
+    let mut pagination = String::new();
+    if current > 1 {
+        pagination.push_str(&format!(
+            r#"<a href="/media?page={}">Previous</a>"#,
+            current - 1
+        ));
+    }
+    if current < pages {
+        pagination.push_str(&format!(
+            r#"<a class="ml-auto" href="/media?page={}">Next</a>"#,
+            current + 1
+        ));
+    }
+    let notice = match value(&query, "uploaded")
+        .parse::<usize>()
+        .ok()
+        .filter(|n| (1..=MAX_FILES).contains(n))
+    {
+        Some(1) => "File uploaded.".to_owned(),
+        Some(count) => format!("{count} files uploaded."),
+        None if value(&query, "deleted") == "1" => "Media deleted.".to_owned(),
+        None => String::new(),
+    };
+    let message = if notice.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<p class="mb-5 rounded-md bg-emerald-50 p-4 text-emerald-800" role="status">{notice}</p>"#
+        )
+    };
+    let upload = upload_form(&ctx);
+    let upload = if value(&query, "upload") == "1" {
+        upload.replacen("<dialog ", "<dialog open ", 1)
+    } else {
+        upload
+    };
+    let body = format!(
+        r#"<section class="w-full"><header class="mb-6 flex flex-wrap items-start justify-between gap-4"><div><h1>Media library</h1><p class="text-slate-500">Your workspace's images, documents, and useful little extras.</p></div><a class="inline-flex shrink-0 items-center gap-2 rounded-md bg-brand px-4 py-3 font-semibold text-white hover:bg-brand-dark hover:text-white" href="/media?upload=1" data-open-media-upload aria-controls="media-upload-dialog" aria-haspopup="dialog"><svg class="size-5" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Upload media</a></header>{message}{upload}<div class="mb-4 flex items-center justify-between gap-4"><h2 class="m-0 text-xl">Your media</h2><span class="text-sm text-slate-500">{total} files · Page {current} of {pages}</span></div><div class="grid grid-cols-1 gap-5 min-[500px]:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">{cards}</div><nav class="mt-6 flex gap-4" aria-label="Media pages">{pagination}</nav><script src="/assets/media.js" defer></script></section>"#
+    );
+    Ok(page(&state, &ctx, "Media", &body).await)
+}
+
+fn replacement_form(asset: &Asset, ctx: &Context) -> String {
+    let id = asset.id;
+    let name = web::escape(&asset.name);
+    let hidden = hidden(ctx);
+    format!(
+        r#"<dialog id="media-replace-dialog" data-media-dialog class="fixed inset-0 m-auto max-h-[90dvh] w-[calc(100%-2rem)] max-w-2xl overflow-y-auto rounded-xl border border-slate-200 bg-white p-5 text-[var(--ink)] shadow-xl backdrop:bg-slate-950/50 sm:p-7" aria-labelledby="replace-heading">
+<div class="mb-5 flex items-center justify-between gap-4"><h2 class="m-0 text-xl" id="replace-heading">Replace image</h2><form method="dialog"><button class="grid size-9 place-items-center rounded-md p-0 text-slate-500 hover:bg-slate-100" aria-label="Close replacement" type="submit"><svg class="size-5" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></form></div>
+<p class="mb-5 text-sm text-slate-600 [overflow-wrap:anywhere]">Replace <strong>{name}</strong> everywhere it is used. Its name and alt text are preserved. Changing image format updates the extension; previous URLs keep working.</p>
+<form method="post" action="/media/{id}/replace" enctype="multipart/form-data" data-media-upload data-media-replace data-max-files="1" data-max-bytes="{MAX_FILE}">{hidden}
+<label class="mt-0 flex cursor-pointer flex-col items-center gap-3 rounded-xl border-2 border-dashed border-slate-200 bg-slate-50 px-5 py-8 text-center transition-colors hover:border-brand/50 focus-within:ring-2 focus-within:ring-brand data-[dragging=true]:border-brand data-[dragging=true]:bg-brand/10" data-media-dropzone>
+<input class="sr-only" type="file" name="file" id="replacement-file" accept=".png,.jpg,.jpeg,.webp,.gif" required data-media-file aria-describedby="replacement-help replacement-status">
+<svg class="size-8 text-brand" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5"/></svg><span class="font-semibold text-brand">Choose a new image or drop it here</span></label>
+<p class="mt-3 text-sm text-slate-500" id="replacement-help">PNG, JPEG, WebP, or GIF. Up to 10 MB and 16 megapixels. The current image is only replaced after a successful upload.</p>
+<p class="mt-2 text-sm font-semibold text-brand" id="replacement-status" data-media-file-status role="status" aria-live="polite"></p>
+<div class="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3" data-media-preview hidden></div>
+<button class="mt-5 rounded-md bg-brand px-4 py-3 font-semibold text-white hover:bg-brand-dark" type="submit"><span data-upload-label>Replace image</span></button></form></dialog>"#
+    )
+}
+
+fn detail_body(asset: &Asset, ctx: &Context, notice: &str) -> String {
+    let id = asset.id;
+    let name = web::escape(&asset.name);
+    let alt = web::escape(&asset.alt);
+    let url = web::escape(&asset.url());
+    let size = size_label(asset.size);
+    let mime = web::escape(&asset.mime);
+    let dimensions = asset
+        .width
+        .zip(asset.height)
+        .map(|(w, h)| format!(" · {w} × {h} px"))
+        .unwrap_or_default();
+    let preview = if asset.image() {
+        format!(r#"<img class="max-h-[520px] w-full object-contain" src="{url}" alt="{alt}">"#)
+    } else {
+        format!(
+            r#"<div class="grid min-h-64 place-items-center gap-4 p-10">{}<a href="{url}">Download file</a></div>"#,
+            file_icon()
+        )
+    };
+    let hidden = hidden(ctx);
+    let (replace_button, replace_dialog) = if asset.image() {
+        (
+            format!(
+                r#"<a class="mt-5 inline-flex items-center gap-2 rounded-md border border-brand/25 px-4 py-3 text-sm font-semibold text-brand hover:bg-brand/5" href="/media/{id}?replace=1" data-open-media-upload aria-controls="media-replace-dialog" aria-haspopup="dialog"><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7h-9m5-4 4 4-4 4M4 17h9m-5 4-4-4 4-4"/></svg>Replace image</a>"#
+            ),
+            replacement_form(asset, ctx),
+        )
+    } else {
+        (String::new(), String::new())
+    };
+    format!(
+        r#"<section class="w-full"><nav class="mb-5 text-sm" aria-label="Breadcrumb"><a href="/media">Media</a><span class="px-2 text-slate-400">/</span><span class="text-slate-500">File details</span></nav>{notice}<h1 class="mb-6 [overflow-wrap:anywhere]">{name}</h1>
+<div class="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_340px]"><div class="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white p-5">{preview}{replace_button}</div>
+<aside class="min-w-0 rounded-xl border border-slate-200 bg-white p-5"><p class="text-sm text-slate-500 [overflow-wrap:anywhere]">{mime} · {size}{dimensions}</p>
+<label for="media-url-{id}">Media URL</label><input class="text-sm!" id="media-url-{id}" readonly value="{url}" data-media-url="{url}"><button class="mt-3 inline-flex items-center gap-2 rounded-md border border-slate-200 px-3 py-2 text-sm font-semibold text-brand hover:bg-brand/5" type="button" data-copy-media-url aria-controls="media-url-{id}"><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V3H3v13h5"/></svg>Copy URL</button><p class="mt-2 text-sm text-brand" data-copy-status role="status"></p><a class="mt-3 block text-sm" href="{url}" target="_blank" rel="noopener noreferrer">Open original file</a>
+<form method="post" action="/media/{id}" class="mt-5 border-t border-slate-200 pt-1">{hidden}<label for="media-filename">File name</label><input id="media-filename" name="filename" value="{name}" maxlength="180" required aria-describedby="filename-help"><p class="mt-2 text-xs leading-relaxed text-slate-500" id="filename-help">Keep the file type unchanged. Spaces are replaced in the URL, and previous URLs keep working.</p>
+<label for="media-alt">Alt text</label><input id="media-alt" name="alt_text" value="{alt}" maxlength="500" aria-describedby="alt-help"><p class="mt-2 text-xs leading-relaxed text-slate-500" id="alt-help">For images, describe what's shown for screen readers. Leave blank for a purely decorative image.</p><button class="mt-4 rounded-md bg-brand px-4 py-3 font-semibold text-white hover:bg-brand-dark" type="submit">Save</button></form>
+<a class="mt-6 block border-t border-slate-200 pt-4 text-sm font-semibold text-red-700 hover:text-red-800" href="/media/{id}/delete">Delete media</a></aside></div>{replace_dialog}<script src="/assets/media.js" defer></script></section>"#
+    )
+}
+
+async fn detail(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<u64>,
+    Query(query): Query<Values>,
+) -> PageResult {
+    let ctx = context(&state, &headers).await?;
+    let asset = load(&state, &ctx, id).await?;
+    let notice = if value(&query, "uploaded") == "1" {
+        "File uploaded."
+    } else if value(&query, "saved") == "1" {
+        "Media details saved."
+    } else if value(&query, "replaced") == "1" {
+        "Image replaced."
+    } else {
+        ""
+    };
+    let notice = if notice.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<p class="mb-5 rounded-md bg-emerald-50 p-4 text-emerald-800" role="status">{notice}</p>"#
+        )
+    };
+    let body = detail_body(&asset, &ctx, &notice);
+    let body = if value(&query, "replace") == "1" && asset.image() {
+        body.replacen(
+            "<dialog id=\"media-replace-dialog\"",
+            "<dialog open id=\"media-replace-dialog\"",
+            1,
+        )
+    } else {
+        body
+    };
+    Ok(page(&state, &ctx, "Media details", &body).await)
+}
+
+async fn update_details(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<u64>,
+    Form(values): Form<Values>,
+) -> PageResult {
+    let ctx = context(&state, &headers).await?;
+    verify(&state, &headers, &ctx, &values)?;
+    let mut tx = database(state.pool.begin().await)?;
+    let asset = lock_asset(&mut tx, &ctx, id).await?;
+    if values
+        .keys()
+        .any(|key| !["csrf", "workspace_id", "alt_text", "filename"].contains(&key.as_str()))
+        || !valid_alt(value(&values, "alt_text").trim())
+    {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "Alt text must be 500 characters or fewer, without control characters.",
+        ));
+    }
+    let name = values
+        .get("filename")
+        .map_or(asset.name.as_str(), |name| name.trim());
+    let filename =
+        normalized_filename(name).map_err(|message| failure(StatusCode::BAD_REQUEST, message))?;
+    if !filename_matches_mime(&filename, &asset.mime) {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "Keep the file's current type when renaming it. Use Replace image to upload a different image format.",
+        ));
+    }
+    if filename != asset.filename {
+        remember_filename(&mut tx, &asset).await?;
+    }
+    let alt = values
+        .get("alt_text")
+        .map_or(asset.alt.as_str(), |alt| alt.trim());
+    database(sqlx::query("UPDATE media_assets SET filename = ?, original_name = ?, alt_text = ?, updated_at = UTC_TIMESTAMP() WHERE id = ? AND workspace_id = ?")
+        .bind(filename).bind(name).bind(alt).bind(id).bind(ctx.workspace_id).execute(&mut *tx).await)?;
+    database(tx.commit().await)?;
+    Ok(web::redirect(&headers, &format!("/media/{id}?saved=1")))
+}
+
+async fn replace_image(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<u64>,
+    multipart: Multipart,
+) -> PageResult {
+    let ctx = context(&state, &headers).await?;
+    let initial = load(&state, &ctx, id).await?;
+    if !initial.image() {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "Only images can be replaced here.",
+        ));
+    }
+    let (values, files) = read_upload_form(multipart, 1, MAX_FILE).await?;
+    verify(&state, &headers, &ctx, &values)?;
+    if values
+        .keys()
+        .any(|key| !["csrf", "workspace_id"].contains(&key.as_str()))
+    {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "Replacement does not change alt text. Save it separately in File details.",
+        ));
+    }
+    let (name, bytes) = files.into_iter().next().ok_or_else(|| {
+        failure(
+            StatusCode::BAD_REQUEST,
+            "Choose an image to replace this file.",
+        )
+    })?;
+    let prepared = process_upload(name, bytes).await?;
+    if !prepared.mime.starts_with("image/") {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "Choose a PNG, JPEG, WebP, or GIF image.",
+        ));
+    }
+    let mut tx = database(state.pool.begin().await)?;
+    let asset = lock_asset(&mut tx, &ctx, id).await?;
+    let used: u64 = database(sqlx::query_scalar("SELECT CAST(COALESCE(SUM(m.byte_size + COALESCE(OCTET_LENGTH(m.thumbnail), 0)), 0) AS UNSIGNED) FROM media_assets m JOIN workspaces w ON w.id = m.workspace_id WHERE w.owner_id = ? AND m.id <> ?")
+        .bind(ctx.user.id).bind(id).fetch_one(&mut *tx).await)?;
+    let added = prepared.data.len() as u64
+        + prepared
+            .thumbnail
+            .as_ref()
+            .map_or(0, |data| data.len() as u64);
+    if used.saturating_add(added) > MAX_ACCOUNT {
+        return Err(failure(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "This replacement would exceed your account's 250 MB media storage limit.",
+        ));
+    }
+    let (filename, original_name) = if asset.mime == prepared.mime {
+        (asset.filename.clone(), asset.name.clone())
+    } else {
+        let extension = prepared
+            .filename
+            .rsplit_once('.')
+            .map(|(_, extension)| extension)
+            .unwrap_or_default();
+        let name = with_extension(&asset.name, extension);
+        let filename = normalized_filename(&name)
+            .map_err(|message| failure(StatusCode::BAD_REQUEST, message))?;
+        (filename, name)
+    };
+    if filename != asset.filename {
+        remember_filename(&mut tx, &asset).await?;
+    }
+    database(sqlx::query("UPDATE media_assets SET filename = ?, original_name = ?, mime_type = ?, byte_size = ?, width = ?, height = ?, data = ?, thumbnail = ?, updated_at = UTC_TIMESTAMP() WHERE id = ? AND workspace_id = ?")
+        .bind(filename).bind(original_name).bind(prepared.mime).bind(prepared.data.len() as u64)
+        .bind(prepared.width).bind(prepared.height).bind(prepared.data).bind(prepared.thumbnail)
+        .bind(id).bind(ctx.workspace_id).execute(&mut *tx).await)?;
+    database(tx.commit().await)?;
+    Ok(web::redirect(&headers, &format!("/media/{id}?replaced=1")))
+}
+
+async fn confirm_delete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<u64>,
+) -> PageResult {
+    let ctx = context(&state, &headers).await?;
+    let asset = load(&state, &ctx, id).await?;
+    let name = web::escape(&asset.name);
+    let hidden = hidden(&ctx);
+    let body = format!(
+        r#"<section class="w-full rounded-xl border border-slate-200 bg-white p-7"><h1>Delete media?</h1><p class="my-5 text-slate-600 [overflow-wrap:anywhere]">Permanently delete <strong>{name}</strong>? Its media URL will stop working, including links already used in your content. This cannot be undone.</p><form method="post" action="/media/{id}/delete">{hidden}<input type="hidden" name="confirm" value="delete"><div class="flex flex-wrap items-center gap-5"><button class="rounded-md bg-red-700 px-4 py-3 font-semibold text-white hover:bg-red-800" type="submit">Delete permanently</button><a href="/media/{id}">Cancel</a></div></form></section>"#
+    );
+    Ok(page(&state, &ctx, "Delete media", &body).await)
+}
+
+async fn delete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<u64>,
+    Form(values): Form<Values>,
+) -> PageResult {
+    let ctx = context(&state, &headers).await?;
+    verify(&state, &headers, &ctx, &values)?;
+    load(&state, &ctx, id).await?;
+    if value(&values, "confirm") != "delete"
+        || values
+            .keys()
+            .any(|key| !["csrf", "workspace_id", "confirm"].contains(&key.as_str()))
+    {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "Confirm deletion before deleting this media.",
+        ));
+    }
+    let result = database(
+        sqlx::query("DELETE FROM media_assets WHERE id = ? AND workspace_id = ?")
+            .bind(id)
+            .bind(ctx.workspace_id)
+            .execute(&state.pool)
+            .await,
+    )?;
+    if result.rows_affected() == 0 {
+        return Err(failure(StatusCode::NOT_FOUND, "Media not found."));
+    }
+    Ok(web::redirect(&headers, "/media?deleted=1"))
+}
+
+fn valid_key(key: &str) -> bool {
+    key.len() == 64
+        && key
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
+async fn download(
+    State(state): State<AppState>,
+    Path((key, filename)): Path<(String, String)>,
+) -> PageResult {
+    if !valid_key(&key) {
+        return Err(StatusCode::NOT_FOUND.into_response());
+    }
+    let row = database(sqlx::query("SELECT m.filename, m.mime_type, m.data FROM media_assets m WHERE m.public_key = ? AND (CAST(m.filename AS BINARY) = ? OR EXISTS (SELECT 1 FROM media_filenames f WHERE f.media_id = m.id AND f.filename = CAST(? AS BINARY)))")
+        .bind(&key).bind(&filename).bind(&filename).fetch_optional(&state.pool).await)?
+        .ok_or_else(|| StatusCode::NOT_FOUND.into_response())?;
+    if row.get::<&str, _>("filename") != filename {
+        let current: &str = row.get("filename");
+        return Ok((
+            StatusCode::TEMPORARY_REDIRECT,
+            [(header::LOCATION, format!("/uploads/{key}/{current}"))],
+        )
+            .into_response());
+    }
+    let mime: String = row.get("mime_type");
+    let disposition = format!(
+        "{}; filename=\"{}\"",
+        if mime.starts_with("image/") {
+            "inline"
+        } else {
+            "attachment"
+        },
+        filename
+    );
+    Ok((
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CONTENT_DISPOSITION, disposition),
+        ],
+        row.get::<Vec<u8>, _>("data"),
+    )
+        .into_response())
+}
+
+async fn thumbnail(State(state): State<AppState>, Path(key): Path<String>) -> PageResult {
+    if !valid_key(&key) {
+        return Err(StatusCode::NOT_FOUND.into_response());
+    }
+    let bytes = database(
+        sqlx::query_scalar::<_, Option<Vec<u8>>>(
+            "SELECT thumbnail FROM media_assets WHERE public_key = ?",
+        )
+        .bind(key)
+        .fetch_optional(&state.pool)
+        .await,
+    )?
+    .flatten()
+    .ok_or_else(|| StatusCode::NOT_FOUND.into_response())?;
+    Ok(([(header::CONTENT_TYPE, "image/png")], bytes).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use sqlx::mysql::MySqlPoolOptions;
+    use tower::ServiceExt;
+
+    fn image_bytes(format: ImageFormat) -> Vec<u8> {
+        let image = if format == ImageFormat::Gif {
+            image::DynamicImage::new_rgba8(4, 3)
+        } else {
+            image::DynamicImage::new_rgb8(4, 3)
+        };
+        let mut output = Cursor::new(Vec::new());
+        image.write_to(&mut output, format).unwrap();
+        output.into_inner()
+    }
+
+    fn colored_image(format: ImageFormat, width: u32, height: u32) -> Vec<u8> {
+        let image = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            width,
+            height,
+            image::Rgb([40, 150, 210]),
+        ));
+        let mut output = Cursor::new(Vec::new());
+        image.write_to(&mut output, format).unwrap();
+        output.into_inner()
+    }
+
+    async fn stored_asset(pool: &MySqlPool, id: u64) -> Asset {
+        Asset::from_row(
+            sqlx::query(&format!("{METADATA} WHERE m.id = ?"))
+                .bind(id)
+                .fetch_one(pool)
+                .await
+                .unwrap(),
+        )
+    }
+
+    #[test]
+    fn renamed_files_keep_safe_names_and_matching_extensions() {
+        let name = normalized_filename("Beach hero.PNG").unwrap();
+        assert_eq!(name, "Beach-hero.png");
+        assert!(filename_matches_mime(&name, "image/png"));
+        assert!(filename_matches_mime("image.jpeg", "image/jpeg"));
+        assert!(!filename_matches_mime("image.html", "image/png"));
+        assert!(!filename_matches_mime("image.jpg", "image/png"));
+        for name in ["", "../image.png", "bad\0.png", "image"] {
+            assert!(normalized_filename(name).is_err());
+        }
+        let long = format!("{}.png", "猫".repeat(176));
+        let changed = with_extension(&long, "webp");
+        assert_eq!(changed.chars().count(), 180);
+        assert!(filename_matches_mime(
+            &normalized_filename(&changed).unwrap(),
+            "image/webp"
+        ));
+    }
+
+    #[test]
+    fn validates_images_files_names_and_alt_text() {
+        for (name, format, mime) in [
+            ("Summer photo.PNG", ImageFormat::Png, "image/png"),
+            ("photo.jpg", ImageFormat::Jpeg, "image/jpeg"),
+            ("photo.webp", ImageFormat::WebP, "image/webp"),
+            ("photo.gif", ImageFormat::Gif, "image/gif"),
+        ] {
+            let bytes = image_bytes(format);
+            let media = prepare_upload(name, bytes.clone()).unwrap();
+            assert_eq!(media.mime, mime);
+            assert_eq!(media.data, bytes);
+            assert_eq!((media.width, media.height), (Some(4), Some(3)));
+            let thumb = image::load_from_memory(&media.thumbnail.unwrap()).unwrap();
+            assert!(thumb.width() <= 360 && thumb.height() <= 240);
+        }
+        assert_eq!(
+            prepare_upload("Summer photo.png", image_bytes(ImageFormat::Png))
+                .unwrap()
+                .filename,
+            "Summer-photo.png"
+        );
+        assert!(prepare_upload("notes.txt", b"Hello\nworld\t!".to_vec()).is_ok());
+        assert!(prepare_upload("data.csv", b"name,value\nfirst,42".to_vec()).is_ok());
+        assert_eq!(
+            prepare_upload("guide.pdf", b"%PDF-1.4\nexample".to_vec())
+                .unwrap()
+                .mime,
+            "application/pdf"
+        );
+        for (name, bytes) in [
+            ("../../photo.png", image_bytes(ImageFormat::Png)),
+            ("photo.jpg", image_bytes(ImageFormat::Png)),
+            ("image.svg", b"<svg/>".to_vec()),
+            ("page.html", b"<script>alert(1)</script>".to_vec()),
+            ("guide.pdf", b"not a PDF".to_vec()),
+            ("notes.txt", b"bad\0text".to_vec()),
+            ("empty.txt", vec![]),
+            ("large.txt", vec![b'a'; MAX_FILE + 1]),
+        ] {
+            assert!(prepare_upload(name, bytes).is_err(), "{name}");
+        }
+        assert!(valid_alt("A blue sky"));
+        assert!(valid_alt(&"猫".repeat(500)));
+        assert!(valid_alt(""));
+        assert!(!valid_alt(&"x".repeat(501)));
+        assert!(!valid_alt("bad\ntext"));
+        assert!(valid_key(&"a".repeat(64)));
+        assert!(!valid_key("../../secret"));
+        assert!(!valid_key(&"A".repeat(64)));
+        assert!(!super::super::permalinks::valid_pattern("/uploads/{slug}"));
+        assert!(!super::super::permalinks::valid_pattern("/media/{slug}"));
+    }
+
+    #[test]
+    fn media_markup_escapes_names_alt_text_and_urls() {
+        let mut asset = Asset {
+            id: 4,
+            key: "a".repeat(64),
+            filename: "image.png".into(),
+            name: "<script>alert(1)</script>.png".into(),
+            mime: "image/png".into(),
+            size: 500,
+            width: Some(4),
+            height: Some(3),
+            alt: "\" onerror=\"alert(1)".into(),
+        };
+        let ctx = Context {
+            user: User {
+                id: 1,
+                username: "test".into(),
+                email: "test@example.com".into(),
+                registered_at: String::new(),
+                last_login_at: None,
+            },
+            workspace_id: 2,
+            csrf: "test-token".into(),
+        };
+        let card = asset_card(&asset);
+        let detail = detail_body(&asset, &ctx, "");
+        assert!(!card.contains("<script>"));
+        assert!(!detail.contains("<script>"));
+        assert!(card.contains("&lt;script&gt;"));
+        assert!(detail.contains("&quot; onerror=&quot;"));
+        assert!(detail.contains("data-copy-media-url"));
+        assert!(detail.contains("maxlength=\"500\""));
+        assert!(detail.contains("name=\"filename\""));
+        assert!(detail.contains("data-media-replace"));
+        assert!(detail.contains("data-max-files=\"1\""));
+        asset.mime = "application/pdf".into();
+        assert!(!detail_body(&asset, &ctx, "").contains("data-media-replace"));
+        assert!(upload_form(&ctx).contains("data-media-dropzone"));
+        assert!(upload_form(&ctx).contains("<dialog "));
+        assert!(upload_form(&ctx).contains("method=\"dialog\""));
+        assert!(upload_form(&ctx).contains("data-media-preview"));
+        assert!(upload_form(&ctx).contains(" multiple required"));
+        assert!(upload_form(&ctx).contains("Files are public"));
+        assert_eq!(size_label(1024), "1 KB");
+    }
+
+    async fn request(
+        app: &Router,
+        method: &str,
+        path: &str,
+        body: Vec<u8>,
+        cookies: &str,
+        content_type: &str,
+    ) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header(header::COOKIE, cookies)
+                    .header(header::CONTENT_TYPE, content_type)
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = to_bytes(response.into_body(), (MAX_FILE + 65536) * 2)
+            .await
+            .unwrap()
+            .to_vec();
+        (status, headers, bytes)
+    }
+
+    fn cookie(headers: &HeaderMap, prefix: &str) -> String {
+        headers
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .find_map(|value| {
+                value
+                    .to_str()
+                    .ok()
+                    .filter(|value| value.starts_with(prefix))
+                    .map(|value| value.split(';').next().unwrap().to_owned())
+            })
+            .unwrap()
+    }
+
+    fn multipart(fields: &[(&str, &str)], name: &str, bytes: &[u8]) -> Vec<u8> {
+        multipart_many(fields, &[(name, bytes)])
+    }
+
+    fn multipart_many(fields: &[(&str, &str)], files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut body = Vec::new();
+        for (key, value) in fields {
+            body.extend_from_slice(format!("--ORDMediaTestBoundary\r\nContent-Disposition: form-data; name=\"{key}\"\r\n\r\n{value}\r\n").as_bytes());
+        }
+        for (name, bytes) in files {
+            body.extend_from_slice(format!("--ORDMediaTestBoundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes());
+            body.extend_from_slice(bytes);
+            body.extend_from_slice(b"\r\n");
+        }
+        body.extend_from_slice(b"--ORDMediaTestBoundary--\r\n");
+        body
+    }
+
+    async fn test_user(app: &Router, pool: &MySqlPool) -> (u64, u64, String, String) {
+        let name = format!("med_{}", &super::super::new_token()[..16]);
+        let body = serde_json::json!({"username":name,"email":format!("{name}@example.test"),"password":"long-media-test-password"}).to_string();
+        assert_eq!(
+            request(
+                app,
+                "POST",
+                "/auth/register",
+                body.into_bytes(),
+                "",
+                "application/json"
+            )
+            .await
+            .0,
+            StatusCode::CREATED
+        );
+        let login = serde_json::json!({"identifier":name,"password":"long-media-test-password"})
+            .to_string();
+        let (_, headers, _) = request(
+            app,
+            "POST",
+            "/auth/login",
+            login.into_bytes(),
+            "",
+            "application/json",
+        )
+        .await;
+        let session = cookie(&headers, "ord_session=");
+        let user: u64 = sqlx::query_scalar("SELECT id FROM users WHERE username = ?")
+            .bind(&name)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        let site = sqlx::query("INSERT INTO workspaces (owner_id, domain, site_title, timezone, site_language, created_at) VALUES (?, ?, 'Media test', 'UTC', 'en', UTC_TIMESTAMP())")
+            .bind(user).bind(format!("{name}.example.test")).execute(pool).await.unwrap().last_insert_id();
+        sqlx::query("UPDATE users SET current_workspace_id = ? WHERE id = ?")
+            .bind(site)
+            .bind(user)
+            .execute(pool)
+            .await
+            .unwrap();
+        let (status, headers, body) = request(app, "GET", "/media", vec![], &session, "").await;
+        assert_eq!(status, StatusCode::OK);
+        let csrf_cookie = cookie(&headers, "__Host-ord_csrf=");
+        let csrf = csrf_cookie.split_once('=').unwrap().1.to_owned();
+        assert!(
+            String::from_utf8_lossy(&body).contains(&format!("name=\"csrf\" value=\"{csrf}\""))
+        );
+        (user, site, format!("{session}; {csrf_cookie}"), csrf)
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a dedicated MySQL database in TEST_DATABASE_URL"]
+    async fn mysql_media_rename_replace_and_old_urls() {
+        let pool = MySqlPoolOptions::new()
+            .connect(&std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL required"))
+            .await
+            .unwrap();
+        super::super::initialize(&pool).await.unwrap();
+        let app = super::super::router(pool.clone(), true).await.unwrap();
+        let (alice, site, cookies, csrf) = test_user(&app, &pool).await;
+        let (bob, bob_site, bob_cookies, bob_csrf) = test_user(&app, &pool).await;
+        let site_string = site.to_string();
+        let fields = [
+            ("csrf", csrf.as_str()),
+            ("workspace_id", site_string.as_str()),
+        ];
+        let upload_fields = [
+            ("csrf", csrf.as_str()),
+            ("workspace_id", site_string.as_str()),
+            ("alt_text", "Original alt"),
+        ];
+        let multipart_type = "multipart/form-data; boundary=ORDMediaTestBoundary";
+        let form_type = "application/x-www-form-urlencoded";
+        let original = image_bytes(ImageFormat::Png);
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                "/media/upload",
+                multipart(&upload_fields, "Original picture.png", &original),
+                &cookies,
+                multipart_type
+            )
+            .await
+            .0,
+            StatusCode::SEE_OTHER
+        );
+        let id: u64 = sqlx::query_scalar(
+            "SELECT id FROM media_assets WHERE workspace_id = ? ORDER BY id DESC LIMIT 1",
+        )
+        .bind(site)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let initial = stored_asset(&pool, id).await;
+        let original_url = initial.url();
+        let detail_path = format!("/media/{id}");
+        let replace_path = format!("/media/{id}/replace");
+        let thumb_url = format!("/uploads/{}/thumbnail", initial.key);
+        let initial_thumb = request(&app, "GET", &thumb_url, vec![], "", "").await.2;
+        let bob_form = format!("csrf={bob_csrf}&workspace_id={bob_site}&filename=stolen.png");
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &detail_path,
+                bob_form.into_bytes(),
+                &bob_cookies,
+                form_type
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        let bob_site_string = bob_site.to_string();
+        let bob_fields = [
+            ("csrf", bob_csrf.as_str()),
+            ("workspace_id", bob_site_string.as_str()),
+        ];
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &replace_path,
+                multipart(&bob_fields, "new.png", &original),
+                &bob_cookies,
+                multipart_type
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &detail_path,
+                format!("workspace_id={site}&filename=bad.png").into_bytes(),
+                &cookies,
+                form_type
+            )
+            .await
+            .0,
+            StatusCode::FORBIDDEN
+        );
+        for filename in ["..%2Fbad.png", "bad.html", "", "bad%00.png"] {
+            let body = format!("csrf={csrf}&workspace_id={site}&filename={filename}");
+            assert_eq!(
+                request(
+                    &app,
+                    "POST",
+                    &detail_path,
+                    body.into_bytes(),
+                    &cookies,
+                    form_type
+                )
+                .await
+                .0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        assert_eq!(stored_asset(&pool, id).await.url(), original_url);
+        let rename = format!("csrf={csrf}&workspace_id={site}&filename=Beach+hero.png");
+        let (status, headers, _) = request(
+            &app,
+            "POST",
+            &detail_path,
+            rename.into_bytes(),
+            &cookies,
+            form_type,
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(headers[header::LOCATION], format!("{detail_path}?saved=1"));
+        let renamed = stored_asset(&pool, id).await;
+        assert_eq!(renamed.name, "Beach hero.png");
+        assert_eq!(renamed.alt, "Original alt");
+        assert_eq!(renamed.key, initial.key);
+        let renamed_url = renamed.url();
+        assert_ne!(renamed_url, original_url);
+        let (status, headers, _) = request(&app, "GET", &original_url, vec![], "", "").await;
+        assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(headers[header::LOCATION], renamed_url);
+        assert_eq!(
+            request(&app, "GET", &renamed_url, vec![], "", "").await.2,
+            original
+        );
+        assert_eq!(
+            request(
+                &app,
+                "GET",
+                &format!("/uploads/{}/unknown.png", initial.key),
+                vec![],
+                "",
+                ""
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        let replacement = colored_image(ImageFormat::Png, 8, 6);
+        let mut bad_csrf = fields;
+        bad_csrf[0].1 = "wrong";
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &replace_path,
+                multipart(&bad_csrf, "new.png", &replacement),
+                &cookies,
+                multipart_type
+            )
+            .await
+            .0,
+            StatusCode::FORBIDDEN
+        );
+        let (status, headers, _) = request(
+            &app,
+            "POST",
+            &replace_path,
+            multipart(&fields, "different-name.png", &replacement),
+            &cookies,
+            multipart_type,
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(
+            headers[header::LOCATION],
+            format!("{detail_path}?replaced=1")
+        );
+        let updated = stored_asset(&pool, id).await;
+        assert_eq!(updated.url(), renamed_url);
+        assert_eq!(updated.name, "Beach hero.png");
+        assert_eq!(updated.alt, "Original alt");
+        assert_eq!((updated.width, updated.height), (Some(8), Some(6)));
+        let (status, headers, bytes) = request(&app, "GET", &renamed_url, vec![], "", "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, replacement);
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+        let new_thumb = request(&app, "GET", &thumb_url, vec![], "", "").await.2;
+        assert_ne!(initial_thumb, new_thumb);
+        assert!(image::load_from_memory(&new_thumb).is_ok());
+        for (name, bytes) in [
+            ("invalid.png", b"not an image".as_slice()),
+            ("file.pdf", b"%PDF-1.4\nexample".as_slice()),
+            ("image.svg", b"<svg/>".as_slice()),
+        ] {
+            assert_eq!(
+                request(
+                    &app,
+                    "POST",
+                    &replace_path,
+                    multipart(&fields, name, bytes),
+                    &cookies,
+                    multipart_type
+                )
+                .await
+                .0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &replace_path,
+                multipart_many(&fields, &[("one.png", &original), ("two.png", &original)]),
+                &cookies,
+                multipart_type
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &replace_path,
+                multipart(&upload_fields, "new.png", &original),
+                &cookies,
+                multipart_type
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &replace_path,
+                multipart(&fields, "huge.png", &vec![b'x'; MAX_FILE + 1]),
+                &cookies,
+                multipart_type
+            )
+            .await
+            .0,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        assert_eq!(
+            request(&app, "GET", &renamed_url, vec![], "", "").await.2,
+            replacement
+        );
+        let second_site = sqlx::query("INSERT INTO workspaces (owner_id, domain, site_title, timezone, site_language, created_at) VALUES (?, ?, 'Replacement isolation', 'UTC', 'en', UTC_TIMESTAMP())")
+            .bind(alice).bind(format!("replacement-{alice}.example.test")).execute(&pool).await.unwrap().last_insert_id();
+        request(
+            &app,
+            "GET",
+            &format!("/workspaces/{second_site}"),
+            vec![],
+            &cookies,
+            "",
+        )
+        .await;
+        let second_site_string = second_site.to_string();
+        let wrong_fields = [
+            ("csrf", csrf.as_str()),
+            ("workspace_id", second_site_string.as_str()),
+        ];
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &replace_path,
+                multipart(&wrong_fields, "new.png", &original),
+                &cookies,
+                multipart_type
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        let wrong_rename = format!("csrf={csrf}&workspace_id={second_site}&filename=wrong.png");
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &detail_path,
+                wrong_rename.into_bytes(),
+                &cookies,
+                form_type
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        request(
+            &app,
+            "GET",
+            &format!("/workspaces/{site}"),
+            vec![],
+            &cookies,
+            "",
+        )
+        .await;
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                "/media/upload",
+                multipart(&fields, "quota.txt", b"quota"),
+                &cookies,
+                multipart_type
+            )
+            .await
+            .0,
+            StatusCode::SEE_OTHER
+        );
+        let quota_id: u64 = sqlx::query_scalar("SELECT id FROM media_assets WHERE workspace_id = ? AND id <> ? ORDER BY id DESC LIMIT 1")
+            .bind(site).bind(id).fetch_one(&pool).await.unwrap();
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &format!("/media/{quota_id}/replace"),
+                multipart(&fields, "new.png", &original),
+                &cookies,
+                multipart_type
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+        sqlx::query("UPDATE media_assets SET byte_size = ? WHERE id = ?")
+            .bind(MAX_ACCOUNT)
+            .bind(quota_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &replace_path,
+                multipart(&fields, "new.png", &original),
+                &cookies,
+                multipart_type
+            )
+            .await
+            .0,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        assert_eq!(
+            request(&app, "GET", &renamed_url, vec![], "", "").await.2,
+            replacement
+        );
+        let jpeg = colored_image(ImageFormat::Jpeg, 12, 7);
+        let prepared = prepare_upload("new.jpg", jpeg.clone()).unwrap();
+        let cost = prepared.data.len() as u64 + prepared.thumbnail.unwrap().len() as u64;
+        sqlx::query("UPDATE media_assets SET byte_size = ? WHERE id = ?")
+            .bind(MAX_ACCOUNT - cost)
+            .bind(quota_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &replace_path,
+                multipart(&fields, "new.jpg", &jpeg),
+                &cookies,
+                multipart_type
+            )
+            .await
+            .0,
+            StatusCode::SEE_OTHER
+        );
+        let final_asset = stored_asset(&pool, id).await;
+        assert_eq!(final_asset.name, "Beach hero.jpg");
+        assert_eq!(final_asset.alt, "Original alt");
+        assert_eq!((final_asset.width, final_asset.height), (Some(12), Some(7)));
+        let final_url = final_asset.url();
+        for old_url in [&original_url, &renamed_url] {
+            let (status, headers, _) = request(&app, "GET", old_url, vec![], "", "").await;
+            assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
+            assert_eq!(headers[header::LOCATION], final_url);
+        }
+        let (status, headers, bytes) = request(&app, "GET", &final_url, vec![], "", "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[header::CONTENT_TYPE], "image/jpeg");
+        assert_eq!(bytes, jpeg);
+        let delete = format!("csrf={csrf}&workspace_id={site}&confirm=delete");
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &format!("{detail_path}/delete"),
+                delete.into_bytes(),
+                &cookies,
+                form_type
+            )
+            .await
+            .0,
+            StatusCode::SEE_OTHER
+        );
+        for url in [&original_url, &renamed_url, &final_url, &thumb_url] {
+            assert_eq!(
+                request(&app, "GET", url, vec![], "", "").await.0,
+                StatusCode::NOT_FOUND
+            );
+        }
+        let aliases: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM media_filenames WHERE media_id = ?")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(aliases, 0);
+        for user in [alice, bob] {
+            sqlx::query("DELETE FROM users WHERE id = ?")
+                .bind(user)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a dedicated MySQL database in TEST_DATABASE_URL"]
+    async fn mysql_media_batches_are_atomic_and_return_to_library() {
+        let pool = MySqlPoolOptions::new()
+            .connect(&std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL required"))
+            .await
+            .unwrap();
+        super::super::initialize(&pool).await.unwrap();
+        let app = super::super::router(pool.clone(), true).await.unwrap();
+        let (user, site, cookies, csrf) = test_user(&app, &pool).await;
+        let site_string = site.to_string();
+        let fields = [
+            ("csrf", csrf.as_str()),
+            ("workspace_id", site_string.as_str()),
+            ("alt_text", "Batch alt"),
+        ];
+        let content_type = "multipart/form-data; boundary=ORDMediaTestBoundary";
+        let png = image_bytes(ImageFormat::Png);
+        let invalid = [
+            ("first.png", png.as_slice()),
+            ("invalid.png", b"not an image".as_slice()),
+        ];
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                "/media/upload",
+                multipart_many(&fields, &invalid),
+                &cookies,
+                content_type
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+        let too_many: Vec<_> = (0..=MAX_FILES)
+            .map(|_| ("image.png", png.as_slice()))
+            .collect();
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                "/media/upload",
+                multipart_many(&fields, &too_many),
+                &cookies,
+                content_type
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                "/media/upload",
+                multipart_many(&fields, &[]),
+                &cookies,
+                content_type
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM media_assets WHERE workspace_id = ?")
+                .bind(site)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(count, 0);
+        let files = [
+            ("first.png", png.as_slice()),
+            ("second.png", png.as_slice()),
+        ];
+        let (status, headers, _) = request(
+            &app,
+            "POST",
+            "/media/upload",
+            multipart_many(&fields, &files),
+            &cookies,
+            content_type,
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(headers[header::LOCATION], "/media?uploaded=2");
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM media_assets WHERE workspace_id = ? AND alt_text = 'Batch alt'",
+        )
+        .bind(site)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 2);
+        let (status, _, body) =
+            request(&app, "GET", "/media?uploaded=2", vec![], &cookies, "").await;
+        assert_eq!(status, StatusCode::OK);
+        let html = String::from_utf8_lossy(&body);
+        assert!(html.contains("2 files uploaded."));
+        assert!(html.contains("first.png") && html.contains("second.png"));
+        assert_eq!(html.matches("/thumbnail\"").count(), 2);
+        let cost: u64 = sqlx::query_scalar("SELECT CAST(byte_size + OCTET_LENGTH(thumbnail) AS UNSIGNED) FROM media_assets WHERE workspace_id = ? LIMIT 1")
+            .bind(site).fetch_one(&pool).await.unwrap();
+        sqlx::query("UPDATE media_assets SET byte_size = byte_size + ? WHERE workspace_id = ? ORDER BY id LIMIT 1")
+            .bind(MAX_ACCOUNT - 3 * cost).bind(site).execute(&pool).await.unwrap();
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                "/media/upload",
+                multipart_many(&fields, &files),
+                &cookies,
+                content_type
+            )
+            .await
+            .0,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM media_assets WHERE workspace_id = ?")
+                .bind(site)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(count, 2);
+        sqlx::query("DELETE FROM users WHERE id = ?")
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a dedicated MySQL database in TEST_DATABASE_URL"]
+    async fn mysql_media_upload_download_edit_and_workspace_isolation() {
+        let pool = MySqlPoolOptions::new()
+            .connect(&std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL required"))
+            .await
+            .unwrap();
+        super::super::initialize(&pool).await.unwrap();
+        let app = super::super::router(pool.clone(), true).await.unwrap();
+        let upload_type = "multipart/form-data; boundary=ORDMediaTestBoundary";
+        let form_type = "application/x-www-form-urlencoded";
+        assert_eq!(
+            request(&app, "GET", "/media", vec![], "", "").await.0,
+            StatusCode::SEE_OTHER
+        );
+        let (alice, site, cookies, csrf) = test_user(&app, &pool).await;
+        let (bob, bob_site, bob_cookies, bob_csrf) = test_user(&app, &pool).await;
+        let site_string = site.to_string();
+        let fields = [
+            ("csrf", csrf.as_str()),
+            ("workspace_id", site_string.as_str()),
+            ("alt_text", "Blue sky"),
+        ];
+        let png = image_bytes(ImageFormat::Png);
+        let upload = multipart(&fields, "Summer photo.png", &png);
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                "/media/upload",
+                upload.clone(),
+                "",
+                upload_type
+            )
+            .await
+            .0,
+            StatusCode::SEE_OTHER
+        );
+        let mut missing_csrf = fields;
+        missing_csrf[0].1 = "wrong";
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                "/media/upload",
+                multipart(&missing_csrf, "photo.png", &png),
+                &cookies,
+                upload_type
+            )
+            .await
+            .0,
+            StatusCode::FORBIDDEN
+        );
+        let (status, headers, _) =
+            request(&app, "POST", "/media/upload", upload, &cookies, upload_type).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(headers[header::LOCATION], "/media?uploaded=1");
+        let id: u64 = sqlx::query_scalar(
+            "SELECT id FROM media_assets WHERE workspace_id = ? ORDER BY id DESC LIMIT 1",
+        )
+        .bind(site)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let detail = format!("/media/{id}");
+        let row =
+            sqlx::query("SELECT CAST(public_key AS CHAR CHARACTER SET utf8mb4) AS public_key, filename, alt_text FROM media_assets WHERE id = ?")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let key: String = row.get("public_key");
+        assert_eq!(row.get::<String, _>("alt_text"), "Blue sky");
+        let url = format!("/uploads/{key}/{}", row.get::<String, _>("filename"));
+        let thumb = format!("/uploads/{key}/thumbnail");
+        let (status, headers, bytes) = request(&app, "GET", &url, vec![], "", "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, png);
+        assert_eq!(headers[header::CONTENT_TYPE], "image/png");
+        assert!(
+            headers[header::CONTENT_DISPOSITION]
+                .to_str()
+                .unwrap()
+                .starts_with("inline;")
+        );
+        assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert!(!headers.contains_key(header::SET_COOKIE));
+        assert_eq!(
+            request(&app, "GET", &thumb, vec![], "", "").await.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            request(
+                &app,
+                "GET",
+                &format!("/uploads/{key}/wrong.png"),
+                vec![],
+                "",
+                ""
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            request(&app, "GET", "/uploads/bad/file.png", vec![], "", "")
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        let (_, _, body) = request(&app, "GET", "/media", vec![], &cookies, "").await;
+        assert!(String::from_utf8_lossy(&body).contains("Summer photo.png"));
+        let (_, _, body) = request(&app, "GET", "/media", vec![], &bob_cookies, "").await;
+        assert!(!String::from_utf8_lossy(&body).contains("Summer photo.png"));
+        let bob_form = format!("csrf={bob_csrf}&workspace_id={bob_site}&alt_text=stolen");
+        for path in [&detail, &format!("{detail}/delete")] {
+            assert_eq!(
+                request(&app, "GET", path, vec![], &bob_cookies, "").await.0,
+                StatusCode::NOT_FOUND
+            );
+        }
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &detail,
+                bob_form.into_bytes(),
+                &bob_cookies,
+                form_type
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        let bob_delete = format!("csrf={bob_csrf}&workspace_id={bob_site}&confirm=delete");
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &format!("{detail}/delete"),
+                bob_delete.into_bytes(),
+                &bob_cookies,
+                form_type
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        let update =
+            format!("csrf={csrf}&workspace_id={site}&alt_text=%22%20onerror%3D%22alert%281%29");
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &detail,
+                update.into_bytes(),
+                &cookies,
+                form_type
+            )
+            .await
+            .0,
+            StatusCode::SEE_OTHER
+        );
+        let (_, _, body) = request(&app, "GET", &detail, vec![], &cookies, "").await;
+        let html = String::from_utf8_lossy(&body);
+        assert!(html.contains("&quot; onerror=&quot;"));
+        assert!(html.contains(&url));
+        let invalid_alt = format!(
+            "csrf={csrf}&workspace_id={site}&alt_text={}",
+            "x".repeat(501)
+        );
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &detail,
+                invalid_alt.into_bytes(),
+                &cookies,
+                form_type
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+        let unicode_alt = format!(
+            "csrf={csrf}&workspace_id={site}&alt_text={}",
+            "%E7%8C%AB".repeat(500)
+        );
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &detail,
+                unicode_alt.into_bytes(),
+                &cookies,
+                form_type
+            )
+            .await
+            .0,
+            StatusCode::SEE_OTHER
+        );
+        let stored_alt: String =
+            sqlx::query_scalar("SELECT alt_text FROM media_assets WHERE id = ?")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stored_alt, "猫".repeat(500));
+        for (name, data) in [
+            ("bad.png", b"not an image".to_vec()),
+            ("image.svg", b"<svg/>".to_vec()),
+            ("../bad.txt", b"bad".to_vec()),
+        ] {
+            assert_eq!(
+                request(
+                    &app,
+                    "POST",
+                    "/media/upload",
+                    multipart(&fields, name, &data),
+                    &cookies,
+                    upload_type
+                )
+                .await
+                .0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                "/media/upload",
+                multipart(&fields, "huge.txt", &vec![b'a'; MAX_FILE + 1]),
+                &cookies,
+                upload_type
+            )
+            .await
+            .0,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        pdf.extend_from_slice(&vec![b'x'; 6000]);
+        let (_, headers, _) = request(
+            &app,
+            "POST",
+            "/media/upload",
+            multipart(&fields, "guide.pdf", &pdf),
+            &cookies,
+            upload_type,
+        )
+        .await;
+        assert_eq!(headers[header::LOCATION], "/media?uploaded=1");
+        let pdf_id: u64 = sqlx::query_scalar("SELECT id FROM media_assets WHERE workspace_id = ? AND original_name = 'guide.pdf' ORDER BY id DESC LIMIT 1")
+            .bind(site).fetch_one(&pool).await.unwrap();
+        let pdf_key: String = sqlx::query_scalar(
+            "SELECT CAST(public_key AS CHAR CHARACTER SET utf8mb4) FROM media_assets WHERE id = ?",
+        )
+        .bind(pdf_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let pdf_url = format!("/uploads/{pdf_key}/guide.pdf");
+        let (status, headers, bytes) = request(&app, "GET", &pdf_url, vec![], "", "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, pdf);
+        assert!(
+            headers[header::CONTENT_DISPOSITION]
+                .to_str()
+                .unwrap()
+                .starts_with("attachment;")
+        );
+        assert_eq!(
+            request(
+                &app,
+                "GET",
+                &format!("/uploads/{pdf_key}/thumbnail"),
+                vec![],
+                "",
+                ""
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        let second_site = sqlx::query("INSERT INTO workspaces (owner_id, domain, site_title, timezone, site_language, created_at) VALUES (?, ?, 'Second media site', 'UTC', 'en', UTC_TIMESTAMP())")
+            .bind(alice).bind(format!("second-{alice}.example.test")).execute(&pool).await.unwrap().last_insert_id();
+        request(
+            &app,
+            "GET",
+            &format!("/workspaces/{second_site}"),
+            vec![],
+            &cookies,
+            "",
+        )
+        .await;
+        assert_eq!(
+            request(&app, "GET", &detail, vec![], &cookies, "").await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                "/media/upload",
+                multipart(&fields, "photo.png", &png),
+                &cookies,
+                upload_type
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+        let wrong_site = format!("csrf={csrf}&workspace_id={second_site}&alt_text=wrong");
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &detail,
+                wrong_site.into_bytes(),
+                &cookies,
+                form_type
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        let wrong_delete = format!("csrf={csrf}&workspace_id={second_site}&confirm=delete");
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &format!("{detail}/delete"),
+                wrong_delete.into_bytes(),
+                &cookies,
+                form_type
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        sqlx::query("UPDATE media_assets SET byte_size = ? WHERE id = ?")
+            .bind(MAX_ACCOUNT)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let second_site_string = second_site.to_string();
+        let second_fields = [
+            ("csrf", csrf.as_str()),
+            ("workspace_id", second_site_string.as_str()),
+        ];
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                "/media/upload",
+                multipart(&second_fields, "second.png", &png),
+                &cookies,
+                upload_type
+            )
+            .await
+            .0,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        sqlx::query("UPDATE media_assets SET byte_size = ? WHERE id = ?")
+            .bind(png.len() as u64)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        request(
+            &app,
+            "GET",
+            &format!("/workspaces/{site}"),
+            vec![],
+            &cookies,
+            "",
+        )
+        .await;
+        let delete_path = format!("{detail}/delete");
+        assert_eq!(
+            request(&app, "GET", &delete_path, vec![], &cookies, "")
+                .await
+                .0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            request(&app, "GET", &url, vec![], "", "").await.0,
+            StatusCode::OK
+        );
+        let missing_confirmation = format!("csrf={csrf}&workspace_id={site}");
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &delete_path,
+                missing_confirmation.into_bytes(),
+                &cookies,
+                form_type
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &delete_path,
+                format!("workspace_id={site}&confirm=delete").into_bytes(),
+                &cookies,
+                form_type
+            )
+            .await
+            .0,
+            StatusCode::FORBIDDEN
+        );
+        let delete = format!("csrf={csrf}&workspace_id={site}&confirm=delete");
+        let (status, headers, _) = request(
+            &app,
+            "POST",
+            &delete_path,
+            delete.clone().into_bytes(),
+            &cookies,
+            form_type,
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(headers[header::LOCATION], "/media?deleted=1");
+        for path in [&url, &thumb, &detail] {
+            assert_eq!(
+                request(&app, "GET", path, vec![], &cookies, "").await.0,
+                StatusCode::NOT_FOUND
+            );
+        }
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &delete_path,
+                delete.into_bytes(),
+                &cookies,
+                form_type
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            request(&app, "GET", &pdf_url, vec![], "", "").await.0,
+            StatusCode::OK
+        );
+        for user in [alice, bob] {
+            sqlx::query("DELETE FROM users WHERE id = ?")
+                .bind(user)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    }
+}

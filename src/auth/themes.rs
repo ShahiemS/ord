@@ -1,0 +1,627 @@
+use super::{AppState, User, web, workspaces};
+use axum::{
+    Form, Json, Router,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{Html, IntoResponse, Response},
+    routing::{get, post},
+};
+use sqlx::{MySqlPool, Row};
+use std::{collections::HashMap, path::PathBuf};
+
+type Values = HashMap<String, String>;
+type PageResult = Result<Response, Response>;
+
+const MAX_PART: usize = 65536;
+const PARTS: [(&str, &str); 5] = [
+    ("page", "page.html"),
+    ("post", "post.html"),
+    ("header", "header.html"),
+    ("footer", "footer.html"),
+    ("stylesheet", "style.css"),
+];
+
+fn dir() -> PathBuf {
+    PathBuf::from(std::env::var("ORD_THEMES_DIR").unwrap_or_else(|_| "themes".into()))
+}
+
+fn theme_dir(slug: &str) -> PathBuf {
+    dir().join(slug)
+}
+
+pub(super) fn valid_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.len() <= 60
+        && slug.as_bytes()[0].is_ascii_lowercase()
+        && slug
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+}
+
+fn theme_name(css: &str, slug: &str) -> String {
+    css.lines()
+        .take(20)
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix("Theme Name:")
+                .map(str::trim)
+                .filter(|name| {
+                    !name.is_empty()
+                        && name.chars().count() <= 80
+                        && !name.chars().any(|c| c.is_control() || c == '<')
+                })
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| slug.to_owned())
+}
+
+fn read_part(slug: &str, file: &str) -> Option<String> {
+    let path = theme_dir(slug).join(file);
+    let bytes = std::fs::read(path).ok()?;
+    (bytes.len() <= MAX_PART)
+        .then(|| String::from_utf8(bytes).ok())
+        .flatten()
+        .filter(|text| {
+            !text
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        })
+}
+
+fn load_theme(slug: &str) -> Option<Theme> {
+    if !valid_slug(slug) {
+        return None;
+    }
+    let css = read_part(slug, "style.css").unwrap_or_default();
+    Some(Theme {
+        slug: slug.to_owned(),
+        name: theme_name(&css, slug),
+        page: read_part(slug, "page.html")?,
+        post: read_part(slug, "post.html")?,
+        header: read_part(slug, "header.html").unwrap_or_default(),
+        footer: read_part(slug, "footer.html").unwrap_or_default(),
+        has_css: !css.is_empty(),
+    })
+}
+
+pub(super) fn installed() -> Vec<(String, String)> {
+    let Ok(entries) = std::fs::read_dir(dir()) else {
+        return Vec::new();
+    };
+    let mut themes: Vec<(String, String)> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().is_dir())
+        .filter_map(|entry| {
+            let slug = entry.file_name().to_str()?.to_owned();
+            let theme = load_theme(&slug)?;
+            Some((slug, theme.name))
+        })
+        .collect();
+    themes.sort();
+    themes
+}
+
+const STARTER_PAGE: &str = r#"<!doctype html>
+<html lang="{{language}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{{robots}}<title>{{title}} · {{site_title}}</title>
+{{stylesheet}}</head>
+<body>
+{{header}}
+<main class="site-main">{{content}}</main>
+{{footer}}
+</body>
+</html>
+"#;
+
+const STARTER_POST: &str = r#"<article class="post">
+<p class="eyebrow">{{site_title}}</p>
+<h1>{{title}}</h1>
+{{content}}
+</article>
+<nav class="more-posts" aria-label="More posts">{{#each entries}}<a class="more-link" href="{{url}}">{{title}}</a>{{/each}}</nav>
+"#;
+
+const STARTER_HEADER: &str =
+    r#"<header class="site-header"><a class="site-brand" href="/">{{site_title}}</a><nav><a href="/">Home</a></nav></header>
+"#;
+
+const STARTER_FOOTER: &str = r#"<footer class="site-footer"><p>© {{site_title}}</p></footer>
+"#;
+
+const STARTER_CSS: &str = r#"/*
+Theme Name: Classic
+Description: The ORD starter theme. Copy this folder to create your own theme.
+*/
+body { margin: 0; font-family: system-ui, sans-serif; color: #141827; background: #f8f9fc; line-height: 1.7; }
+a { color: #5955da; }
+.site-header { display: flex; align-items: center; justify-content: space-between; padding: 20px 6%; background: #141827; }
+.site-header a { color: #fff; text-decoration: none; }
+.site-brand { font-weight: 700; font-size: 20px; }
+.site-header nav { display: flex; gap: 20px; }
+.site-main { max-width: 760px; margin: 0 auto; padding: 56px 24px; }
+.post { background: #fff; border: 1px solid #dce1e8; border-radius: 12px; padding: 40px; }
+.post h1 { font-size: 36px; margin: 0 0 16px; }
+.eyebrow { color: #60697a; font-size: 12px; font-weight: 700; letter-spacing: 1.5px; text-transform: uppercase; margin: 0 0 10px; }
+.post dt { color: #60697a; font-size: 13px; font-weight: 600; margin-top: 22px; }
+.post dd { margin: 4px 0 0; font-size: 16px; white-space: pre-wrap; }
+.site-footer { padding: 24px 6%; color: #60697a; font-size: 13px; border-top: 1px solid #dce1e8; }
+.more-posts { display: flex; flex-direction: column; gap: 10px; margin-top: 24px; }
+.more-link { background: #fff; border: 1px solid #dce1e8; border-radius: 8px; padding: 14px 18px; font-weight: 600; text-decoration: none; }
+"#;
+
+pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
+    for (slug, file, contents) in [
+        ("classic", "page.html", STARTER_PAGE),
+        ("classic", "post.html", STARTER_POST),
+        ("classic", "header.html", STARTER_HEADER),
+        ("classic", "footer.html", STARTER_FOOTER),
+        ("classic", "style.css", STARTER_CSS),
+    ] {
+        let path = theme_dir(slug).join(file);
+        if !path.exists() {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(path, contents);
+        }
+    }
+    for (table, column, statement) in [
+        (
+            "workspaces",
+            "theme",
+            "ALTER TABLE workspaces ADD COLUMN theme VARCHAR(60) CHARACTER SET ascii NULL",
+        ),
+        (
+            "content_types",
+            "theme",
+            "ALTER TABLE content_types ADD COLUMN theme VARCHAR(60) CHARACTER SET ascii NULL",
+        ),
+    ] {
+        let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?")
+            .bind(table).bind(column).fetch_one(pool).await?;
+        if exists == 0
+            && let Err(error) = sqlx::query(statement).execute(pool).await
+            && !error
+                .as_database_error()
+                .and_then(|error| error.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>())
+                .is_some_and(|error| error.number() == 1060)
+        {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/themes", get(list))
+        .route("/themes/{slug}", get(show))
+        .route("/themes/{slug}/activate", post(activate))
+        .route("/themes/{slug}/style.css", get(stylesheet))
+}
+
+pub(super) struct Theme {
+    pub(super) slug: String,
+    name: String,
+    pub(super) page: String,
+    pub(super) post: String,
+    pub(super) header: String,
+    pub(super) footer: String,
+    has_css: bool,
+}
+
+pub(super) async fn resolved_theme(
+    pool: &MySqlPool,
+    workspace_id: u64,
+    collection_theme: Option<String>,
+) -> Option<Theme> {
+    if let Some(slug) = collection_theme
+        && let Some(theme) = load_theme(&slug)
+    {
+        return Some(theme);
+    }
+    let workspace_theme: Option<String> =
+        sqlx::query_scalar("SELECT theme FROM workspaces WHERE id = ?")
+            .bind(workspace_id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten()
+            .flatten();
+    workspace_theme.and_then(|slug| load_theme(&slug))
+}
+
+pub(super) struct Entry {
+    pub(super) vars: Values,
+    pub(super) fields: Values,
+}
+
+fn fill(
+    template: &str,
+    vars: &Values,
+    fields: &Values,
+    entries: &[Entry],
+    menus: &Values,
+) -> String {
+    let mut output = String::with_capacity(template.len() + 256);
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        output.push_str(&rest[..start]);
+        let Some(end) = rest[start + 2..].find("}}") else {
+            output.push_str(&rest[start..]);
+            return output;
+        };
+        let token = rest[start + 2..start + 2 + end].trim();
+        if let Some(name) = token.strip_prefix("#each ") {
+            let block_end = rest[start + 2 + end + 2..].find("{{/each}}");
+            let (inner, after) = match block_end {
+                Some(block_end) => (
+                    &rest[start + 2 + end + 2..start + 2 + end + 2 + block_end],
+                    &rest[start + 2 + end + 2 + block_end + 9..],
+                ),
+                None => ("", &rest[start + 2 + end + 2..]),
+            };
+            if name.trim() == "entries" {
+                for entry in entries {
+                    output.push_str(&fill(inner, &entry.vars, &entry.fields, &[], menus));
+                }
+            }
+            rest = after;
+            continue;
+        }
+        if token == "/each" {
+            rest = &rest[start + 2 + end + 2..];
+            continue;
+        }
+        if let Some(key) = token.strip_prefix("field:") {
+            output.push_str(&web::escape(fields.get(key).map_or("", String::as_str)));
+        } else if let Some(key) = token.strip_prefix("menu:") {
+            if let Some(html) = menus.get(key) {
+                output.push_str(html);
+            }
+        } else if let Some(value) = vars.get(token) {
+            output.push_str(value);
+        }
+        rest = &rest[start + 2 + end + 2..];
+    }
+    output.push_str(rest);
+    output
+}
+
+pub(super) fn render_entry(
+    theme: &Theme,
+    vars: &Values,
+    content: &str,
+    fields: &Values,
+    entries: &[Entry],
+    menus: &Values,
+) -> String {
+    let mut post_vars = vars.clone();
+    post_vars.insert("content".into(), content.to_owned());
+    let article = fill(&theme.post, &post_vars, fields, entries, menus);
+    let header = fill(&theme.header, vars, fields, &[], menus);
+    let footer = fill(&theme.footer, vars, fields, &[], menus);
+    let mut page_vars = vars.clone();
+    page_vars.insert("content".into(), article);
+    page_vars.insert("header".into(), header);
+    page_vars.insert("footer".into(), footer);
+    page_vars.insert(
+        "stylesheet".into(),
+        if theme.has_css {
+            format!(
+                r#"<link rel="stylesheet" href="/themes/{}/style.css">"#,
+                web::escape(&theme.slug)
+            )
+        } else {
+            String::new()
+        },
+    );
+    fill(&theme.page, &page_vars, fields, &[], menus)
+}
+
+async fn stylesheet(Path(slug): Path<String>) -> Response {
+    match read_part(&slug, "style.css") {
+        Some(css) if !css.is_empty() => (
+            [
+                (header::CONTENT_TYPE, "text/css; charset=utf-8"),
+                (header::CACHE_CONTROL, "public, max-age=60"),
+            ],
+            css,
+        )
+            .into_response(),
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+pub(super) struct Context {
+    pub(super) user: User,
+    pub(super) workspace_id: u64,
+}
+
+pub(super) async fn context(state: &AppState, headers: &HeaderMap) -> Result<Context, Response> {
+    let user = match super::me(State(state.clone()), headers.clone()).await {
+        Ok(Json(user)) => user,
+        Err(error) if error.0 == StatusCode::UNAUTHORIZED => {
+            return Err(web::redirect(headers, "/login"));
+        }
+        Err(_) => return Err(StatusCode::INTERNAL_SERVER_ERROR.into_response()),
+    };
+    let site = workspaces::current_workspace(state, user.id)
+        .await
+        .ok_or_else(|| web::redirect(headers, "/workspaces"))?;
+    Ok(Context {
+        user,
+        workspace_id: site.id,
+    })
+}
+
+pub(super) fn failure(status: StatusCode, message: &str) -> Response {
+    (status, Html(web::document("Themes", "workspace-page", &format!(
+        r#"<main><section class="card w-full"><h1>Themes</h1><p class="message error" role="alert">{}</p><p><a href="/themes">Back to themes</a></p></section></main>"#, web::escape(message)
+    )))).into_response()
+}
+
+pub(super) fn value<'a>(values: &'a Values, key: &str) -> &'a str {
+    values.get(key).map(String::as_str).unwrap_or_default()
+}
+
+pub(super) fn verify(
+    state: &AppState,
+    headers: &HeaderMap,
+    ctx: &Context,
+    values: &Values,
+) -> Result<(), Response> {
+    if !web::valid_csrf(headers, value(values, "csrf"), state.secure_cookies) {
+        return Err(failure(
+            StatusCode::FORBIDDEN,
+            "This form expired. Refresh and try again.",
+        ));
+    }
+    if value(values, "workspace_id").parse::<u64>().ok() != Some(ctx.workspace_id) {
+        return Err(failure(
+            StatusCode::CONFLICT,
+            "Your active workspace changed. Reopen the form in the correct workspace.",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn hidden(state: &AppState, headers: &HeaderMap, ctx: &Context) -> String {
+    let token = web::csrf_token(headers, state.secure_cookies);
+    format!(
+        r#"<input type="hidden" name="csrf" value="{token}"><input type="hidden" name="workspace_id" value="{}">"#,
+        ctx.workspace_id
+    )
+}
+
+pub(super) async fn page(
+    state: &AppState,
+    headers: &HeaderMap,
+    ctx: &Context,
+    title: &str,
+    body: &str,
+    status: StatusCode,
+) -> Response {
+    let token = web::csrf_token(headers, state.secure_cookies);
+    let content = web::workspace_content(state, &ctx.user, &token, "Themes", body).await;
+    (
+        status,
+        [(
+            header::SET_COOKIE,
+            web::csrf_cookie(&token, state.secure_cookies),
+        )],
+        Html(web::document(title, "workspace-page", &content)),
+    )
+        .into_response()
+}
+
+pub(super) fn database<T>(result: Result<T, sqlx::Error>) -> Result<T, Response> {
+    result.map_err(|_| {
+        failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not save or load settings. Please try again.",
+        )
+    })
+}
+
+async fn list(State(state): State<AppState>, headers: HeaderMap) -> PageResult {
+    let ctx = context(&state, &headers).await?;
+    let active: Option<String> = database(
+        sqlx::query_scalar("SELECT theme FROM workspaces WHERE id = ?")
+            .bind(ctx.workspace_id)
+            .fetch_one(&state.pool)
+            .await,
+    )?;
+    let mut cards = String::new();
+    for (slug, name) in installed() {
+        let slug_escaped = web::escape(&slug);
+        let name = web::escape(&name);
+        let active_badge = if active.as_deref() == Some(slug.as_str()) {
+            r#"<span class="workspace-active-label">Active</span>"#
+        } else {
+            ""
+        };
+        cards.push_str(&format!(r#"<a class="card site-card" href="/themes/{slug_escaped}"><span class="workspace-avatar">T</span><div class="min-w-0"><h2>{name}</h2><p>{slug_escaped}</p></div>{active_badge}<span class="site-open">Open →</span></a>"#));
+    }
+    if cards.is_empty() {
+        cards = "<section class=\"card\"><h2>No themes installed</h2><p>Add a folder to the <code>themes/</code> directory with <code>page.html</code>, <code>post.html</code>, and optional <code>header.html</code>, <code>footer.html</code>, and <code>style.css</code> files.</p></section>".into();
+    }
+    let note = if active.is_none() {
+        "<p class=\"field-hint mt-4\">No theme is active. Public pages use the built-in layout until you activate one.</p>"
+    } else {
+        ""
+    };
+    let path = web::escape(&dir().display().to_string());
+    let body = format!(
+        r#"<section class="dashboard"><div class="dashboard-heading"><div><p class="eyebrow">DESIGN</p><h1>Themes</h1><p class="intro">Themes are folders in <code>{path}</code>. Copy the <code>classic</code> theme to create your own.</p></div></div><div class="grid gap-4">{cards}</div>{note}</section>"#
+    );
+    Ok(page(&state, &headers, &ctx, "Themes", &body, StatusCode::OK).await)
+}
+
+async fn show(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(slug): Path<String>,
+) -> PageResult {
+    let ctx = context(&state, &headers).await?;
+    let Some(theme) = load_theme(&slug) else {
+        return Err(failure(StatusCode::NOT_FOUND, "Theme not found."));
+    };
+    let active: Option<String> = database(
+        sqlx::query_scalar("SELECT theme FROM workspaces WHERE id = ?")
+            .bind(ctx.workspace_id)
+            .fetch_one(&state.pool)
+            .await,
+    )?;
+    let name = web::escape(&theme.name);
+    let slug_escaped = web::escape(&slug);
+    let hidden = hidden(&state, &headers, &ctx);
+    let activate = if active.as_deref() == Some(slug.as_str()) {
+        format!(r#"<form method="post" action="/themes/{slug_escaped}/activate">{hidden}<input type="hidden" name="theme" value=""><button class="secondary" type="submit">Deactivate (use built-in layout)</button></form>"#)
+    } else {
+        format!(r#"<form method="post" action="/themes/{slug_escaped}/activate">{hidden}<input type="hidden" name="theme" value="{slug_escaped}"><button class="primary" type="submit">Activate theme</button></form>"#)
+    };
+    let collections = database(sqlx::query("SELECT name FROM content_types WHERE theme = ? AND workspace_id = ? ORDER BY name")
+        .bind(&slug).bind(ctx.workspace_id).fetch_all(&state.pool).await)?;
+    let used_by = if collections.is_empty() {
+        String::new()
+    } else {
+        let names = collections
+            .iter()
+            .map(|row| web::escape(row.get::<&str, _>("name")))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("<p class=\"field-hint mt-4\">Collections using this theme for all entries: {names}</p>")
+    };
+    let mut files = String::new();
+    for (_, file) in PARTS {
+        let present = read_part(&slug, file).is_some();
+        files.push_str(&format!(
+            r#"<li class="content-field-row"><code>{file}</code><span>{}</span></li>"#,
+            if present { "Installed" } else { "Missing" }
+        ));
+    }
+    let path = web::escape(&theme_dir(&slug).display().to_string());
+    let body = format!(
+        r#"<section class="card w-full"><p class="eyebrow">THEME</p><h1>{name}</h1><p class="field-hint"><code>{path}</code></p><div class="content-actions">{activate}</div><h2 class="mt-6">Files</h2><ul class="content-fields">{files}</ul><p class="field-hint mt-4">Edit these files on disk to change the theme. Templates support <code>{{{{title}}}}</code>, <code>{{{{site_title}}}}</code>, <code>{{{{content}}}}</code>, <code>{{{{header}}}}</code>, <code>{{{{footer}}}}</code>, <code>{{{{stylesheet}}}}</code>, <code>{{{{language}}}}</code>, <code>{{{{slug}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{domain}}}}</code>, <code>{{{{robots}}}}</code>, and <code>{{{{field:key}}}}</code>. Render menus with <code>{{{{menu:slug}}}}</code>, loop sibling published entries with <code>{{{{#each entries}}}}…{{{{/each}}}}</code>.</p>{used_by}</section>"#
+    );
+    Ok(page(&state, &headers, &ctx, "Theme", &body, StatusCode::OK).await)
+}
+
+async fn activate(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(slug): Path<String>,
+    Form(values): Form<Values>,
+) -> PageResult {
+    let ctx = context(&state, &headers).await?;
+    verify(&state, &headers, &ctx, &values)?;
+    let theme: Option<String> = match value(&values, "theme") {
+        "" => None,
+        selected if selected == slug => Some(slug.clone()),
+        _ => {
+            return Err(failure(StatusCode::BAD_REQUEST, "Invalid theme selection."));
+        }
+    };
+    if theme.is_some() && load_theme(&slug).is_none() {
+        return Err(failure(StatusCode::NOT_FOUND, "Theme not found."));
+    }
+    database(
+        sqlx::query("UPDATE workspaces SET theme = ? WHERE id = ? AND owner_id = ?")
+            .bind(theme)
+            .bind(ctx.workspace_id)
+            .bind(ctx.user.id)
+            .execute(&state.pool)
+            .await,
+    )?;
+    Ok(web::redirect(&headers, &format!("/themes/{slug}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fills_template_tokens_and_escapes_fields() {
+        let theme = Theme {
+            slug: "my-theme".into(),
+            name: "My theme".into(),
+            page: "<html>{{stylesheet}}<body>{{header}}{{content}}{{footer}}</body></html>".into(),
+            post: "<article><h1>{{title}}</h1>{{content}}<p>{{field:intro}}</p></article>".into(),
+            header: "<header>{{site_title}}</header>".into(),
+            footer: "<footer>f</footer>".into(),
+            has_css: true,
+        };
+        let vars = Values::from([
+            ("title".into(), web::escape("A <b>post</b>")),
+            ("site_title".into(), "Site".into()),
+            ("language".into(), "en".into()),
+        ]);
+        let fields = Values::from([("intro".into(), "Hi <script>".into())]);
+        let html = render_entry(&theme, &vars, "<dl>fields</dl>", &fields, &[], &Values::new());
+        assert!(html.contains("<header>Site</header>"));
+        assert!(html.contains("<footer>f</footer>"));
+        assert!(html.contains("/themes/my-theme/style.css"));
+        assert!(html.contains("<h1>A &lt;b&gt;post&lt;/b&gt;</h1>"));
+        assert!(html.contains("<p>Hi &lt;script&gt;</p>"));
+        assert!(!html.contains("{{"));
+        let no_css = Theme {
+            has_css: false,
+            ..theme
+        };
+        assert!(!render_entry(&no_css, &vars, "", &fields, &[], &Values::new()).contains("style.css"));
+    }
+
+    #[test]
+    fn each_entries_iterates_sibling_entries() {
+        let theme = Theme {
+            slug: "t".into(),
+            name: "T".into(),
+            page: "{{content}}".into(),
+            post: "{{content}}<ul>{{#each entries}}<li><a href=\"{{url}}\">{{title}}</a> {{field:intro}}</li>{{/each}}</ul>".into(),
+            header: String::new(),
+            footer: String::new(),
+            has_css: false,
+        };
+        let entries = vec![
+            Entry {
+                vars: Values::from([
+                    ("title".into(), web::escape("First & <b>")),
+                    ("slug".into(), "first".into()),
+                    ("url".into(), "/blog/first".into()),
+                ]),
+                fields: Values::from([("intro".into(), "Hi <em>".into())]),
+            },
+            Entry {
+                vars: Values::from([
+                    ("title".into(), "Second".into()),
+                    ("slug".into(), "second".into()),
+                    ("url".into(), "/blog/second".into()),
+                ]),
+                fields: Values::new(),
+            },
+        ];
+        let html = render_entry(&theme, &Values::new(), "BODY", &Values::new(), &entries, &Values::new());
+        assert!(html.contains(r#"<li><a href="/blog/first">First &amp; &lt;b&gt;</a> Hi &lt;em&gt;</li>"#));
+        assert!(html.contains(r#"<li><a href="/blog/second">Second</a> </li>"#));
+        assert!(!html.contains("{{#each"));
+        assert!(!html.contains("{{/each}}"));
+    }
+
+    #[test]
+    fn theme_slugs_and_names_are_safe() {
+        assert!(valid_slug("my-theme"));
+        for slug in ["", "My-Theme", "-bad", "../etc", "a/b"] {
+            assert!(!valid_slug(slug), "{slug}");
+        }
+        assert_eq!(theme_name("/*\nTheme Name: Bright\n*/", "bright"), "Bright");
+        assert_eq!(theme_name("body{}", "plain"), "plain");
+        assert_eq!(
+            theme_name("Theme Name: <script>alert(1)</script>", "x"),
+            "x"
+        );
+    }
+}

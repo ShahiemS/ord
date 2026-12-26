@@ -1,0 +1,1560 @@
+use super::{AppState, Login, Register, User, new_token};
+use axum::{
+    Form, Json, Router,
+    extract::{Query, Request, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    middleware::Next,
+    response::{Html, IntoResponse, Redirect, Response},
+    routing::{get, post},
+};
+use serde::Deserialize;
+use std::collections::HashMap;
+
+pub(super) fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/", get(dashboard))
+        .route("/dashboard", get(dashboard))
+        .route("/account", get(account_page))
+        .route("/login", get(login_page))
+        .route("/register", get(register_page))
+        .route("/logout", post(logout))
+        .merge(super::assets::routes())
+}
+
+pub(super) async fn security_headers(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
+        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
+    ));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("same-origin"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    response
+}
+
+pub(super) fn is_htmx(headers: &HeaderMap) -> bool {
+    headers
+        .get("hx-request")
+        .is_some_and(|value| value == "true")
+}
+
+pub(super) fn escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+fn page(title: &str, content: &str) -> String {
+    document(
+        title,
+        "workspace-page",
+        &format!(
+            r#"<header class="site-header"><a class="brand" href="/"><img src="/assets/ord-logo.webp" width="114" height="38" alt="ORD"><span> / CMS</span></a><span class="header-note">Your content workspace</span></header><main>{content}</main><footer>ORD CMS <span>Simple by design.</span></footer>"#
+        ),
+    )
+}
+
+pub(super) fn document(title: &str, body_class: &str, content: &str) -> String {
+    format!(
+        r##"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#141827">
+<meta name="robots" content="noindex, nofollow">
+<meta name="htmx-config" content='{{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"historyCacheSize":0,"responseHandling":[{{"code":"204","swap":false}},{{"code":"[23]..","swap":true}},{{"code":"[45]..","swap":true,"error":true}}]}}'>
+<title>{title} · ORD CMS</title>
+<link rel="icon" type="image/png" sizes="96x96" href="/assets/favicon.png">
+<link rel="preload" href="/assets/fonts/400.woff" as="font" type="font/woff" crossorigin>
+<link rel="preload" href="/assets/fonts/600.woff" as="font" type="font/woff" crossorigin>
+<link rel="preload" href="/assets/fonts/700.woff" as="font" type="font/woff" crossorigin>
+<link rel="stylesheet" href="/assets/site.css">
+<script src="/assets/htmx-2.0.4.min.js" integrity="sha384-HGfztofotfshcF7+8n44JQL2oJmowVChPTg48S+jvZoztPfvwD79OC/LTtG6dMp+" defer></script>
+<script src="/assets/site.js" defer></script>
+</head>
+<body class="{body_class}">
+{content}
+</body>
+</html>"##
+    )
+}
+
+fn cookie_token<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .filter_map(|cookie| cookie.trim().split_once('='))
+        .find_map(|(key, value)| {
+            (key == name && value.len() == 64 && value.bytes().all(|c| c.is_ascii_hexdigit()))
+                .then_some(value)
+        })
+}
+
+fn csrf_name(secure: bool) -> &'static str {
+    if secure {
+        "__Host-ord_csrf"
+    } else {
+        "ord_csrf"
+    }
+}
+
+pub(super) fn csrf_cookie(token: &str, secure: bool) -> String {
+    format!(
+        "{}={token}; Path=/; HttpOnly; SameSite=Strict{}",
+        csrf_name(secure),
+        if secure { "; Secure" } else { "" }
+    )
+}
+
+pub(super) fn csrf_token(headers: &HeaderMap, secure: bool) -> String {
+    cookie_token(headers, csrf_name(secure))
+        .map(str::to_owned)
+        .unwrap_or_else(new_token)
+}
+
+pub(super) fn valid_csrf(headers: &HeaderMap, token: &str, secure: bool) -> bool {
+    cookie_token(headers, csrf_name(secure)).is_some_and(|expected| expected == token)
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Login,
+    Register,
+}
+
+impl Kind {
+    fn path(self) -> &'static str {
+        match self {
+            Self::Login => "/login",
+            Self::Register => "/register",
+        }
+    }
+    fn title(self) -> &'static str {
+        match self {
+            Self::Login => "Welcome back",
+            Self::Register => "Create your account",
+        }
+    }
+}
+
+fn auth_page(kind: Kind, panel: &str) -> String {
+    let (login_current, register_current) = match kind {
+        Kind::Login => (" aria-current=\"page\"", ""),
+        Kind::Register => ("", " aria-current=\"page\""),
+    };
+    let content = format!(
+        r#"<div class="auth-layout">
+<aside class="auth-story" aria-label="ORD">
+<a class="auth-brand" href="/login" aria-label="ORD home"><img src="/assets/ord-logo.webp" width="126" height="42" alt="ORD"><span>Content workspace</span></a>
+<div class="product-credit relative mt-auto hidden justify-end pt-8 min-[851px]:flex">
+<span class="text-white/70 text-xs flex flex-row items-center justify-end gap-1 whitespace-nowrap">
+<span>a product by</span>
+<a href="https://www.thecodeoptimist.com" target="_blank" rel="noopener noreferrer" data-ga-event="codeoptimist_click" data-ga-category="footer" title="Bezoek Codeoptimist - Webontwikkeling en digitale oplossingen" class="text-white/70 hover:text-white transition-colors underline decoration-1 underline-offset-2 flex items-center gap-1.5">Codeoptimist<img src="/assets/codeoptimist.webp" alt="" width="16" height="20" loading="lazy" decoding="async"></a>
+</span>
+</div>
+</aside>
+<div class="auth-main">
+<main class="auth-form-wrap"><div class="auth-form-content w-full max-w-[520px]"><nav class="auth-switch" aria-label="Account access"><a class="px-4 py-2.5 text-[16px] font-semibold" href="/login"{login_current}>Sign in</a><a class="px-4 py-2.5 text-[16px] font-semibold" href="/register"{register_current}>Create account</a></nav>{panel}</div></main>
+<footer class="auth-footer"><span>© ORD CMS</span><span>Organize. Refine. Deliver</span></footer></div>
+</div>"#
+    );
+    document(kind.title(), "auth-page", &content)
+}
+
+fn form_panel(
+    kind: Kind,
+    token: &str,
+    error: Option<&str>,
+    notice: Option<&str>,
+    email: &str,
+    username: &str,
+) -> String {
+    let title = kind.title();
+    let path = kind.path();
+    let (description, action, password_autocomplete, password_min, extra, alternate) = match kind {
+        Kind::Login => (
+            "Your workspace is waiting. Sign in to continue.",
+            "Sign in",
+            "current-password",
+            "",
+            String::new(),
+            r#"New here? <a href="/register">Create an account</a>"#,
+        ),
+        Kind::Register => (
+            "Start with the essentials. Make this space yours.",
+            "Create account",
+            "new-password",
+            "minlength=\"12\"",
+            format!(
+                r#"<label class="mt-5 mb-2 block text-[16px] font-semibold" for="username">Username</label><input class="h-14 w-full rounded-lg px-4 py-3 text-[18px]" id="username" name="username" autocomplete="username" value="{}" minlength="3" maxlength="32" pattern="[A-Za-z0-9_]+" aria-describedby="username-help" required><p class="field-hint mt-2 text-[14px] leading-relaxed" id="username-help">3–32 letters, numbers, or underscores.</p>"#,
+                escape(username)
+            ),
+            r#"Already have an account? <a href="/login">Sign in</a>"#,
+        ),
+    };
+    let error = error
+        .map(|message| {
+            format!(
+                r#"<p class="message error" role="alert">{}</p>"#,
+                escape(message)
+            )
+        })
+        .unwrap_or_default();
+    let notice = notice
+        .map(|message| {
+            format!(
+                r#"<p class="message success" role="status">{}</p>"#,
+                escape(message)
+            )
+        })
+        .unwrap_or_default();
+    let (identity_id, identity_label, identity_type, identity_autocomplete) = match kind {
+        Kind::Login => ("identifier", "Email or username", "text", "username"),
+        Kind::Register => ("email", "Email address", "email", "email"),
+    };
+    let password_help = if matches!(kind, Kind::Register) {
+        r#"<p class="field-hint" id="password-help">At least 12 characters, up to 128 bytes.</p>"#
+    } else {
+        ""
+    };
+    format!(
+        r##"<section class="card auth-card mx-auto w-full max-w-[520px] p-6 sm:p-9" id="auth-panel" aria-labelledby="form-title">
+<h1 class="mb-3 text-[32px] leading-tight font-bold tracking-tight sm:text-[36px]" id="form-title">{title}</h1><p class="intro mb-7 text-[18px] leading-relaxed">{description}</p>
+{error}{notice}
+<form method="post" action="{path}" hx-post="{path}" hx-target="#auth-panel" hx-swap="outerHTML" hx-disabled-elt="find button[type='submit']" hx-indicator="find .request-status" hx-history="false">
+<input type="hidden" name="csrf" value="{token}">
+{extra}
+<label class="mt-5 mb-2 block text-[16px] font-semibold" for="{identity_id}">{identity_label}</label><input class="h-14 w-full rounded-lg px-4 py-3 text-[18px]" id="{identity_id}" name="{identity_id}" type="{identity_type}" autocomplete="{identity_autocomplete}" autocapitalize="none" spellcheck="false" value="{}" maxlength="254" required>
+<label class="mt-5 mb-2 block text-[16px] font-semibold" for="password">Password</label>
+<div class="password-field">
+<input class="h-14 w-full rounded-lg py-3 pr-14 pl-4 text-[18px]" id="password" name="password" type="password" autocomplete="{password_autocomplete}" {password_min} maxlength="128" required>
+<button class="password-toggle" type="button" data-password-toggle aria-controls="password" aria-label="Show password" aria-pressed="false" title="Show password" hidden>
+<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="eye-slash" d="m3 3 18 18"/></svg>
+</button>
+</div>
+{password_help}
+<button class="primary mt-7 flex min-h-14 w-full items-center justify-center gap-3 rounded-lg bg-brand px-5 py-3 text-[18px] font-semibold text-white hover:bg-brand-dark disabled:opacity-60" type="submit">{action}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></button>
+<p class="request-status" role="status">Working on it…</p>
+</form>
+<p class="alternate">{alternate}</p>
+</section>"##,
+        escape(email)
+    )
+}
+
+fn form_response(
+    state: &AppState,
+    headers: &HeaderMap,
+    kind: Kind,
+    status: StatusCode,
+    error: Option<&str>,
+    notice: Option<&str>,
+    values: (&str, &str),
+) -> Response {
+    let token = csrf_token(headers, state.secure_cookies);
+    let panel = form_panel(kind, &token, error, notice, values.0, values.1);
+    let body = if is_htmx(headers) {
+        panel
+    } else {
+        auth_page(kind, &panel)
+    };
+    (
+        status,
+        [(
+            header::SET_COOKIE,
+            csrf_cookie(&token, state.secure_cookies),
+        )],
+        Html(body),
+    )
+        .into_response()
+}
+
+async fn login_page(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let notice = query
+        .get("registered")
+        .filter(|value| value.as_str() == "1")
+        .map(|_| "Account created. You can sign in now.");
+    form_response(
+        &state,
+        &headers,
+        Kind::Login,
+        StatusCode::OK,
+        None,
+        notice,
+        ("", ""),
+    )
+}
+
+async fn register_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    form_response(
+        &state,
+        &headers,
+        Kind::Register,
+        StatusCode::OK,
+        None,
+        None,
+        ("", ""),
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LoginForm {
+    #[serde(alias = "email", alias = "username")]
+    identifier: String,
+    password: String,
+    csrf: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RegisterForm {
+    email: String,
+    username: String,
+    password: String,
+    csrf: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LogoutForm {
+    csrf: String,
+}
+
+pub(super) fn redirect(headers: &HeaderMap, destination: &str) -> Response {
+    if is_htmx(headers) {
+        ([("hx-redirect", destination)], "").into_response()
+    } else {
+        Redirect::to(destination).into_response()
+    }
+}
+
+pub(super) async fn login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(input): Form<LoginForm>,
+) -> Response {
+    if !valid_csrf(&headers, &input.csrf, state.secure_cookies) {
+        return form_response(
+            &state,
+            &headers,
+            Kind::Login,
+            StatusCode::FORBIDDEN,
+            Some("This form expired. Please try again."),
+            None,
+            (&input.identifier, ""),
+        );
+    }
+    let identifier = input.identifier.clone();
+    match super::login(
+        State(state.clone()),
+        Json(Login {
+            identifier: input.identifier,
+            password: input.password,
+        }),
+    )
+    .await
+    {
+        Ok(result) => {
+            let result = result.into_response();
+            let mut response = redirect(&headers, "/");
+            for value in result.headers().get_all(header::SET_COOKIE) {
+                response
+                    .headers_mut()
+                    .append(header::SET_COOKIE, value.clone());
+            }
+            response
+        }
+        Err(error) => form_response(
+            &state,
+            &headers,
+            Kind::Login,
+            error.0,
+            Some(error.1),
+            None,
+            (&identifier, ""),
+        ),
+    }
+}
+
+pub(super) async fn register(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(input): Form<RegisterForm>,
+) -> Response {
+    if !valid_csrf(&headers, &input.csrf, state.secure_cookies) {
+        return form_response(
+            &state,
+            &headers,
+            Kind::Register,
+            StatusCode::FORBIDDEN,
+            Some("This form expired. Please try again."),
+            None,
+            (&input.email, &input.username),
+        );
+    }
+    let email = input.email.clone();
+    let username = input.username.clone();
+    match super::register(
+        State(state.clone()),
+        Json(Register {
+            email: input.email,
+            username: input.username,
+            password: input.password,
+        }),
+    )
+    .await
+    {
+        Ok(_) => redirect(&headers, "/login?registered=1"),
+        Err(error) => form_response(
+            &state,
+            &headers,
+            Kind::Register,
+            error.0,
+            Some(error.1),
+            None,
+            (&email, &username),
+        ),
+    }
+}
+
+fn sidebar_icon(path: &str) -> String {
+    format!(r#"<svg viewBox="0 0 24 24" aria-hidden="true"><path d="{path}"/></svg>"#)
+}
+
+fn dashboard_sidebar(
+    user: &User,
+    token: &str,
+    section: &str,
+    site: Option<&super::workspaces::WorkspaceSummary>,
+    collections: &[(u64, String)],
+    selected_collection: Option<u64>,
+) -> String {
+    let dashboard_active = if section == "Dashboard" {
+        " active"
+    } else {
+        ""
+    };
+    let account_active = if section == "My account" {
+        " active"
+    } else {
+        ""
+    };
+    let sites = matches!(
+        section,
+        "Workspaces" | "Add workspace" | "Edit workspace" | "Workspace settings"
+    );
+    let sites_active = if sites { " active" } else { "" };
+    let sites_current = if sites { " aria-current=\"page\"" } else { "" };
+    let dashboard_current = if section == "Dashboard" {
+        " aria-current=\"page\""
+    } else {
+        ""
+    };
+    let account_current = if section == "My account" {
+        " aria-current=\"page\""
+    } else {
+        ""
+    };
+    let username = escape(&user.username);
+    let email = escape(&user.email);
+    let initial = escape(
+        &user
+            .username
+            .chars()
+            .next()
+            .unwrap_or('U')
+            .to_uppercase()
+            .to_string(),
+    );
+    let (site_name, site_subtext) = site
+        .map_or(("No workspace selected", "Choose a workspace"), |site| {
+            (site.title.as_str(), "Open workspaces")
+        });
+    let site_name = escape(site_name);
+    let dashboard_icon = sidebar_icon("M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z");
+    let account_icon =
+        sidebar_icon("M20 21v-2a6 6 0 0 0-6-6h-4a6 6 0 0 0-6 6v2M16 6a4 4 0 1 1-8 0 4 4 0 0 1 8 0");
+    let mut upcoming = String::new();
+    for (label, path) in [
+        (
+            "Users",
+            "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M17 3a4 4 0 0 1 0 8M22 21v-2a4 4 0 0 0-3-4",
+        ),
+        (
+            "Tools & integrations",
+            "M14 6h7M17 3v6M3 4h6v6H3zM3 15h6v6H3zM15 15h6v6h-6z",
+        ),
+        (
+            "Settings",
+            "M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2",
+        ),
+    ] {
+        upcoming.push_str(&format!(r#"<button class="workspace-nav-item" type="button" disabled title="Coming soon">{}<span>{label}</span><span class="nav-soon">Soon</span></button>"#, sidebar_icon(path)));
+    }
+    let types_active = if section == "Content types" {
+        " active"
+    } else {
+        ""
+    };
+    let types_current = if section == "Content types" {
+        " aria-current=\"page\""
+    } else {
+        ""
+    };
+    let content_icon = sidebar_icon("M5 3h10l4 4v14H5zM14 3v5h5M8 12h8M8 16h6");
+    let media_icon = sidebar_icon("M3 3h18v18H3zM3 17l6-6 5 5 3-3 4 4M15 7h2");
+    let media_active = if section == "Media" { " active" } else { "" };
+    let media_current = if section == "Media" {
+        " aria-current=\"page\""
+    } else {
+        ""
+    };
+    let themes_icon = sidebar_icon("M12 3a9 9 0 1 0 9 9c0-1.5-1.2-2.7-2.7-2.7h-2a2.3 2.3 0 0 1-2.3-2.3V5.7C14 4.2 13.1 3 12 3Z");
+    let themes_active = if section == "Themes" { " active" } else { "" };
+    let themes_current = if section == "Themes" {
+        " aria-current=\"page\""
+    } else {
+        ""
+    };
+    let menus_icon = sidebar_icon("M4 5h16M4 12h16M4 19h16");
+    let menus_active = if section == "Menus" { " active" } else { "" };
+    let menus_current = if section == "Menus" {
+        " aria-current=\"page\""
+    } else {
+        ""
+    };
+    let mut collection_links = String::new();
+    for (id, name) in collections {
+        let name = escape(name);
+        let active = if selected_collection == Some(*id) {
+            " active"
+        } else {
+            ""
+        };
+        let current = if selected_collection == Some(*id) {
+            " aria-current=\"page\""
+        } else {
+            ""
+        };
+        collection_links.push_str(&format!(r#"<a class="workspace-nav-item{active}" href="/content-types/{id}/entries"{current}>{content_icon}<span class="collection-nav-name">{name}</span></a>"#));
+    }
+    if !collection_links.is_empty() {
+        collection_links =
+            format!(r#"<p class="workspace-nav-label mt-7">Collections</p>{collection_links}"#);
+    }
+    format!(
+        r##"<aside id="dashboard-sidebar" class="workspace-sidebar" aria-label="Workspace sidebar">
+<div class="workspace-brand"><a href="/" aria-label="ORD dashboard"><img src="/assets/ord-logo.webp" width="124" height="42" alt="ORD"></a><button class="sidebar-close" type="button" data-sidebar-close aria-label="Close navigation">{}</button></div>
+<a class="workspace-switcher" href="/workspaces" title="Switch workspace"><span class="workspace-avatar">O</span><div><strong class="block text-white">{site_name}</strong><span>{site_subtext}</span></div></a>
+<nav aria-label="Main navigation"><p class="workspace-nav-label">Workspace</p><a class="workspace-nav-item{dashboard_active}" href="/"{dashboard_current}>{dashboard_icon}<span>Dashboard</span></a><a class="workspace-nav-item{account_active}" href="/account"{account_current}>{account_icon}<span>My account</span></a><a class="workspace-nav-item{sites_active}" href="/workspaces"{sites_current}>{dashboard_icon}<span>Workspaces</span></a><a class="workspace-nav-item{types_active}" href="/content-types"{types_current}>{content_icon}<span>Content types</span></a>{collection_links}<p class="workspace-nav-label mt-7">Manage website</p><a class="workspace-nav-item{media_active}" href="/media"{media_current}>{media_icon}<span>Media</span></a><a class="workspace-nav-item{themes_active}" href="/themes"{themes_current}>{themes_icon}<span>Themes</span></a><a class="workspace-nav-item{menus_active}" href="/menus"{menus_current}>{menus_icon}<span>Menus</span></a>{upcoming}</nav>
+<div class="workspace-sidebar-bottom"><a class="workspace-user" href="/account"><span class="workspace-avatar">{initial}</span><span><strong>{username}</strong><small>{email}</small></span></a>
+<form method="post" action="/logout" hx-post="/logout" hx-target="#logout-message" hx-disabled-elt="find button"><input type="hidden" name="csrf" value="{token}"><button class="workspace-nav-item sidebar-signout" type="submit">{}<span>Sign out</span></button><div id="logout-message" role="status"></div></form>
+</div>
+</aside>"##,
+        sidebar_icon("M6 6l12 12M18 6 6 18"),
+        sidebar_icon("M9 21H3V3h6M10 12h11M17 8l4 4-4 4")
+    )
+}
+
+pub(super) async fn workspace_content(
+    state: &AppState,
+    user: &User,
+    token: &str,
+    title: &str,
+    body: &str,
+) -> String {
+    workspace_content_for_collection(state, user, token, title, title, body, None).await
+}
+
+pub(super) async fn workspace_content_for_collection(
+    state: &AppState,
+    user: &User,
+    token: &str,
+    title: &str,
+    crumb: &str,
+    body: &str,
+    selected_collection: Option<u64>,
+) -> String {
+    let site = super::workspaces::current_workspace(state, user.id).await;
+    let collections = if let Some(site) = &site {
+        super::content::navigation(&state.pool, site.id)
+            .await
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let sidebar = dashboard_sidebar(
+        user,
+        token,
+        title,
+        site.as_ref(),
+        &collections,
+        selected_collection,
+    );
+    let username = escape(&user.username);
+    let crumb = escape(crumb);
+    let menu_icon = sidebar_icon("M4 6h16M4 12h16M4 18h16");
+    format!(
+        r#"<div class="workspace-shell" hx-history="false">{sidebar}<button class="sidebar-backdrop" type="button" data-sidebar-close aria-label="Close navigation" hidden></button><div class="workspace-content"><header class="workspace-topbar"><button class="sidebar-toggle" type="button" data-sidebar-toggle aria-controls="dashboard-sidebar" aria-expanded="false" aria-label="Open navigation" hidden>{menu_icon}</button><span>Workspace <span class="breadcrumb-divider">/</span> <strong>{crumb}</strong></span><span class="workspace-top-user">{username}</span></header><main class="workspace-main">{body}<footer class="workspace-footer"><span>ORD CMS</span><div class="flex flex-wrap items-center justify-end gap-x-6 gap-y-2"><span>Organize. Refine. Deliver</span><a class="workspace-credit" href="https://www.thecodeoptimist.com" target="_blank" rel="noopener noreferrer">a product by <span>Codeoptimist</span><img src="/assets/codeoptimist.webp" width="14" height="17" alt=""></a></div></footer></main></div></div>"#
+    )
+}
+
+async fn dashboard_content(state: &AppState, user: &User, token: &str) -> String {
+    let username = escape(&user.username);
+    let email = escape(&user.email);
+    let registered = escape(&user.registered_at);
+    let login = escape(user.last_login_at.as_deref().unwrap_or("Not yet"));
+    let site = super::workspaces::current_workspace(state, user.id).await;
+    let site_card = site.map_or(
+        r#"<section class="card empty-state"><span class="badge">A FRESH START</span><h2>No workspace selected.</h2><p>Create your first site or choose one from the workspace list.</p><a class="site-action mt-4" href="/workspaces">Choose a workspace</a></section>"#.to_owned(),
+        |site| format!(r##"<section class="card empty-state"><span class="badge">ACTIVE WORKSPACE</span><h2>{}</h2><p>Manage your collections and entries from the sidebar.</p><a class="site-action mt-4" href="/workspaces/{}">Workspace settings</a></section>"##, escape(&site.title), site.id),
+    );
+    let body = format!(
+        r##"<section class="dashboard">
+<div class="dashboard-heading"><div><p class="eyebrow">YOUR WORKSPACE</p><h1>Welcome, {username}.</h1><p class="intro">A clean slate for your next great idea.</p></div>
+</div>
+<div class="dashboard-grid"><section class="card profile" aria-labelledby="profile-title"><p class="eyebrow">THE ESSENTIALS</p><h2 id="profile-title">Your account</h2><dl><dt>Username</dt><dd>{username}</dd><dt>Email</dt><dd>{email}</dd><dt>Registered (UTC)</dt><dd><time>{registered}</time></dd><dt>Last sign in (UTC)</dt><dd><time>{login}</time></dd></dl></section>
+{site_card}</div>
+</section>"##
+    );
+    workspace_content(state, user, token, "Dashboard", &body).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AccountForm {
+    csrf: String,
+    username: String,
+    email: String,
+    current_password: String,
+    #[serde(default)]
+    new_password: String,
+    #[serde(default)]
+    confirm_password: String,
+}
+
+fn account_panel(user: &User, token: &str, message: Option<(&str, bool)>) -> String {
+    let username = escape(&user.username);
+    let email = escape(&user.email);
+    let message = message
+        .map(|(text, success)| {
+            format!(
+                r#"<p class="message {}" role="{}">{}</p>"#,
+                if success { "success" } else { "error" },
+                if success { "status" } else { "alert" },
+                escape(text)
+            )
+        })
+        .unwrap_or_default();
+    let mut passwords = String::new();
+    for (id, label, autocomplete, required) in [
+        (
+            "current_password",
+            "Current password",
+            "current-password",
+            "required",
+        ),
+        (
+            "new_password",
+            "New password",
+            "new-password",
+            "minlength=\"12\"",
+        ),
+        (
+            "confirm_password",
+            "Confirm new password",
+            "new-password",
+            "minlength=\"12\"",
+        ),
+    ] {
+        passwords.push_str(&format!(r#"<label class="text-[16px]" for="{id}">{label}</label><div class="password-field"><input class="h-14 text-[18px]" type="password" id="{id}" name="{id}" autocomplete="{autocomplete}" maxlength="128" {required}><button class="password-toggle" type="button" data-password-toggle aria-controls="{id}" aria-label="Show password" aria-pressed="false" title="Show password" hidden><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="eye-slash" d="m3 3 18 18"/></svg></button></div>"#));
+    }
+    format!(
+        r##"<section class="card w-full" id="account-panel" aria-labelledby="account-title"><h1 id="account-title" class="text-[32px]">My account</h1><p class="intro">Update your details. Enter your current password to save changes.</p>{message}<form method="post" action="/account" hx-post="/account" hx-target="#account-panel" hx-swap="outerHTML" hx-disabled-elt="find button[type='submit']" hx-history="false"><input type="hidden" name="csrf" value="{token}"><label class="text-[16px]" for="account-username">Username</label><input class="h-14 text-[18px]" id="account-username" name="username" value="{username}" autocomplete="username" minlength="3" maxlength="32" pattern="[A-Za-z0-9_]+" required><label class="text-[16px]" for="account-email">Email address</label><input class="h-14 text-[18px]" id="account-email" type="email" name="email" value="{email}" autocomplete="email" maxlength="254" required><p class="field-hint mt-6">Leave both new-password fields empty to keep your password. A new password must be at least 12 characters and at most 128 bytes.</p>{passwords}<p class="field-hint mt-4">Saving signs out other sessions and refreshes this session.</p><button class="primary text-[18px]" type="submit">Save changes</button></form></section>"##
+    )
+}
+
+async fn account_response(
+    state: &AppState,
+    headers: &HeaderMap,
+    user: &User,
+    status: StatusCode,
+    message: Option<(&str, bool)>,
+) -> Response {
+    let token = csrf_token(headers, state.secure_cookies);
+    let panel = account_panel(user, &token, message);
+    let body = if is_htmx(headers) {
+        panel
+    } else {
+        document(
+            "My account",
+            "workspace-page",
+            &workspace_content(state, user, &token, "My account", &panel).await,
+        )
+    };
+    (
+        status,
+        [(
+            header::SET_COOKIE,
+            csrf_cookie(&token, state.secure_cookies),
+        )],
+        Html(body),
+    )
+        .into_response()
+}
+
+async fn account_page(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    match super::me(State(state.clone()), headers.clone()).await {
+        Ok(Json(user)) => {
+            account_response(
+                &state,
+                &headers,
+                &user,
+                StatusCode::OK,
+                query.contains_key("saved").then_some((
+                    "Your account was updated. Other sessions have been signed out.",
+                    true,
+                )),
+            )
+            .await
+        }
+        Err(error) if error.0 == StatusCode::UNAUTHORIZED => redirect(&headers, "/login"),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+pub(super) async fn update_account(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(input): Form<AccountForm>,
+) -> Response {
+    let user = match super::me(State(state.clone()), headers.clone()).await {
+        Ok(Json(user)) => user,
+        Err(error) if error.0 == StatusCode::UNAUTHORIZED => return redirect(&headers, "/login"),
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    if !valid_csrf(&headers, &input.csrf, state.secure_cookies) {
+        return account_response(
+            &state,
+            &headers,
+            &user,
+            StatusCode::FORBIDDEN,
+            Some(("This form expired. Refresh and try again.", false)),
+        )
+        .await;
+    }
+    if input.new_password != input.confirm_password {
+        return account_response(
+            &state,
+            &headers,
+            &user,
+            StatusCode::BAD_REQUEST,
+            Some(("The new passwords do not match.", false)),
+        )
+        .await;
+    }
+    let update = super::AccountUpdate {
+        username: input.username.trim().to_owned(),
+        email: input.email,
+        current_password: input.current_password,
+        new_password: input.new_password,
+    };
+    match super::update_account(&state, &headers, update).await {
+        Ok(cookie) => {
+            let mut response = redirect(&headers, "/account?saved=1");
+            response
+                .headers_mut()
+                .append(header::SET_COOKIE, cookie.parse().unwrap());
+            response
+        }
+        Err(error) if error.0 == StatusCode::UNAUTHORIZED => redirect(&headers, "/login"),
+        Err(error) => {
+            account_response(&state, &headers, &user, error.0, Some((error.1, false))).await
+        }
+    }
+}
+
+async fn dashboard(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    match super::me(State(state.clone()), headers.clone()).await {
+        Ok(Json(user)) => {
+            let token = csrf_token(&headers, state.secure_cookies);
+            ([(header::SET_COOKIE, csrf_cookie(&token, state.secure_cookies))], Html(document("Dashboard", "workspace-page", &dashboard_content(&state, &user, &token).await))).into_response()
+        }
+        Err(error) if error.0 == StatusCode::UNAUTHORIZED => redirect(&headers, "/login"),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Html(page("Temporarily unavailable", r#"<section class="card auth-card"><h1>We couldn't load your workspace.</h1><p>Please try again shortly.</p><a href="/">Try again</a></section>"#))).into_response(),
+    }
+}
+
+async fn logout(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(input): Form<LogoutForm>,
+) -> Response {
+    if !valid_csrf(&headers, &input.csrf, state.secure_cookies) {
+        return logout_error(
+            &headers,
+            StatusCode::FORBIDDEN,
+            "This form expired. Refresh the page and try again.",
+        );
+    }
+    match super::logout(State(state), headers.clone(), Json(serde::de::IgnoredAny)).await {
+        Ok(result) => {
+            let mut response = redirect(&headers, "/login");
+            for value in result.into_response().headers().get_all(header::SET_COOKIE) {
+                response
+                    .headers_mut()
+                    .append(header::SET_COOKIE, value.clone());
+            }
+            response
+        }
+        Err(_) => logout_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not sign out. Please try again.",
+        ),
+    }
+}
+
+fn logout_error(headers: &HeaderMap, status: StatusCode, message: &str) -> Response {
+    let body = format!(
+        r#"<p class="message error" role="alert">{}</p><a href="/">Back to dashboard</a>"#,
+        escape(message)
+    );
+    (
+        status,
+        Html(if is_htmx(headers) {
+            body
+        } else {
+            page("Sign out", &body)
+        }),
+    )
+        .into_response()
+}
+
+pub(super) async fn form_errors(request: Request, next: Next) -> Response {
+    let kind = match request.uri().path() {
+        "/login" => Kind::Login,
+        "/register" => Kind::Register,
+        _ => return next.run(request).await,
+    };
+    let headers = request.headers().clone();
+    let response = next.run(request).await;
+    if response.status().is_client_error()
+        && !response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .is_some_and(|value| value.as_bytes().starts_with(b"text/html"))
+    {
+        let message = match response.status() {
+            StatusCode::TOO_MANY_REQUESTS => {
+                "Too many attempts. Please wait a minute and try again."
+            }
+            StatusCode::PAYLOAD_TOO_LARGE => "The form is too large. Please check your input.",
+            _ => "Please complete all fields and submit the form again.",
+        };
+        let body = format!(
+            r#"<section id="auth-panel" class="card auth-card"><h1>{}</h1><p class="message error" role="alert">{message}</p><a href="{}">Back to form</a></section>"#,
+            kind.title(),
+            kind.path()
+        );
+        return (
+            response.status(),
+            Html(if is_htmx(&headers) {
+                body
+            } else {
+                auth_page(kind, &body)
+            }),
+        )
+            .into_response();
+    }
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::{Body, to_bytes};
+    use sqlx::mysql::MySqlPoolOptions;
+    use tower::ServiceExt;
+
+    async fn request(
+        app: &Router,
+        method: &str,
+        path: &str,
+        body: &str,
+        cookie: Option<&str>,
+        htmx: bool,
+    ) -> (StatusCode, HeaderMap, String) {
+        let mut request = axum::http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        if let Some(cookie) = cookie {
+            request = request.header(header::COOKIE, cookie);
+        }
+        if htmx {
+            request = request.header("hx-request", "true");
+        }
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::from(body.to_owned())).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let body = String::from_utf8(
+            to_bytes(response.into_body(), 131072)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        (status, headers, body)
+    }
+
+    fn test_state() -> super::super::AppState {
+        super::super::AppState {
+            pool: MySqlPoolOptions::new()
+                .acquire_timeout(std::time::Duration::from_millis(50))
+                .connect_lazy("mysql://unused:unused@127.0.0.1:1/unused")
+                .unwrap(),
+            secure_cookies: true,
+            dummy_hash: String::new(),
+            hashing: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
+            attempts: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
+        }
+    }
+
+    async fn app() -> Router {
+        super::super::router(test_state().pool, true).await.unwrap()
+    }
+
+    fn cookie(headers: &HeaderMap, name: &str) -> String {
+        headers
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .find(|value| value.starts_with(&format!("{name}=")))
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned()
+    }
+
+    #[tokio::test]
+    async fn authenticated_dashboard_has_sidebar() {
+        let user = User {
+            id: 1,
+            username: "alice".into(),
+            email: "alice@example.com".into(),
+            registered_at: "2026-12-25T00:00:00Z".into(),
+            last_login_at: None,
+        };
+        let html = dashboard_content(&test_state(), &user, "test-csrf").await;
+        assert!(html.contains("id=\"dashboard-sidebar\""));
+        assert!(html.contains("aria-label=\"Main navigation\""));
+        assert!(html.contains("data-sidebar-toggle"));
+        assert!(html.contains("aria-expanded=\"false\""));
+        assert!(html.contains("aria-current=\"page\""));
+        assert!(html.contains("href=\"/account\""));
+        assert!(html.contains("href=\"/media\""));
+        assert!(html.contains("disabled title=\"Coming soon\""));
+        assert!(html.contains("action=\"/logout\""));
+        assert_eq!(html.matches("id=\"logout-message\"").count(), 1);
+        assert!(html.contains("value=\"test-csrf\""));
+        for item in [
+            "Content",
+            "Media",
+            "Menus",
+            "Users",
+            "Content types",
+            "Tools & integrations",
+            "Settings",
+        ] {
+            assert!(html.contains(item));
+        }
+    }
+
+    #[test]
+    fn admin_blocks_use_full_width() {
+        let user = User {
+            id: 1,
+            username: "alice".into(),
+            email: "alice@example.com".into(),
+            registered_at: String::new(),
+            last_login_at: None,
+        };
+        assert!(!account_panel(&user, "test-csrf", None).contains("max-w-"));
+        let styles = include_str!("styles.css");
+        assert!(styles.contains(".dashboard { width: 100%; margin: 0; }"));
+        assert!(
+            styles.contains(
+                ".dashboard-grid { display: grid; grid-template-columns: minmax(0, 1fr);"
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn pages_assets_and_dashboard_protection() {
+        let app = app().await;
+        for path in ["/login", "/register"] {
+            let (status, headers, body) = request(&app, "GET", path, "", None, false).await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(body.starts_with("<!doctype html>"));
+            assert!(body.contains("class=\"auth-layout\""));
+            assert!(body.contains("class=\"auth-story\""));
+            assert!(!body.contains("story-content"));
+            assert!(!body.contains("workspace-preview"));
+            assert!(!body.contains("Your vision."));
+            assert!(!body.contains("story-title"));
+            assert!(!body.contains("YOUR ORD WORKSPACE"));
+            assert!(!body.contains("Your ideas deserve a good home."));
+            assert!(!body.contains("Built for your next chapter."));
+            assert!(!body.contains("Your workspace starts here"));
+            assert!(!body.contains("form-icon"));
+            assert!(!body.contains("Simple. Focused. Yours."));
+            assert!(body.contains("Organize. Refine. Deliver"));
+            assert!(body.contains("a product by"));
+            assert!(body.contains("href=\"https://www.thecodeoptimist.com\""));
+            assert!(body.contains("src=\"/assets/codeoptimist.webp\""));
+            assert!(body.contains("data-ga-event=\"codeoptimist_click\""));
+            assert!(body.contains("items-center justify-end gap-1 whitespace-nowrap"));
+            assert!(body.contains("Codeoptimist"));
+            assert!(body.contains("text-[18px]"));
+            assert!(body.contains("/assets/ord-logo.webp"));
+            assert!(body.contains("href=\"/assets/favicon.png\""));
+            assert!(body.contains("aria-label=\"Account access\""));
+            assert!(body.contains(&format!("hx-post=\"{path}\"")));
+            assert!(body.contains("name=\"csrf\""));
+            if path == "/login" {
+                assert!(body.contains("Email or username"));
+                assert!(body.contains("name=\"identifier\" type=\"text\""));
+            } else {
+                assert!(body.contains("name=\"email\" type=\"email\""));
+            }
+            assert!(body.contains("src=\"/assets/htmx-2.0.4.min.js\""));
+            assert!(body.contains("src=\"/assets/site.js\""));
+            assert!(!body.contains("src=\"https://"));
+            assert!(!body.contains("https://cdn."));
+            assert!(body.contains("data-password-toggle"));
+            assert!(body.contains("aria-label=\"Show password\""));
+            assert!(body.contains("aria-controls=\"password\""));
+            assert!(body.contains("aria-pressed=\"false\""));
+            assert!(body.contains("hx-disabled-elt=\"find button[type='submit']\""));
+            assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+            assert!(headers.contains_key(header::CONTENT_SECURITY_POLICY));
+            let cookie = headers[header::SET_COOKIE].to_str().unwrap();
+            assert!(cookie.starts_with("__Host-ord_csrf="));
+            assert!(cookie.contains("HttpOnly; SameSite=Strict; Secure"));
+        }
+        let (status, headers, _) = request(&app, "GET", "/", "", None, false).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(headers[header::LOCATION], "/login");
+        let (status, headers, _) = request(&app, "GET", "/dashboard", "", None, true).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers["hx-redirect"], "/login");
+        let (status, headers, body) =
+            request(&app, "GET", "/assets/site.css", "", None, false).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[header::CONTENT_TYPE], "text/css; charset=utf-8");
+        assert!(body.contains("@media"));
+        for path in ["/assets/htmx-2.0.4.min.js", "/assets/site.js"] {
+            let (status, headers, body) = request(&app, "GET", path, "", None, false).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(
+                headers[header::CONTENT_TYPE],
+                "text/javascript; charset=utf-8"
+            );
+            assert!(
+                headers[header::CONTENT_SECURITY_POLICY]
+                    .to_str()
+                    .unwrap()
+                    .contains("script-src 'self';")
+            );
+            assert!(!body.is_empty());
+            if path.contains("htmx") {
+                assert!(body.contains("2.0.4"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn design_assets_are_served_locally() {
+        let app = app().await;
+        for (path, content_type, signature) in [
+            (
+                "/assets/ord-logo.png",
+                "image/png",
+                b"\x89PNG\r\n\x1a\n".as_slice(),
+            ),
+            (
+                "/assets/codeoptimist.png",
+                "image/png",
+                b"\x89PNG\r\n\x1a\n".as_slice(),
+            ),
+            ("/assets/ord-logo.webp", "image/webp", b"RIFF".as_slice()),
+            (
+                "/assets/codeoptimist.webp",
+                "image/webp",
+                b"RIFF".as_slice(),
+            ),
+            (
+                "/assets/favicon.png",
+                "image/png",
+                b"\x89PNG\r\n\x1a\n".as_slice(),
+            ),
+            ("/favicon.ico", "image/png", b"\x89PNG\r\n\x1a\n".as_slice()),
+            ("/assets/fonts/400.woff", "font/woff", b"wOFF".as_slice()),
+            ("/assets/fonts/600.woff", "font/woff", b"wOFF".as_slice()),
+            ("/assets/fonts/700.woff", "font/woff", b"wOFF".as_slice()),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri(path)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()[header::CONTENT_TYPE], content_type);
+            let bytes = to_bytes(response.into_body(), 131072).await.unwrap();
+            assert!(bytes.starts_with(signature));
+        }
+        assert_eq!(
+            request(&app, "GET", "/assets/fonts/unknown", "", None, false)
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        let (_, _, license) = request(
+            &app,
+            "GET",
+            "/assets/design-assets-LICENSE.txt",
+            "",
+            None,
+            false,
+        )
+        .await;
+        assert!(license.contains("Open Sans"));
+        assert!(license.contains("Apache License"));
+    }
+
+    #[tokio::test]
+    async fn csrf_validation_and_html_errors() {
+        let app = app().await;
+        let (_, headers, _) = request(&app, "GET", "/login", "", None, false).await;
+        let cookie = cookie(&headers, "__Host-ord_csrf");
+        let token = cookie.split_once('=').unwrap().1;
+        let input = format!("email=bad%20email&password=not-a-real-password&csrf={token}");
+        let (status, _, body) = request(&app, "POST", "/login", &input, None, true).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(!body.contains("<!doctype"));
+        assert!(body.contains("This form expired"));
+        assert!(!body.contains("not-a-real-password"));
+        let (status, _, body) = request(&app, "POST", "/login", &input, Some(&cookie), true).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(body.contains("Invalid email/username or password"));
+        let (status, _, body) = request(&app, "POST", "/login", &input, Some(&cookie), false).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(body.starts_with("<!doctype html>"));
+        let (status, _, body) = request(
+            &app,
+            "POST",
+            "/register",
+            &format!("{input}&username=alice"),
+            Some(&cookie),
+            true,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body.contains("Provide a valid email address"));
+        let (status, _, _) =
+            request(&app, "POST", "/logout", "csrf=wrong", Some(&cookie), true).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _, body) =
+            request(&app, "POST", "/register", "email=bad", Some(&cookie), true).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(body.contains("Back to form"));
+        let (status, _, body) = request(
+            &app,
+            "POST",
+            "/login",
+            &"x".repeat(5000),
+            Some(&cookie),
+            true,
+        )
+        .await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(body.contains("The form is too large"));
+    }
+
+    #[tokio::test]
+    async fn form_rate_limit_returns_html() {
+        let app = app().await;
+        for _ in 0..20 {
+            request(&app, "POST", "/login", "", None, true).await;
+        }
+        let (status, headers, body) = request(&app, "POST", "/register", "", None, true).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert!(
+            headers[header::CONTENT_TYPE]
+                .to_str()
+                .unwrap()
+                .starts_with("text/html")
+        );
+        assert!(body.contains("Too many attempts"));
+    }
+
+    #[tokio::test]
+    async fn escapes_user_content_and_validates_csrf_cookies() {
+        let malicious = "\"><script>alert('x')</script>&";
+        let panel = form_panel(
+            Kind::Register,
+            "safe-token",
+            Some(malicious),
+            None,
+            malicious,
+            malicious,
+        );
+        assert!(!panel.contains("<script>"));
+        assert!(panel.contains("&lt;script&gt;"));
+        let user = User {
+            id: 1,
+            email: malicious.into(),
+            username: malicious.into(),
+            registered_at: malicious.into(),
+            last_login_at: None,
+        };
+        assert!(
+            !dashboard_content(&test_state(), &user, "safe-token")
+                .await
+                .contains("<script>")
+        );
+        assert!(!account_panel(&user, "safe-token", Some((malicious, false))).contains("<script>"));
+        let mut headers = HeaderMap::new();
+        let token = new_token();
+        headers.insert(
+            header::COOKIE,
+            format!("__Host-ord_csrf={token}").parse().unwrap(),
+        );
+        assert!(valid_csrf(&headers, &token, true));
+        assert!(!valid_csrf(&headers, &new_token(), true));
+        assert!(!valid_csrf(&headers, &token, false));
+        assert_eq!(csrf_token(&headers, true), token);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a dedicated MySQL database in TEST_DATABASE_URL"]
+    async fn mysql_account_updates() {
+        let pool = MySqlPoolOptions::new()
+            .connect(&std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL required"))
+            .await
+            .unwrap();
+        super::super::initialize(&pool).await.unwrap();
+        let app = super::super::router(pool.clone(), true).await.unwrap();
+        assert_eq!(
+            request(&app, "GET", "/account", "", None, false).await.0,
+            StatusCode::SEE_OTHER
+        );
+        let username = format!("acct_{}", &new_token()[..16]);
+        let other = format!("other_{}", &new_token()[..16]);
+        let (_, headers, _) = request(&app, "GET", "/register", "", None, false).await;
+        let csrf = cookie(&headers, "__Host-ord_csrf");
+        let token = csrf.split_once('=').unwrap().1;
+        for name in [&username, &other] {
+            let input = format!(
+                "username={name}&email={name}%40example.com&password=long-test-password&csrf={token}"
+            );
+            assert_eq!(
+                request(&app, "POST", "/register", &input, Some(&csrf), true)
+                    .await
+                    .0,
+                StatusCode::OK
+            );
+        }
+        let login = format!("identifier={username}&password=long-test-password&csrf={token}");
+        let (_, headers, _) = request(&app, "POST", "/login", &login, Some(&csrf), true).await;
+        let session = cookie(&headers, "ord_session");
+        let cookies = format!("{session}; {csrf}");
+        let (_, second_headers, _) =
+            request(&app, "POST", "/login", &login, Some(&csrf), true).await;
+        let second_session = cookie(&second_headers, "ord_session");
+        let (status, _, body) = request(&app, "GET", "/account", "", Some(&cookies), false).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("name=\"current_password\""));
+        assert!(body.contains("name=\"new_password\""));
+        assert!(body.contains(
+            "class=\"workspace-nav-item active\" href=\"/account\" aria-current=\"page\""
+        ));
+        assert!(
+            !dashboard_sidebar(
+                &User {
+                    id: 1,
+                    email: "x@example.com".into(),
+                    username: "test".into(),
+                    registered_at: "".into(),
+                    last_login_at: None
+                },
+                token,
+                "My account",
+                None,
+                &[],
+                None
+            )
+            .contains("workspace-credit")
+        );
+        let base = format!(
+            "username={username}&email={username}%40example.com&current_password=long-test-password&csrf={token}"
+        );
+        for (input, expected) in [
+            (
+                base.replace(&format!("csrf={token}"), "csrf=wrong"),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                base.replace(
+                    "current_password=long-test-password",
+                    "current_password=wrong",
+                ),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                format!("{base}&new_password=new-long-password&confirm_password=mismatch"),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                format!("{base}&new_password=short&confirm_password=short"),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                base.replace(&format!("email={username}%40example.com"), "email=bad"),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                base.replace(&format!("username={username}"), "username=bad!"),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                base.replace(
+                    &format!("username={username}"),
+                    &format!("username={other}"),
+                ),
+                StatusCode::CONFLICT,
+            ),
+            (
+                base.replace(
+                    &format!("email={username}%40example.com"),
+                    &format!("email={other}%40example.com"),
+                ),
+                StatusCode::CONFLICT,
+            ),
+        ] {
+            let (status, _, body) =
+                request(&app, "POST", "/account", &input, Some(&cookies), true).await;
+            assert_eq!(status, expected, "{body}");
+            assert!(!body.contains("value=\"long-test-password\""));
+            assert!(!body.contains("value=\"new-long-password\""));
+        }
+        let new_name = format!("new_{username}");
+        let update = format!(
+            "username={new_name}&email={new_name}%40example.com&current_password=long-test-password&new_password=new-long-password&confirm_password=new-long-password&csrf={token}"
+        );
+        let (status, headers, _) =
+            request(&app, "POST", "/account", &update, Some(&cookies), true).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers["hx-redirect"], "/account?saved=1");
+        let new_session = cookie(&headers, "ord_session");
+        assert_ne!(session, new_session);
+        for old in [&session, &second_session] {
+            assert_eq!(
+                request(&app, "GET", "/auth/me", "", Some(old), false)
+                    .await
+                    .0,
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        let new_cookies = format!("{new_session}; {csrf}");
+        let (status, _, body) =
+            request(&app, "GET", "/auth/me", "", Some(&new_cookies), false).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains(&new_name));
+        let unchanged_password = format!(
+            "username={new_name}&email={new_name}%40example.com&current_password=new-long-password&csrf={token}"
+        );
+        let (status, _, _) = request(
+            &app,
+            "POST",
+            "/account",
+            &unchanged_password,
+            Some(&new_cookies),
+            false,
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        let wrong = format!("identifier={new_name}&password=long-test-password&csrf={token}");
+        assert_eq!(
+            request(&app, "POST", "/login", &wrong, Some(&csrf), true)
+                .await
+                .0,
+            StatusCode::UNAUTHORIZED
+        );
+        let correct = format!("identifier={new_name}&password=new-long-password&csrf={token}");
+        assert_eq!(
+            request(&app, "POST", "/login", &correct, Some(&csrf), true)
+                .await
+                .0,
+            StatusCode::OK
+        );
+        let hash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE username = ?")
+            .bind(&new_name)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(hash.starts_with("$argon2id$"));
+        assert_ne!(hash, "new-long-password");
+        for name in [&new_name, &other] {
+            sqlx::query("DELETE FROM users WHERE username = ?")
+                .bind(name)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a dedicated MySQL database in TEST_DATABASE_URL"]
+    async fn mysql_browser_authentication_lifecycle() {
+        let pool = MySqlPoolOptions::new()
+            .connect(&std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL required"))
+            .await
+            .unwrap();
+        super::super::initialize(&pool).await.unwrap();
+        let app = super::super::router(pool.clone(), true).await.unwrap();
+        let username = format!("web_{}", &new_token()[..16]);
+        let (_, headers, _) = request(&app, "GET", "/register", "", None, false).await;
+        let csrf_cookie = cookie(&headers, "__Host-ord_csrf");
+        let token = csrf_cookie.split_once('=').unwrap().1;
+        let input =
+            format!("email={username}%40example.com&password=long-test-password&csrf={token}");
+        let registration = format!("{input}&username={username}");
+        let (status, headers, _) = request(
+            &app,
+            "POST",
+            "/register",
+            &registration,
+            Some(&csrf_cookie),
+            true,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers["hx-redirect"], "/login?registered=1");
+        let (status, _, body) = request(
+            &app,
+            "POST",
+            "/register",
+            &registration,
+            Some(&csrf_cookie),
+            true,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(body.contains("already registered"));
+        let username_input = format!(
+            "identifier=%20{}%20&password=long-test-password&csrf={token}",
+            username.to_uppercase()
+        );
+        let (status, headers, _) = request(
+            &app,
+            "POST",
+            "/login",
+            &username_input,
+            Some(&csrf_cookie),
+            true,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers["hx-redirect"], "/");
+        let session = cookie(&headers, "ord_session");
+        let cookies = format!("{session}; {csrf_cookie}");
+        let (status, _, body) = request(&app, "GET", "/", "", Some(&cookies), false).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains(&format!("Welcome, {username}.")));
+        assert!(body.contains("hx-post=\"/logout\""));
+        let (status, _, _) =
+            request(&app, "POST", "/logout", "csrf=wrong", Some(&cookies), true).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            request(&app, "GET", "/", "", Some(&cookies), false).await.0,
+            StatusCode::OK
+        );
+        let (status, headers, _) = request(
+            &app,
+            "POST",
+            "/logout",
+            &format!("csrf={token}"),
+            Some(&cookies),
+            true,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers["hx-redirect"], "/login");
+        assert!(
+            headers[header::SET_COOKIE]
+                .to_str()
+                .unwrap()
+                .contains("Max-Age=0")
+        );
+        assert_eq!(
+            request(&app, "GET", "/", "", Some(&cookies), false).await.0,
+            StatusCode::SEE_OTHER
+        );
+        let (status, headers, _) =
+            request(&app, "POST", "/login", &input, Some(&csrf_cookie), false).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(headers[header::LOCATION], "/");
+        let session = cookie(&headers, "ord_session");
+        let cookies = format!("{session}; {csrf_cookie}");
+        let (status, headers, _) = request(
+            &app,
+            "POST",
+            "/logout",
+            &format!("csrf={token}"),
+            Some(&cookies),
+            false,
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(headers[header::LOCATION], "/login");
+        sqlx::query("DELETE FROM users WHERE username = ?")
+            .bind(username)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+}

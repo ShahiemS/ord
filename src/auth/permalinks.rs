@@ -1,0 +1,403 @@
+use super::{AppState, web};
+use axum::{
+    Router,
+    extract::{Path, State},
+    http::{HeaderMap, Uri, header, uri::Authority},
+    response::{Html, IntoResponse, Response},
+    routing::get,
+};
+use sqlx::{MySqlConnection, MySqlPool, Row};
+use std::collections::HashMap;
+
+pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
+    for (table, column, statement) in [
+        (
+            "content_types",
+            "permalink_pattern",
+            "ALTER TABLE content_types ADD COLUMN permalink_pattern VARCHAR(180) CHARACTER SET ascii NULL",
+        ),
+        (
+            "content_entries",
+            "slug",
+            "ALTER TABLE content_entries ADD COLUMN slug VARCHAR(120) CHARACTER SET ascii NULL",
+        ),
+    ] {
+        let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?")
+            .bind(table).bind(column).fetch_one(pool).await?;
+        if exists == 0
+            && let Err(error) = sqlx::query(statement).execute(pool).await
+            && !mysql_error(&error, 1060)
+        {
+            return Err(error);
+        }
+    }
+    sqlx::query("UPDATE content_entries SET slug = CONCAT('entry-', id) WHERE slug IS NULL")
+        .execute(pool)
+        .await?;
+    for (table, index, statement) in [
+        (
+            "workspaces",
+            "public_domain",
+            "ALTER TABLE workspaces ADD INDEX public_domain (domain)",
+        ),
+        (
+            "content_types",
+            "workspace_permalink",
+            "ALTER TABLE content_types ADD UNIQUE KEY workspace_permalink (workspace_id, permalink_pattern)",
+        ),
+        (
+            "content_entries",
+            "collection_entry_slug",
+            "ALTER TABLE content_entries ADD UNIQUE KEY collection_entry_slug (content_type_id, slug)",
+        ),
+    ] {
+        let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ?")
+            .bind(table).bind(index).fetch_one(pool).await?;
+        if exists == 0
+            && let Err(error) = sqlx::query(statement).execute(pool).await
+            && !mysql_error(&error, 1061)
+        {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+fn mysql_error(error: &sqlx::Error, number: u16) -> bool {
+    error
+        .as_database_error()
+        .and_then(|error| error.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>())
+        .is_some_and(|error| error.number() == number)
+}
+
+pub(super) fn valid_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.len() <= 120
+        && slug.split('-').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        })
+}
+
+pub(super) fn valid_pattern(pattern: &str) -> bool {
+    let Some(prefix) = pattern
+        .strip_prefix('/')
+        .and_then(|path| path.strip_suffix("/{slug}"))
+    else {
+        return false;
+    };
+    let parts: Vec<_> = prefix.split('/').collect();
+    pattern.len() <= 180
+        && parts.len() <= 6
+        && !matches!(
+            parts[0],
+            "login"
+                | "register"
+                | "logout"
+                | "auth"
+                | "account"
+                | "assets"
+                | "media"
+                | "uploads"
+                | "dashboard"
+                | "content-types"
+                | "workspaces"
+                | "health"
+                | "sites"
+                | "themes"
+                | "admin"
+                | "api"
+        )
+        && parts
+            .iter()
+            .all(|part| part.len() <= 64 && valid_slug(part))
+}
+
+pub(super) fn slugify(title: &str) -> String {
+    let mut slug = String::new();
+    for c in title.chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c.to_ascii_lowercase());
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+        if slug.len() >= 96 {
+            break;
+        }
+    }
+    let slug = slug.trim_end_matches('-');
+    if slug.is_empty() {
+        "entry".into()
+    } else {
+        slug.into()
+    }
+}
+
+pub(super) async fn available_slug(
+    connection: &mut MySqlConnection,
+    collection_id: u64,
+    title: &str,
+) -> Result<String, sqlx::Error> {
+    let base = slugify(title);
+    for ordinal in 1..=100 {
+        let slug = if ordinal == 1 {
+            base.clone()
+        } else {
+            format!("{base}-{ordinal}")
+        };
+        let exists: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM content_entries WHERE content_type_id = ? AND slug = ?",
+        )
+        .bind(collection_id)
+        .bind(&slug)
+        .fetch_one(&mut *connection)
+        .await?;
+        if exists == 0 {
+            return Ok(slug);
+        }
+    }
+    Ok(format!(
+        "{base}-{}",
+        super::new_token().get(..16).unwrap_or_default()
+    ))
+}
+
+pub(super) fn entry_path(pattern: &str, slug: &str) -> Option<String> {
+    (valid_pattern(pattern) && valid_slug(slug)).then(|| pattern.replace("{slug}", slug))
+}
+
+pub(super) fn preview_path(workspace_id: u64, pattern: &str, slug: &str) -> Option<String> {
+    entry_path(pattern, slug).map(|path| format!("/sites/{workspace_id}{path}"))
+}
+
+pub(super) fn routes() -> Router<AppState> {
+    Router::new().route("/sites/{workspace_id}/{*path}", get(public_preview))
+}
+
+fn not_found() -> Response {
+    (axum::http::StatusCode::NOT_FOUND, Html("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Page not found</title></head><body><h1>Page not found</h1></body></html>")).into_response()
+}
+
+fn host(headers: &HeaderMap, uri: &Uri) -> Option<String> {
+    if headers.get_all(header::HOST).iter().count() > 1 {
+        return None;
+    }
+    let raw = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .or_else(|| uri.authority().map(Authority::as_str))?;
+    if raw.len() > 300 || raw.contains('@') {
+        return None;
+    }
+    let authority: Authority = raw.parse().ok()?;
+    if uri
+        .authority()
+        .is_some_and(|other| !other.as_str().eq_ignore_ascii_case(authority.as_str()))
+    {
+        return None;
+    }
+    Some(authority.host().trim_end_matches('.').to_ascii_lowercase())
+}
+
+pub(super) async fn public_by_domain(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    let Some(domain) = host(&headers, &uri) else {
+        return not_found();
+    };
+    if split_path(uri.path()).is_none() {
+        return not_found();
+    }
+    let sites = match sqlx::query("SELECT id FROM workspaces WHERE domain = ? LIMIT 2")
+        .bind(domain)
+        .fetch_all(&state.pool)
+        .await
+    {
+        Ok(rows) => rows,
+        Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    if sites.len() != 1 {
+        return not_found();
+    }
+    public_entry(&state.pool, sites[0].get("id"), uri.path()).await
+}
+
+async fn public_preview(
+    State(state): State<AppState>,
+    Path((workspace_id, path)): Path<(u64, String)>,
+    uri: Uri,
+) -> Response {
+    if uri.path().contains('%') {
+        return not_found();
+    }
+    public_entry(&state.pool, workspace_id, &format!("/{path}")).await
+}
+
+fn split_path(path: &str) -> Option<(String, &str)> {
+    let (prefix, slug) = path.rsplit_once('/')?;
+    let pattern = format!("{prefix}/{{slug}}");
+    (valid_pattern(&pattern) && valid_slug(slug)).then_some((pattern, slug))
+}
+
+async fn public_entry(pool: &MySqlPool, workspace_id: u64, path: &str) -> Response {
+    let Some((pattern, slug)) = split_path(path) else {
+        return not_found();
+    };
+    let row = match sqlx::query("SELECT e.title, CAST(e.data AS CHAR) AS data, e.slug, t.id AS collection_id, t.theme AS collection_theme, w.site_title, w.site_language, w.noindex, w.domain FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE w.id = ? AND t.permalink_pattern = ? AND e.slug = ? AND e.status = 'published'")
+        .bind(workspace_id).bind(&pattern).bind(slug).fetch_optional(pool).await {
+        Ok(Some(row)) => row,
+        Ok(None) => return not_found(),
+        Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let values: HashMap<String, String> = match serde_json::from_str(row.get::<&str, _>("data")) {
+        Ok(values) => values,
+        Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let fields = match sqlx::query(
+        "SELECT label, field_key, kind FROM content_fields WHERE content_type_id = ? ORDER BY id",
+    )
+    .bind(row.get::<u64, _>("collection_id"))
+    .fetch_all(pool)
+    .await
+    {
+        Ok(fields) => fields,
+        Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let mut body = String::new();
+    for field in fields {
+        let key: &str = field.get("field_key");
+        let Some(value) = values.get(key).filter(|value| !value.is_empty()) else {
+            continue;
+        };
+        let label = web::escape(field.get::<&str, _>("label"));
+        let value = if field.get::<&str, _>("kind") == "boolean" {
+            if value == "true" {
+                "Yes".into()
+            } else {
+                "No".into()
+            }
+        } else {
+            web::escape(value)
+        };
+        body.push_str(&format!("<div><dt>{label}</dt><dd>{value}</dd></div>"));
+    }
+    let title = web::escape(row.get::<&str, _>("title"));
+    let site = web::escape(row.get::<&str, _>("site_title"));
+    let language = web::escape(row.get::<&str, _>("site_language"));
+    let robots = if row.get::<i32, _>("noindex") != 0 {
+        r#"<meta name="robots" content="noindex, nofollow">"#
+    } else {
+        ""
+    };
+    if let Some(theme) = super::themes::resolved_theme(
+        pool,
+        workspace_id,
+        row.get::<Option<String>, _>("collection_theme"),
+    )
+    .await
+    {
+        let siblings = sqlx::query("SELECT title, slug, CAST(data AS CHAR) AS data FROM content_entries WHERE content_type_id = ? AND status = 'published' ORDER BY updated_at DESC, id DESC LIMIT 50")
+            .bind(row.get::<u64, _>("collection_id"))
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default();
+        let entries: Vec<super::themes::Entry> = siblings
+            .iter()
+            .filter_map(|entry| {
+                let slug = entry.get::<Option<&str>, _>("slug")?;
+                let fields: HashMap<String, String> =
+                    serde_json::from_str(entry.get::<&str, _>("data")).ok()?;
+                Some(super::themes::Entry {
+                    vars: HashMap::from([
+                        ("title".into(), web::escape(entry.get::<&str, _>("title"))),
+                        ("slug".into(), web::escape(slug)),
+                        ("url".into(), web::escape(
+                            &entry_path(&pattern, slug).unwrap_or_default(),
+                        )),
+                    ]),
+                    fields,
+                })
+            })
+            .collect();
+        let vars = HashMap::from([
+            ("title".into(), title),
+            ("site_title".into(), site),
+            ("language".into(), language),
+            ("robots".into(), robots.into()),
+            ("slug".into(), web::escape(row.get::<&str, _>("slug"))),
+            ("url".into(), web::escape(path)),
+            ("domain".into(), web::escape(row.get::<&str, _>("domain"))),
+        ]);
+        let menus = super::menus::rendered_menus(pool, workspace_id).await;
+        return Html(super::themes::render_entry(
+            &theme, &vars, &body, &values, &entries, &menus,
+        ))
+        .into_response();
+    }
+    Html(format!(r#"<!doctype html><html lang="{language}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">{robots}<title>{title} · {site}</title><link rel="stylesheet" href="/assets/site.css"></head><body><main class="public-main"><article class="card public-article"><p class="eyebrow">{site}</p><h1>{title}</h1><dl>{body}</dl></article></main></body></html>"#)).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_patterns_and_slug_generation() {
+        for pattern in ["/blog/{slug}", "/news/updates/{slug}"] {
+            assert!(valid_pattern(pattern));
+        }
+        for pattern in [
+            "/{slug}",
+            "https://example.com/{slug}",
+            "//blog/{slug}",
+            "/blog/{slug}/",
+            "/blog/{slug}/{slug}",
+            "/../{slug}",
+            "/blog?x=1/{slug}",
+            "/blog/%2e%2e/{slug}",
+            "/Blog/{slug}",
+            "/login/{slug}",
+            "/auth/posts/{slug}",
+            "/sites/{slug}",
+        ] {
+            assert!(!valid_pattern(pattern), "{pattern}");
+        }
+        assert_eq!(slugify("My First Post!"), "my-first-post");
+        assert_eq!(slugify("  2026: Updates & news  "), "2026-updates-news");
+        assert_eq!(slugify("中文"), "entry");
+        assert!(valid_slug(&slugify(&"x".repeat(200))));
+        for slug in [
+            "",
+            "../file",
+            "two--hyphens",
+            "UPPER",
+            "two/parts",
+            "-leading",
+            "trailing-",
+            "é",
+        ] {
+            assert!(!valid_slug(slug));
+        }
+        assert_eq!(
+            preview_path(4, "/blog/{slug}", "first-post"),
+            Some("/sites/4/blog/first-post".into())
+        );
+    }
+
+    #[test]
+    fn uses_only_the_request_host_for_domain_routing() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, "Example.com:18765".parse().unwrap());
+        headers.insert("x-forwarded-host", "other.example.com".parse().unwrap());
+        assert_eq!(
+            host(&headers, &"/blog/post".parse().unwrap()),
+            Some("example.com".into())
+        );
+        headers.insert(header::HOST, "user@example.com".parse().unwrap());
+        assert!(host(&headers, &"/blog/post".parse().unwrap()).is_none());
+    }
+}

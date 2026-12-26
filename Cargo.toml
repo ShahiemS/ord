@@ -1,0 +1,20 @@
+[package]
+name = "ord-hosting-test"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+argon2 = "=0.5.3"
+axum = { version = "0.8.9", features = ["multipart"] }
+chrono = { version = "=0.4.46", default-features = false, features = ["std"] }
+chrono-tz = { version = "=0.10.4", default-features = false, features = ["std"] }
+image = { version = "=0.25.6", default-features = false, features = ["png", "ico", "jpeg", "webp", "gif"] }
+rand = "=0.8.5"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.145"
+sha2 = "=0.10.8"
+sqlx = { version = "=0.8.6", default-features = false, features = ["runtime-tokio-rustls", "mysql"] }
+tokio = { version = "1.55.0", features = ["full"] }
+
+[dev-dependencies]
+tower = { version = "0.5.3", features = ["util"] }
