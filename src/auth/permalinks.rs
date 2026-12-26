@@ -268,18 +268,25 @@ async fn public_entry(pool: &MySqlPool, workspace_id: u64, path: &str) -> Respon
         Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
     let mut body = String::new();
+    let mut html_fields = std::collections::HashSet::new();
     for field in fields {
         let key: &str = field.get("field_key");
+        let kind: &str = field.get("kind");
+        if kind == "rich_text" {
+            html_fields.insert(key.to_owned());
+        }
         let Some(value) = values.get(key).filter(|value| !value.is_empty()) else {
             continue;
         };
         let label = web::escape(field.get::<&str, _>("label"));
-        let value = if field.get::<&str, _>("kind") == "boolean" {
+        let value = if kind == "boolean" {
             if value == "true" {
                 "Yes".into()
             } else {
                 "No".into()
             }
+        } else if kind == "rich_text" {
+            value.clone()
         } else {
             web::escape(value)
         };
@@ -334,7 +341,7 @@ async fn public_entry(pool: &MySqlPool, workspace_id: u64, path: &str) -> Respon
         ]);
         let menus = super::menus::rendered_menus(pool, workspace_id).await;
         return Html(super::themes::render_entry(
-            &theme, &vars, &body, &values, &entries, &menus,
+            &theme, &vars, &body, &values, &html_fields, &entries, &menus,
         ))
         .into_response();
     }

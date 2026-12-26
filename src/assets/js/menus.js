@@ -20,6 +20,22 @@
       const maxItems = Number(list.dataset.maxItems);
       let manualSlug = slugInput.value !== '' && slugInput.value !== slugify(nameInput.value);
       let dragging = null;
+      let nestTarget = null;
+      const MAX_DEPTH = 2;
+      const canNest = (cards, index, depth) => {
+        if (index === 0 || depth === String(MAX_DEPTH)) return false;
+        if (depth === '0') return true;
+        for (let i = index - 1; i >= 0; i--) {
+          if (cards[i].dataset.depth !== String(MAX_DEPTH)) {
+            return cards[i].dataset.depth === '1';
+          }
+        }
+        return false;
+      };
+      const clearNest = () => {
+        nestTarget?.classList.remove('drop-nest');
+        nestTarget = null;
+      };
       const items = () => Array.from(list.querySelectorAll('.menu-item'));
       const closePickers = () => {
         list.querySelectorAll('[data-menu-toggle]').forEach((toggle) => {
@@ -50,13 +66,10 @@
           item.dataset.depth = depthInput.value;
           const indentButton = item.querySelector('[data-menu-indent]');
           indentButton.hidden = false;
-          if (depthInput.value === '1') {
-            indentButton.disabled = false;
-            indentButton.textContent = 'Move to top level';
-          } else {
-            indentButton.disabled = index === 0;
-            indentButton.textContent = 'Nest under previous';
-          }
+          indentButton.disabled = !canNest(cards, index, depthInput.value);
+          const outdentButton = item.querySelector('[data-menu-outdent]');
+          outdentButton.hidden = false;
+          outdentButton.disabled = depthInput.value === '0';
           item.querySelector('[data-menu-remove]').hidden = false;
         });
         const count = cards.filter((item) => item.querySelector('[data-menu-label]').value.trim()).length;
@@ -70,20 +83,27 @@
         const blocks = [];
         cards.forEach((card) => {
           const last = blocks[blocks.length - 1];
-          if (card.dataset.depth === '1' && last) last.push(card);
+          if (card.dataset.depth !== '0' && last) last.push(card);
           else blocks.push([card]);
         });
         return blocks;
       };
-      const blockOf = (item) =>
-        item.dataset.depth === '1' ? [item] : blocksOf(items()).find((block) => block[0] === item) || [item];
+      const blockOf = (item) => {
+        const cards = items();
+        const depth = Number(item.dataset.depth);
+        const block = [item];
+        for (let i = cards.indexOf(item) + 1; i < cards.length && Number(cards[i].dataset.depth) > depth; i++) {
+          block.push(cards[i]);
+        }
+        return block;
+      };
       const move = (item, direction) => {
         const blocks = blocksOf(items());
         const mine = blocks.find((block) => block.includes(item));
         const other = blocks[blocks.indexOf(mine) + (direction === 'up' ? -1 : 1)];
         if (!other) return;
         const anchor = direction === 'up' ? other[0] : other[other.length - 1].nextSibling;
-        (item.dataset.depth === '1' ? [item] : mine).forEach((el) => list.insertBefore(el, anchor));
+        blockOf(item).forEach((el) => list.insertBefore(el, anchor));
         sync();
       };
       if (items().length > 1) {
@@ -143,9 +163,15 @@
         } else if (button.matches('[data-menu-indent]')) {
           const item = button.closest('.menu-item');
           const depth = item.querySelector('[data-menu-depth]');
-          depth.value = depth.value === '1' ? '0' : '1';
+          depth.value = String(Math.min(Number(depth.value) + 1, MAX_DEPTH));
           sync();
           item.querySelector('[data-menu-indent]').focus();
+        } else if (button.matches('[data-menu-outdent]')) {
+          const item = button.closest('.menu-item');
+          const depth = item.querySelector('[data-menu-depth]');
+          depth.value = String(Math.max(0, Number(depth.value) - 1));
+          sync();
+          item.querySelector('[data-menu-outdent]').focus();
         } else if (button.matches('[data-menu-drag]')) {
           event.preventDefault();
         } else if (button.matches('[data-menu-toggle]')) {
@@ -213,18 +239,46 @@
         event.preventDefault();
         const over = event.target.closest('.menu-item');
         const block = blockOf(dragging);
+        clearNest();
         if (!over || block.includes(over)) return;
         const rect = over.getBoundingClientRect();
+        if (block.length === 1 && event.clientX - rect.left > 44) {
+          nestTarget = over;
+          over.classList.add('drop-nest');
+          return;
+        }
         const anchor = event.clientY > rect.top + rect.height / 2 ? over.nextSibling : over;
         block.forEach((el) => list.insertBefore(el, anchor));
       });
       list.addEventListener('drop', (event) => {
-        if (dragging) event.preventDefault();
+        if (!dragging) return;
+        event.preventDefault();
+        const depth = dragging.querySelector('[data-menu-depth]');
+        if (nestTarget) {
+          depth.value = String(Math.min(Number(nestTarget.dataset.depth) + 1, MAX_DEPTH));
+          list.insertBefore(dragging, nestTarget.nextSibling);
+        } else if (blockOf(dragging).length === 1) {
+          const prev = dragging.previousElementSibling;
+          const next = dragging.nextElementSibling;
+          if (!prev?.classList.contains('menu-item')) {
+            depth.value = '0';
+          } else if (next?.classList.contains('menu-item')) {
+            depth.value = String(
+              Math.min(Number(next.dataset.depth), Number(prev.dataset.depth) + 1, MAX_DEPTH)
+            );
+          } else {
+            depth.value = String(
+              Math.min(Number(prev.dataset.depth) + 1, Number(depth.value), MAX_DEPTH)
+            );
+          }
+        }
+        clearNest();
         sync();
       });
       list.addEventListener('dragend', () => {
         dragging?.classList.remove('dragging');
         dragging = null;
+        clearNest();
         sync();
       });
       form.addEventListener('submit', sync);

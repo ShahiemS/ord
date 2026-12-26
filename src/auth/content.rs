@@ -16,6 +16,8 @@ const KINDS: &[(&str, &str)] = &[
     ("date", "Date"),
     ("boolean", "Checkbox"),
     ("url", "URL"),
+    ("media", "Media"),
+    ("rich_text", "Rich text (WYSIWYG)"),
 ];
 type Values = HashMap<String, String>;
 type PageResult = Result<Response, Response>;
@@ -67,6 +69,10 @@ pub(super) fn routes() -> Router<AppState> {
             get(new_collection).post(create_collection),
         )
         .route("/content-types/{id}", get(collection))
+        .route(
+            "/content-types/{id}/delete",
+            get(confirm_delete_collection).post(delete_collection),
+        )
         .route("/content-types/{id}/fields", post(add_field))
         .route("/content-types/{id}/permalink", post(save_permalink))
         .route("/content-types/{id}/entries", get(entries))
@@ -217,6 +223,24 @@ fn valid_label(input: &str, max: usize) -> bool {
     !input.is_empty() && input.chars().count() <= max && !input.chars().any(char::is_control)
 }
 
+fn automatic_field_key(label: &str) -> String {
+    let mut key = String::new();
+    for c in label.chars() {
+        if c.is_ascii_alphanumeric() {
+            key.push(c.to_ascii_lowercase());
+        } else if !key.is_empty() && !key.ends_with('_') {
+            key.push('_');
+        }
+    }
+    if key.is_empty() {
+        key.push_str("field");
+    } else if key.as_bytes()[0].is_ascii_digit() {
+        key.insert_str(0, "field_");
+    }
+    key.truncate(64);
+    key.trim_end_matches('_').to_owned()
+}
+
 fn collection_form(values: &Values, hidden: &str, error: Option<&str>) -> String {
     let name = web::escape(value(values, "name"));
     let slug = web::escape(value(values, "slug"));
@@ -231,7 +255,7 @@ fn collection_form(values: &Values, hidden: &str, error: Option<&str>) -> String
         })
         .unwrap_or_default();
     format!(
-        r#"<section class="card w-full"><p class="eyebrow">CONTENT TYPES</p><h1>Add collection</h1><p class="intro">Create a collection such as Blog posts or Products. Define its fields next. It will appear in this workspace’s sidebar.</p>{error}<form method="post" action="/content-types/new">{hidden}<label for="collection-name">Collection name</label><input id="collection-name" name="name" value="{name}" maxlength="100" placeholder="Blog posts" required><label for="collection-slug">Slug</label><input id="collection-slug" name="slug" value="{slug}" maxlength="64" pattern="[a-z][a-z0-9-]*" placeholder="blog-posts" required><p class="field-hint">Lowercase letters, numbers, and hyphens. Start with a letter.</p><label for="collection-permalink">Permalink pattern (optional)</label><input id="collection-permalink" name="permalink_pattern" value="{pattern}" maxlength="180" placeholder="/blog/{{slug}}"><p class="field-hint">Use a path ending in {{slug}}, such as /blog/{{slug}}. Leave empty to keep public pages disabled. Published entries become public when a pattern is enabled.</p><label for="collection-description">Description</label><textarea class="content-textarea" id="collection-description" name="description" maxlength="1000" rows="3">{description}</textarea><button class="primary" type="submit">Create collection</button></form><p class="alternate"><a href="/content-types">Back to content types</a></p></section>"#
+        r#"<section class="card w-full"><p class="eyebrow">CONTENT TYPES</p><h1>Add collection</h1><p class="intro">Create a collection such as Blog posts or Products. Define its fields next. It will appear in this workspace’s sidebar.</p>{error}<form method="post" action="/content-types/new" data-collection-form>{hidden}<label for="collection-name">Collection name</label><input id="collection-name" name="name" value="{name}" maxlength="100" placeholder="Blog posts" required><label for="collection-slug">Slug</label><input id="collection-slug" name="slug" value="{slug}" maxlength="64" pattern="[a-z][a-z0-9-]*" placeholder="blog-posts" required><p class="field-hint">Lowercase letters, numbers, and hyphens. Start with a letter.</p><label for="collection-permalink">Permalink pattern (optional)</label><input id="collection-permalink" name="permalink_pattern" value="{pattern}" maxlength="180" placeholder="/blog/{{slug}}"><p class="field-hint">Use a path ending in {{slug}}, such as /blog/{{slug}}. Leave empty to keep public pages disabled. Published entries become public when a pattern is enabled.</p><label for="collection-description">Description</label><textarea class="content-textarea" id="collection-description" name="description" maxlength="1000" rows="3">{description}</textarea><button class="primary" type="submit">Create collection</button></form><p class="alternate"><a href="/content-types">Back to content types</a></p><script src="/assets/content.js" defer></script></section>"#
     )
 }
 
@@ -353,7 +377,11 @@ async fn load_collection(
     })
 }
 
-async fn list(State(state): State<AppState>, headers: HeaderMap) -> PageResult {
+async fn list(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(flags): Query<Values>,
+) -> PageResult {
     let ctx = context(&state, &headers).await?;
     let rows = database(sqlx::query("SELECT t.id, t.name, t.description, (SELECT COUNT(*) FROM content_entries e WHERE e.content_type_id = t.id) AS entry_count FROM content_types t WHERE t.workspace_id = ? ORDER BY t.name, t.id")
         .bind(ctx.workspace_id).fetch_all(&state.pool).await)?;
@@ -363,13 +391,26 @@ async fn list(State(state): State<AppState>, headers: HeaderMap) -> PageResult {
         let name = web::escape(row.get::<&str, _>("name"));
         let description = web::escape(row.get::<&str, _>("description"));
         let count: i64 = row.get("entry_count");
-        cards.push_str(&format!(r#"<section class="card"><h2 class="mb-2">{name}</h2><p class="content-description">{description}</p><p class="field-hint">{count} entries</p><div class="content-actions"><a class="site-action" href="/content-types/{id}/entries">Manage entries</a><a href="/content-types/{id}">Fields &amp; settings</a></div></section>"#));
+        let description = if description.is_empty() {
+            String::new()
+        } else {
+            format!(r#"<p class="collection-card-description">{description}</p>"#)
+        };
+        let entries = if count == 1 { "entry" } else { "entries" };
+        cards.push_str(&format!(
+            r#"<section class="card collection-card"><span class="collection-card-icon"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg></span><div class="collection-card-body"><h2>{name}</h2>{description}<span class="collection-card-meta">{count} {entries}</span></div><div class="collection-card-actions"><a class="collection-secondary-action" href="/content-types/{id}">Fields &amp; settings</a><a class="site-action" href="/content-types/{id}/entries">Manage entries</a><a class="collection-icon-delete" href="/content-types/{id}/delete" aria-label="Delete collection: {name}" title="Delete collection"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg></a></div></section>"#
+        ));
     }
     if cards.is_empty() {
-        cards = "<section class=\"card\"><h2>No collections yet</h2><p>Create a collection, define its fields, then start adding entries from the sidebar.</p></section>".into();
+        cards = r#"<section class="card collection-card collection-card-empty"><span class="collection-card-icon"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg></span><div class="collection-card-body"><h2>No collections yet</h2><p class="collection-card-description">Create a collection, define its fields, then start adding entries from the sidebar.</p></div></section>"#.into();
     }
+    let message = if value(&flags, "deleted") == "1" {
+        r#"<p class="mb-5 rounded-md border border-emerald-200 bg-emerald-50 px-4 py-3 text-base text-emerald-800" role="status">Collection and its entries deleted.</p>"#
+    } else {
+        ""
+    };
     let body = format!(
-        r#"<section class="dashboard"><div class="dashboard-heading"><div><p class="eyebrow">COLLECTION BUILDER</p><h1>Content types</h1><p class="intro">Collections and fields for this workspace.</p></div><a class="site-action" href="/content-types/new">+ Add collection</a></div><div class="grid gap-4">{cards}</div></section>"#
+        r#"<section class="dashboard"><div class="dashboard-heading"><div><p class="eyebrow">COLLECTION BUILDER</p><h1>Content types</h1><p class="intro">Collections and fields for this workspace.</p></div><a class="site-action" href="/content-types/new">+ Add collection</a></div>{message}<div class="grid gap-4">{cards}</div></section>"#
     );
     Ok(page(
         &state,
@@ -408,6 +449,7 @@ async fn collection(
     let ctx = context(&state, &headers).await?;
     let item = load_collection(&state.pool, ctx.workspace_id, id).await?;
     let definitions = fields(&state.pool, id).await?;
+    let field_count = definitions.len();
     let name = web::escape(&item.name);
     let slug = web::escape(&item.slug);
     let description = web::escape(&item.description);
@@ -432,25 +474,51 @@ async fn collection(
         } else {
             "Optional"
         };
-        rows.push_str(&format!(r#"<li class="content-field-row"><strong>{label}</strong><code>{key}</code><span>{kind} · {required}</span></li>"#));
+        rows.push_str(&format!(
+            r#"<li class="collection-field"><div class="collection-field-name"><strong>{label}</strong><code>{key}</code></div><span class="collection-field-kind">{kind}</span><span class="collection-field-required">{required}</span></li>"#
+        ));
     }
     if rows.is_empty() {
-        rows = "<li>No custom fields yet. Every entry already has a title and status.</li>".into();
+        let (heading, hint) = if count == 0 {
+            (
+                "Make room for your content",
+                "Add your first custom field using the settings panel. Try a summary, a date, or a media upload.",
+            )
+        } else {
+            (
+                "Simple by design",
+                "This collection uses the built-in title and status fields. Add custom fields any time from the settings panel.",
+            )
+        };
+        rows = format!(
+            r#"<li class="collection-fields-empty"><span class="collection-empty-icon"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8M8 15h4"/></svg></span><h3>{heading}</h3><p>{hint}</p></li>"#
+        );
     }
-    let builder = if count == 0 && definitions.len() < 32 {
+    let builder = if definitions.len() < 32 {
         let hidden = hidden(&state, &headers, &ctx);
         let options = KINDS
             .iter()
             .map(|(key, label)| format!(r#"<option value="{key}">{label}</option>"#))
             .collect::<String>();
         format!(
-            r#"<section class="card mt-6"><h2>Add field</h2><form method="post" action="/content-types/{id}/fields">{hidden}<label for="field-label">Field label</label><input id="field-label" name="label" maxlength="100" placeholder="Summary" required><label for="field-key">Field key</label><input id="field-key" name="key" maxlength="64" pattern="[a-z][a-z0-9_]*" placeholder="summary" required><p class="field-hint">Lowercase letters, numbers, and underscores. Start with a letter.</p><label for="field-kind">Field type</label><select class="site-select" id="field-kind" name="kind">{options}</select><label class="content-checkbox"><input type="checkbox" name="required" value="true"> Required field</label><button class="primary" type="submit">Add field</button></form></section>"#
+            r#"<section class="card collection-settings-panel" aria-labelledby="add-field-heading">
+<div class="collection-panel-heading"><span class="collection-panel-icon"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M12 8v8M8 12h8"/></svg></span><div><h2 id="add-field-heading">Add field</h2><p>Build your content structure.</p></div></div>
+<form method="post" action="/content-types/{id}/fields" data-field-builder>{hidden}
+<div class="collection-form-field"><label for="field-label">Field label</label><input id="field-label" name="label" maxlength="100" placeholder="e.g. Cover image" required></div>
+<div class="collection-form-field"><label for="field-key">Field key</label><input class="collection-code-input" id="field-key" name="key" maxlength="64" pattern="[a-z][a-z0-9_]*" placeholder="Generated from label" aria-describedby="field-key-hint"><p class="field-hint" id="field-key-hint">Generated automatically from the label. You can edit it if needed.</p></div>
+<div class="collection-form-field"><label for="field-kind">Field type</label><select class="site-select" id="field-kind" name="kind">{options}</select></div>
+<label class="content-checkbox collection-required-choice"><input type="checkbox" name="required" value="true"><span>Required field<small>An entry must include a value.</small></span></label>
+<button class="primary" type="submit"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add field</button></form></section>"#
         )
     } else {
-        "<p class=\"field-hint mt-6\">Field structure is locked after the first entry, or when the 32-field limit is reached. This keeps existing entries valid.</p>".into()
+        format!(
+            r#"<section class="card collection-settings-panel" aria-labelledby="add-field-heading"><div class="collection-panel-heading"><span class="collection-panel-icon"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></span><div><h2 id="add-field-heading">Field limit reached</h2><p>Your content stays consistent.</p></div></div><p class="collection-panel-note">This collection has reached the limit of 32 custom fields.</p></section>"#
+        )
     };
     let body = format!(
-        r#"<section class="w-full"><section class="card"><p class="eyebrow">COLLECTION</p><h1>{name}</h1><p class="content-description">{description}</p><p class="field-hint">Slug: {slug} · {count} entries</p><div class="content-actions"><a class="site-action" href="/content-types/{id}/entries">Manage entries</a><a href="/content-types/{id}/entries/new">+ Add entry</a></div><h2 class="mt-6">Fields</h2><ul class="content-fields">{rows}</ul><p class="field-hint mt-4">Define all fields before creating your first entry.</p></section>{permalink_settings}{builder}</section>"#
+        r#"<section class="collection-settings">
+<header class="collection-settings-heading"><div><p class="eyebrow">COLLECTION SETTINGS</p><h1>{name}</h1><p class="content-description">{description}</p><div class="collection-meta"><code>{slug}</code><span>{count} entries</span></div></div><div class="collection-heading-actions"><a class="collection-secondary-action" href="/content-types/{id}/entries">Manage entries</a><a class="collection-secondary-action collection-danger" href="/content-types/{id}/delete">Delete</a><a class="site-action" href="/content-types/{id}/entries/new"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add entry</a></div></header>
+<div class="collection-settings-layout"><section class="card collection-fields-card" aria-labelledby="collection-fields-heading"><div class="collection-fields-heading"><div><h2 id="collection-fields-heading">Custom fields <span class="collection-field-count">{field_count} / 32</span></h2><p>The building blocks of every entry in this collection.</p></div></div><div class="collection-built-in"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg><p><strong>Title &amp; status are included.</strong> Add fields for everything else your content needs.</p></div><ul class="collection-field-list">{rows}</ul><p class="collection-fields-note">Fields can be added at any time, even after entries exist.</p></section><aside class="collection-settings-sidebar" aria-label="Collection settings">{builder}{permalink_settings}</aside></div></section><script src="/assets/content.js" defer></script>"#
     );
     Ok(page(
         &state,
@@ -467,7 +535,20 @@ async fn collection(
 fn permalink_form(item: &Collection, hidden: &str, themes: &[(String, String)]) -> String {
     let id = item.id;
     let pattern = web::escape(item.permalink_pattern.as_deref().unwrap_or_default());
-    let example = format!("/{}/{{slug}}", item.slug);
+    let example = web::escape(&format!("/{}/{{slug}}", item.slug));
+    let enabled = item.permalink_pattern.is_some();
+    let status = if enabled { "Enabled" } else { "Not enabled" };
+    let preview = item
+        .permalink_pattern
+        .as_deref()
+        .and_then(|pattern| permalinks::entry_path(pattern, "example-entry"))
+        .map(|path| {
+            format!(
+                r#"<div class="collection-url-preview"><span>Saved URL example</span><code>{}</code></div>"#,
+                web::escape(&path)
+            )
+        })
+        .unwrap_or_default();
     let theme_select = if themes.is_empty() {
         String::new()
     } else {
@@ -487,11 +568,17 @@ fn permalink_form(item: &Collection, hidden: &str, themes: &[(String, String)]) 
             })
             .collect::<String>();
         format!(
-            r#"<label for="permalink-theme">Theme</label><select class="site-select" id="permalink-theme" name="theme"><option value="">Workspace theme</option>{options}</select><p class="field-hint">Choose a theme to render this collection’s public pages differently.</p>"#
+            r#"<div class="collection-form-field"><label for="permalink-theme">Theme</label><select class="site-select" id="permalink-theme" name="theme" aria-describedby="permalink-theme-hint"><option value="">Workspace theme</option>{options}</select><p class="field-hint" id="permalink-theme-hint">Use the workspace default or give this collection its own look.</p></div>"#
         )
     };
     format!(
-        r#"<section class="card mt-6"><h2>Permalinks</h2><form method="post" action="/content-types/{id}/permalink">{hidden}<label for="permalink-pattern">URL pattern</label><input id="permalink-pattern" name="permalink_pattern" value="{pattern}" maxlength="180" placeholder="{example}"><p class="field-hint">End with {{slug}}, for example {example}. Leave empty to disable public pages. Enabling this makes all Published entries in this collection public; Drafts remain private.</p>{theme_select}<p class="field-hint">Changing the pattern changes all entry URLs. Old URLs do not redirect. Domain URLs require a unique workspace domain pointing to this app; public preview links work without DNS changes.</p><button class="primary" type="submit">Save permalink pattern</button></form></section>"#
+        r#"<section class="card collection-settings-panel" aria-labelledby="permalinks-heading">
+<div class="collection-panel-heading"><span class="collection-panel-icon"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7 .5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg></span><div><h2 id="permalinks-heading">Permalinks</h2><p>Decide where your content lives.</p></div></div>
+<div class="collection-permalink-status" data-enabled="{enabled}"><span></span>Public pages <strong>{status}</strong></div>
+<form method="post" action="/content-types/{id}/permalink">{hidden}<div class="collection-form-field"><label for="permalink-pattern">URL pattern</label><input class="collection-code-input" id="permalink-pattern" name="permalink_pattern" value="{pattern}" maxlength="180" placeholder="{example}" aria-describedby="permalink-pattern-hint"><p class="field-hint" id="permalink-pattern-hint">End with <code>{{slug}}</code>, e.g. <code>{example}</code>. Leave blank to disable public pages.</p></div>{preview}{theme_select}
+<p class="collection-panel-note">Enabling public pages makes all Published entries public. Drafts stay private.</p>
+<details class="collection-permalink-help"><summary>Before changing URLs</summary><p>Changing the pattern changes all entry URLs. Old URLs do not redirect. Domain URLs require a unique workspace domain pointing to this app; public preview links work without DNS changes.</p></details>
+<button class="primary" type="submit">Save permalinks</button></form></section>"#
     )
 }
 
@@ -557,7 +644,11 @@ async fn add_field(
     verify(&state, &headers, &ctx, &values)?;
     load_collection(&state.pool, ctx.workspace_id, id).await?;
     let label = value(&values, "label").trim();
-    let key = value(&values, "key").trim();
+    let generated = automatic_field_key(label);
+    let key = match value(&values, "key").trim() {
+        "" => generated.as_str(),
+        key => key,
+    };
     let kind = value(&values, "kind");
     if !valid_label(label, 100)
         || !valid_key(key, b'_')
@@ -577,26 +668,31 @@ async fn add_field(
             .fetch_one(&mut *tx)
             .await,
     )?;
-    let entries: i64 = database(
-        sqlx::query_scalar("SELECT COUNT(*) FROM content_entries WHERE content_type_id = ?")
-            .bind(id)
-            .fetch_one(&mut *tx)
-            .await,
-    )?;
     let count: i64 = database(
         sqlx::query_scalar("SELECT COUNT(*) FROM content_fields WHERE content_type_id = ?")
             .bind(id)
             .fetch_one(&mut *tx)
             .await,
     )?;
-    if entries != 0 || count >= 32 {
+    if count >= 32 {
         return Err(failure(
             StatusCode::CONFLICT,
-            "Fields are locked after the first entry, or at the 32-field limit.",
+            "This collection has reached the limit of 32 custom fields.",
         ));
     }
-    database(sqlx::query("INSERT INTO content_fields (content_type_id, label, field_key, kind, is_required) VALUES (?, ?, ?, ?, ?)")
-        .bind(id).bind(label).bind(key).bind(kind).bind(value(&values, "required") == "true").execute(&mut *tx).await)?;
+    let result = sqlx::query("INSERT INTO content_fields (content_type_id, label, field_key, kind, is_required) VALUES (?, ?, ?, ?, ?)")
+        .bind(id).bind(label).bind(key).bind(kind).bind(value(&values, "required") == "true").execute(&mut *tx).await;
+    if result.as_ref().err().is_some_and(|error| {
+        error
+            .as_database_error()
+            .is_some_and(|error| error.is_unique_violation())
+    }) {
+        return Err(failure(
+            StatusCode::CONFLICT,
+            "A field with this key already exists. Choose a different label or edit the field key.",
+        ));
+    }
+    database(result)?;
     database(tx.commit().await)?;
     Ok(web::redirect(&headers, &format!("/content-types/{id}")))
 }
@@ -767,13 +863,15 @@ fn validate_entry(definitions: &[Field], values: &Values) -> Result<Values, Stri
     for field in definitions {
         let key = format!("f_{}", field.key);
         let input = value(values, &key);
-        let input = if field.kind == "long_text" {
+        let input = if matches!(field.kind.as_str(), "long_text" | "rich_text") {
             input
         } else {
             input.trim()
         };
         let missing = if field.kind == "boolean" {
             input != "true"
+        } else if field.kind == "rich_text" {
+            ammonia::clean_text(input).trim().is_empty()
         } else {
             input.trim().is_empty()
         };
@@ -801,6 +899,11 @@ fn validate_entry(definitions: &[Field], values: &Values) -> Result<Values, Stri
                                     .is_some_and(|authority| !authority.host().is_empty())
                         }))
             }
+            "media" => input.is_empty() || (input.len() <= 2048 && input.starts_with("/uploads/")),
+            "rich_text" => input.len() <= 20000
+                && !input
+                    .chars()
+                    .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')),
             _ => false,
         };
         if !valid {
@@ -813,6 +916,8 @@ fn validate_entry(definitions: &[Field], values: &Values) -> Result<Values, Stri
             field.key.clone(),
             if field.kind == "boolean" {
                 (input == "true").to_string()
+            } else if field.kind == "rich_text" {
+                ammonia::clean(input).to_string()
             } else {
                 input.to_owned()
             },
@@ -835,6 +940,7 @@ fn entry_form(
     entry_id: Option<u64>,
     feedback: Option<EntryFeedback<'_>>,
     links: &str,
+    media: &[(String, String)],
 ) -> String {
     let error = match feedback {
         Some(EntryFeedback::Error(error)) => Some(error),
@@ -905,6 +1011,39 @@ fn entry_form(
         inputs.push_str(&match field.kind.as_str() {
             "boolean" => format!(r#"<label class="content-checkbox" for="{key}"><input id="{key}" type="checkbox" name="{key}" value="true"{}{required}> {label} ({hint})</label>"#, if input == "true" { " checked" } else { "" }),
             "long_text" => format!(r#"<label for="{key}">{label} ({hint})</label><textarea class="content-textarea" id="{key}" name="{key}" maxlength="10000" rows="8"{required}>{input}</textarea>"#),
+            "rich_text" => format!(
+                r#"<p class="content-media-label" id="{key}-label">{label} <span>{hint}</span></p><div class="content-rich" data-content-rich role="group" aria-labelledby="{key}-label"><input type="hidden" id="{key}" name="{key}" value="{input}"><div class="content-rich-toolbar" role="toolbar" aria-label="Text formatting"><button type="button" data-rich-cmd="bold" title="Bold" aria-label="Bold"><b>B</b></button><button type="button" data-rich-cmd="italic" title="Italic" aria-label="Italic"><i>I</i></button><button type="button" data-rich-cmd="underline" title="Underline" aria-label="Underline"><u>U</u></button><button type="button" data-rich-cmd="strikeThrough" title="Strikethrough" aria-label="Strikethrough"><s>S</s></button><button type="button" data-rich-cmd="h1" title="Heading 1" aria-label="Heading 1">H1</button><button type="button" data-rich-cmd="h2" title="Heading 2" aria-label="Heading 2">H2</button><button type="button" data-rich-cmd="h3" title="Heading 3" aria-label="Heading 3">H3</button><button type="button" data-rich-cmd="h4" title="Heading 4" aria-label="Heading 4">H4</button><button type="button" data-rich-cmd="h5" title="Heading 5" aria-label="Heading 5">H5</button><button type="button" data-rich-cmd="insertUnorderedList" title="Bullet list" aria-label="Bullet list">&bull;&ndash;</button><button type="button" data-rich-cmd="insertOrderedList" title="Numbered list" aria-label="Numbered list">1&ndash;</button><button type="button" data-rich-cmd="createLink" title="Insert link" aria-label="Insert link"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M10 14a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.5 1.5M14 10a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.5-1.5"/></svg></button><button type="button" data-rich-cmd="removeFormat" title="Clear formatting" aria-label="Clear formatting">Tx</button><button class="content-rich-code-toggle" type="button" data-rich-code title="View HTML source" aria-label="View HTML source">&lt;/&gt;</button></div><div class="content-rich-editor" data-content-rich-editor contenteditable="true" role="textbox" aria-multiline="true"></div><textarea class="content-rich-source" data-content-rich-source rows="10" spellcheck="false" aria-label="HTML source" hidden></textarea></div><p class="field-hint">Formatting is saved as content HTML and rendered on the public page.</p>"#,
+            ),
+            "media" => {
+                let raw = value(values, &key);
+                let selected = if raw.is_empty() { " hidden" } else { "" };
+                let filename = web::escape(
+                    media.iter().find(|(url, _)| url == raw)
+                        .map(|(_, name)| name.as_str())
+                        .unwrap_or_else(|| raw.rsplit('/').next().unwrap_or_default()),
+                );
+                let preview = raw.strip_prefix("/uploads/")
+                    .and_then(|path| path.split_once('/'))
+                    .filter(|(key, filename)| key.len() == 64
+                        && key.bytes().all(|c| c.is_ascii_hexdigit())
+                        && filename.rsplit_once('.').is_some_and(|(_, extension)| {
+                            matches!(extension, "png" | "jpg" | "jpeg" | "webp" | "gif")
+                        }))
+                    .map(|(key, _)| format!(r#"src="/uploads/{key}/thumbnail""#))
+                    .unwrap_or_else(|| "hidden".into());
+                format!(
+                    r#"<p class="content-media-label" id="{key}-label">{label} <span>{hint}</span></p><div class="content-media-field" data-content-media data-max-bytes="{max_file}" data-required="{is_required}" role="group" aria-labelledby="{key}-label">
+<input type="hidden" id="{key}" name="{key}" value="{input}" data-content-media-value>
+<div class="content-media-selection" data-content-media-selection{selected}><img class="content-media-preview" data-content-media-preview {preview} alt=""><span class="content-media-file-icon" data-content-media-icon><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M14 3H5v18h14V8ZM14 3v6h5M8 14h8M8 17h5"/></svg></span><div><strong data-content-media-name>{filename}</strong><span>Selected media</span></div><button class="content-media-remove" type="button" data-content-media-remove hidden aria-label="Remove {label} selection"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
+<div data-content-media-upload hidden><label class="content-media-dropzone" for="{key}-upload" data-content-media-dropzone><input class="sr-only" id="{key}-upload" type="file" accept="{accept}" data-content-media-file aria-describedby="{key}-upload-hint {key}-upload-status"><span class="content-media-drop-icon"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 16v5h16v-5"/></svg></span><strong>Drag &amp; drop a file here</strong><span>or <u>browse files</u> from your device</span><small>Images, documents &amp; more &middot; Up to 10 MB</small></label>
+<div class="content-media-source-divider"><span>or use an existing file</span></div><button class="secondary content-media-library-button" type="button" data-content-media-library aria-haspopup="dialog" aria-controls="content-media-picker"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8" cy="8" r="1"/><path d="m21 16-6-6-7 8-3-3-2 2"/></svg>Choose from library</button>
+<div class="content-media-retry-actions"><button class="secondary" type="button" data-content-media-submit hidden>Retry upload</button><button class="content-media-clear" type="button" data-content-media-clear hidden>Cancel file</button></div><p class="field-hint" id="{key}-upload-hint">Uploads are added to your library immediately. Save the entry to keep your selection.</p><p class="content-media-upload-status" id="{key}-upload-status" data-content-media-status role="status" aria-live="polite"></p></div>
+<noscript><p class="field-hint">Enable JavaScript to upload or choose media here.</p></noscript></div>"#,
+                    max_file = super::media::MAX_FILE,
+                    accept = super::media::ACCEPT,
+                    is_required = field.required,
+                )
+            }
             kind => {
                 let (kind, extra) = match kind { "number" => ("number", " step=\"any\""), "date" => ("date", " min=\"0001-01-01\" max=\"9999-12-31\""), "url" => ("url", " maxlength=\"2048\""), _ => ("text", " maxlength=\"500\"") };
                 format!(r#"<label for="{key}">{label} ({hint})</label><input id="{key}" type="{kind}" name="{key}" value="{input}"{extra}{required}>"#)
@@ -914,9 +1053,27 @@ fn entry_form(
     let is_published = value(values, "status") == "published";
     let published = if is_published { " checked" } else { "" };
     let draft = if is_published { "" } else { " checked" };
-    format!(
+    let mut html = format!(
         r#"<section class="entry-editor w-full"><nav class="entry-breadcrumbs" aria-label="Breadcrumb"><ol><li><a href="/">Dashboard</a></li><li><a href="/content-types/{id}/entries">{name}</a></li><li aria-current="page">{heading}</li></ol></nav>{message}<form class="entry-editor-layout" method="post" action="{action}">{hidden}<div class="entry-editor-main"><section class="card"><p class="eyebrow">{name}</p><h1>{heading}</h1><label for="entry-title">Entry title</label><input id="entry-title" name="title" value="{title}" maxlength="120" required><div class="entry-permalink"><span class="field-hint">Permalink</span>{path}<details id="permalink-editor" class="entry-permalink-editor"{expanded}><summary aria-label="Edit permalink" title="Edit permalink"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg></summary><label class="sr-only" for="entry-slug">Entry slug</label><div class="entry-permalink-input"><span>{prefix}</span><input id="entry-slug" name="slug" value="{slug}" maxlength="120" pattern="[a-z0-9]+(-[a-z0-9]+)*" placeholder="generated-from-title" title="Changing a saved slug changes its public URL."></div></details></div>{inputs}</section></div><aside class="entry-publish card" aria-labelledby="publishing-heading"><h2 id="publishing-heading">Publishing</h2><fieldset class="entry-status"><legend>Status</legend><div class="entry-status-options"><label class="entry-status-choice" data-status="draft"><input class="sr-only" type="radio" name="status" value="draft"{draft}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></svg><span>Draft</span></label><label class="entry-status-choice" data-status="published"><input class="sr-only" type="radio" name="status" value="published"{published}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg><span>Published</span></label></div></fieldset><p class="field-hint">Published entries are public only when the collection has a permalink pattern enabled.</p><button class="primary" type="submit">Save</button>{links}{delete_link}</aside></form></section>"#
-    )
+    );
+    if definitions.iter().any(|field| field.kind == "media") {
+        html.push_str(media_picker_dialog());
+    }
+    if definitions
+        .iter()
+        .any(|field| matches!(field.kind.as_str(), "media" | "rich_text"))
+    {
+        html.push_str(r#"<script src="/assets/content.js" defer></script>"#);
+    }
+    html
+}
+
+fn media_picker_dialog() -> &'static str {
+    r#"<dialog id="content-media-picker" class="content-media-picker" aria-labelledby="content-picker-heading">
+<header class="content-picker-heading"><div><p class="eyebrow">WORKSPACE MEDIA</p><h2 id="content-picker-heading">Choose from library</h2><p>Select a file to use in this field.</p></div><button type="button" data-content-picker-close aria-label="Close media library"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
+<div class="content-picker-search"><label class="sr-only" for="content-picker-search">Search media by file name</label><input id="content-picker-search" type="search" placeholder="Search by file name..." maxlength="100" data-content-picker-search></div>
+<p class="content-picker-status" data-content-picker-status role="status" aria-live="polite"></p><div class="content-picker-grid" data-content-picker-grid></div>
+<div class="content-picker-footer"><a href="/media" target="_blank" rel="noopener noreferrer">Manage media library</a><div><button class="secondary" type="button" data-content-picker-previous>Previous</button><span data-content-picker-page>Page 1</span><button class="secondary" type="button" data-content-picker-next>Next</button></div></div></dialog>"#
 }
 
 fn permalink_links(item: &Collection, values: &Values, saved: bool) -> String {
@@ -969,6 +1126,21 @@ fn entry_metadata(timestamps: Option<(&str, &str)>) -> String {
     )
 }
 
+async fn media_options(pool: &MySqlPool, workspace_id: u64) -> Vec<(String, String)> {
+    sqlx::query("SELECT CAST(public_key AS CHAR CHARACTER SET utf8mb4) AS public_key, filename, original_name FROM media_assets WHERE workspace_id = ? ORDER BY created_at DESC, id DESC LIMIT 200")
+        .bind(workspace_id)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|row| {
+            let key: String = row.get("public_key");
+            let filename: String = row.get("filename");
+            (format!("/uploads/{key}/{filename}"), row.get("original_name"))
+        })
+        .collect()
+}
+
 async fn entry_page(
     state: &AppState,
     headers: &HeaderMap,
@@ -1008,6 +1180,11 @@ async fn entry_page(
         "{metadata}{}",
         permalink_links(item, values, entry_id.is_some() && error.is_none())
     );
+    let media = if definitions.iter().any(|field| field.kind == "media") {
+        media_options(&state.pool, ctx.workspace_id).await
+    } else {
+        Vec::new()
+    };
     let body = entry_form(
         item,
         &definitions,
@@ -1016,6 +1193,7 @@ async fn entry_page(
         entry_id,
         feedback,
         &links,
+        &media,
     );
     page(
         state,
@@ -1089,6 +1267,76 @@ fn delete_confirmation(item: &Collection, entry_id: u64, title: &str, hidden: &s
     format!(
         r#"<section class="w-full"><nav class="entry-breadcrumbs" aria-label="Breadcrumb"><ol><li><a href="/">Dashboard</a></li><li><a href="/content-types/{id}/entries">{name}</a></li><li aria-current="page">Delete entry</li></ol></nav><section class="card"><h1>Delete entry?</h1><p class="intro">Permanently delete <strong>{title}</strong>? Its public page will also be removed. This cannot be undone.</p><form method="post" action="/content-types/{id}/entries/{entry_id}/delete">{hidden}<input type="hidden" name="confirm" value="delete"><div class="content-actions"><button class="entry-delete-confirm" type="submit">Delete permanently</button><a href="/content-types/{id}/entries/{entry_id}/edit">Cancel</a></div></form></section></section>"#
     )
+}
+
+async fn confirm_delete_collection(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<u64>,
+) -> PageResult {
+    let ctx = context(&state, &headers).await?;
+    let item = load_collection(&state.pool, ctx.workspace_id, id).await?;
+    let count: i64 = database(
+        sqlx::query_scalar("SELECT COUNT(*) FROM content_entries WHERE content_type_id = ?")
+            .bind(id)
+            .fetch_one(&state.pool)
+            .await,
+    )?;
+    let name = web::escape(&item.name);
+    let entries = if count == 0 {
+        "This collection has no entries.".to_owned()
+    } else if count == 1 {
+        "Its 1 entry will also be permanently deleted.".to_owned()
+    } else {
+        format!("All {count} entries will also be permanently deleted.")
+    };
+    let body = format!(
+        r#"<section class="w-full"><nav class="entry-breadcrumbs" aria-label="Breadcrumb"><ol><li><a href="/">Dashboard</a></li><li><a href="/content-types">Content types</a></li><li aria-current="page">Delete collection</li></ol></nav><section class="card"><h1>Delete collection?</h1><p class="intro">Permanently delete <strong>{name}</strong>, its fields, and its permalink settings? {entries} This cannot be undone.</p><form method="post" action="/content-types/{id}/delete">{hidden}<input type="hidden" name="confirm" value="delete"><div class="content-actions"><button class="entry-delete-confirm" type="submit">Delete permanently</button><a href="/content-types/{id}">Cancel</a></div></form></section></section>"#,
+        id = item.id,
+        hidden = hidden(&state, &headers, &ctx),
+    );
+    Ok(page(
+        &state,
+        &headers,
+        &ctx,
+        "Delete collection",
+        &body,
+        Some(id),
+        StatusCode::OK,
+    )
+    .await)
+}
+
+async fn delete_collection(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<u64>,
+    Form(values): Form<Values>,
+) -> PageResult {
+    let ctx = context(&state, &headers).await?;
+    verify(&state, &headers, &ctx, &values)?;
+    load_collection(&state.pool, ctx.workspace_id, id).await?;
+    if value(&values, "confirm") != "delete"
+        || values
+            .keys()
+            .any(|key| !["csrf", "workspace_id", "confirm"].contains(&key.as_str()))
+    {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "Confirm deletion before deleting this collection.",
+        ));
+    }
+    let result = database(
+        sqlx::query("DELETE FROM content_types WHERE id = ? AND workspace_id = ?")
+            .bind(id)
+            .bind(ctx.workspace_id)
+            .execute(&state.pool)
+            .await,
+    )?;
+    if result.rows_affected() == 0 {
+        return Err(failure(StatusCode::NOT_FOUND, "Collection not found."));
+    }
+    Ok(web::redirect(&headers, "/content-types?deleted=1"))
 }
 
 async fn confirm_delete_entry(
@@ -1309,6 +1557,26 @@ mod tests {
     }
 
     #[test]
+    fn field_keys_are_generated_from_labels_with_valid_boundaries() {
+        for (label, expected) in [
+            ("Cover", "cover"),
+            ("Cover image", "cover_image"),
+            ("  Cover / Image! ", "cover_image"),
+            ("2026 cover", "field_2026_cover"),
+            ("\u{5c01}\u{9762}", "field"),
+        ] {
+            let key = automatic_field_key(label);
+            assert_eq!(key, expected);
+            assert!(valid_key(&key, b'_'));
+        }
+        for label in ["A".repeat(100), format!("{} image", "x".repeat(63))] {
+            let key = automatic_field_key(&label);
+            assert!(valid_key(&key, b'_'));
+            assert!(!key.ends_with('_'));
+        }
+    }
+
+    #[test]
     fn validates_collection_keys_and_field_values() {
         assert!(valid_key("blog-posts", b'-'));
         for key in ["", "0post", "../posts", "UPPER", "posts<script>"] {
@@ -1484,7 +1752,7 @@ mod tests {
         input.insert("slug".into(), "entry-1".into());
         input.insert("status".into(), "published".into());
         let links = permalink_links(&item, &input, true);
-        let html = entry_form(&item, &[], &input, "", Some(1), None, &links);
+        let html = entry_form(&item, &[], &input, "", Some(1), None, &links, &[]);
         assert!(html.contains(">Save</button>"));
         assert!(!html.contains(">Save entry</button>"));
         assert!(html.contains("class=\"entry-permalink-input\""));
@@ -1525,11 +1793,12 @@ mod tests {
             Some(2),
             Some(EntryFeedback::Saved),
             "",
+            &[],
         );
         assert!(html.contains("role=\"status\">Entry saved."));
         assert!(html.contains("href=\"/content-types/1/entries/2/delete\""));
         assert!(
-            !entry_form(&item, &[], &Values::new(), "", None, None, "")
+            !entry_form(&item, &[], &Values::new(), "", None, None, "", &[])
                 .contains("Delete entry</a>")
         );
         let confirm = delete_confirmation(&item, 2, "<script>alert(1)</script>", "test-token");
@@ -1561,6 +1830,7 @@ mod tests {
             None,
             Some(EntryFeedback::Error(malicious)),
             "",
+            &[],
         );
         assert!(html.contains("aria-label=\"Breadcrumb\""));
         assert!(html.contains("class=\"entry-publish card\""));
@@ -1578,7 +1848,8 @@ mod tests {
                 "",
                 Some(1),
                 None,
-                ""
+                "",
+                &[]
             )
             .contains("value=\"false\"")
         );

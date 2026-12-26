@@ -1008,7 +1008,7 @@ mod tests {
             last_login_at: None,
         };
         assert!(!account_panel(&user, "test-csrf", None).contains("max-w-"));
-        let styles = include_str!("styles.css");
+        let styles = include_str!("../assets/css/styles.css");
         assert!(styles.contains(".dashboard { width: 100%; margin: 0; }"));
         assert!(
             styles.contains(

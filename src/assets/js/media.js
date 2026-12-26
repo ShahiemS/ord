@@ -147,4 +147,29 @@
 
   enableMediaControls();
   document.addEventListener('htmx:afterSwap', enableMediaControls);
+
+  const bulk = document.querySelector('[data-media-bulk]');
+  if (bulk) {
+    const form = bulk.closest('form');
+    const all = bulk.querySelector('[data-media-select-all]');
+    const button = bulk.querySelector('[data-media-bulk-delete]');
+    const count = bulk.querySelector('[data-media-bulk-count]');
+    const boxes = () => [...form.querySelectorAll('[data-media-check]')];
+    const update = () => {
+      const checked = boxes().filter((box) => box.checked);
+      button.disabled = !checked.length;
+      count.textContent = checked.length ? `${checked.length} selected` : '';
+      all.checked = checked.length > 0 && checked.length === boxes().length;
+    };
+    all.addEventListener('change', () => {
+      boxes().forEach((box) => {
+        box.checked = all.checked;
+      });
+      update();
+    });
+    form.addEventListener('change', (event) => {
+      if (event.target.matches('[data-media-check]')) update();
+    });
+    update();
+  }
 })();

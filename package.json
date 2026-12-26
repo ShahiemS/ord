@@ -2,8 +2,8 @@
   "name": "ord-cms-assets",
   "private": true,
   "scripts": {
-    "build:css": "tailwindcss -i ./src/auth/styles.css -o ./src/auth/site.css --minify",
-    "watch:css": "tailwindcss -i ./src/auth/styles.css -o ./src/auth/site.css --watch"
+    "build:css": "tailwindcss -i ./src/assets/css/styles.css -o ./src/assets/css/site.css --minify",
+    "watch:css": "tailwindcss -i ./src/assets/css/styles.css -o ./src/assets/css/site.css --watch"
   },
   "devDependencies": {
     "@tailwindcss/cli": "4.1.18",

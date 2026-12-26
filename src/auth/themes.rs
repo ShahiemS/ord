@@ -1,7 +1,7 @@
 use super::{AppState, User, web, workspaces};
 use axum::{
     Form, Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, header},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
@@ -200,6 +200,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/themes", get(list))
         .route("/themes/{slug}", get(show))
         .route("/themes/{slug}/activate", post(activate))
+        .route("/themes/{slug}/rename", post(rename))
         .route("/themes/{slug}/style.css", get(stylesheet))
 }
 
@@ -243,6 +244,7 @@ fn fill(
     template: &str,
     vars: &Values,
     fields: &Values,
+    html_fields: &std::collections::HashSet<String>,
     entries: &[Entry],
     menus: &Values,
 ) -> String {
@@ -266,7 +268,7 @@ fn fill(
             };
             if name.trim() == "entries" {
                 for entry in entries {
-                    output.push_str(&fill(inner, &entry.vars, &entry.fields, &[], menus));
+                    output.push_str(&fill(inner, &entry.vars, &entry.fields, html_fields, &[], menus));
                 }
             }
             rest = after;
@@ -277,7 +279,12 @@ fn fill(
             continue;
         }
         if let Some(key) = token.strip_prefix("field:") {
-            output.push_str(&web::escape(fields.get(key).map_or("", String::as_str)));
+            let value = fields.get(key).map_or("", String::as_str);
+            if html_fields.contains(key) {
+                output.push_str(value);
+            } else {
+                output.push_str(&web::escape(value));
+            }
         } else if let Some(key) = token.strip_prefix("menu:") {
             if let Some(html) = menus.get(key) {
                 output.push_str(html);
@@ -296,14 +303,15 @@ pub(super) fn render_entry(
     vars: &Values,
     content: &str,
     fields: &Values,
+    html_fields: &std::collections::HashSet<String>,
     entries: &[Entry],
     menus: &Values,
 ) -> String {
     let mut post_vars = vars.clone();
     post_vars.insert("content".into(), content.to_owned());
-    let article = fill(&theme.post, &post_vars, fields, entries, menus);
-    let header = fill(&theme.header, vars, fields, &[], menus);
-    let footer = fill(&theme.footer, vars, fields, &[], menus);
+    let article = fill(&theme.post, &post_vars, fields, html_fields, entries, menus);
+    let header = fill(&theme.header, vars, fields, html_fields, &[], menus);
+    let footer = fill(&theme.footer, vars, fields, html_fields, &[], menus);
     let mut page_vars = vars.clone();
     page_vars.insert("content".into(), article);
     page_vars.insert("header".into(), header);
@@ -319,7 +327,7 @@ pub(super) fn render_entry(
             String::new()
         },
     );
-    fill(&theme.page, &page_vars, fields, &[], menus)
+    fill(&theme.page, &page_vars, fields, html_fields, &[], menus)
 }
 
 async fn stylesheet(Path(slug): Path<String>) -> Response {
@@ -465,6 +473,7 @@ async fn show(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(slug): Path<String>,
+    Query(query): Query<Values>,
 ) -> PageResult {
     let ctx = context(&state, &headers).await?;
     let Some(theme) = load_theme(&slug) else {
@@ -479,10 +488,21 @@ async fn show(
     let name = web::escape(&theme.name);
     let slug_escaped = web::escape(&slug);
     let hidden = hidden(&state, &headers, &ctx);
-    let activate = if active.as_deref() == Some(slug.as_str()) {
-        format!(r#"<form method="post" action="/themes/{slug_escaped}/activate">{hidden}<input type="hidden" name="theme" value=""><button class="secondary" type="submit">Deactivate (use built-in layout)</button></form>"#)
+    let is_active = active.as_deref() == Some(slug.as_str());
+    let activate = if is_active {
+        format!(r#"<form method="post" action="/themes/{slug_escaped}/activate">{hidden}<input type="hidden" name="theme" value=""><button class="secondary" type="submit">Deactivate</button></form>"#)
     } else {
-        format!(r#"<form method="post" action="/themes/{slug_escaped}/activate">{hidden}<input type="hidden" name="theme" value="{slug_escaped}"><button class="primary" type="submit">Activate theme</button></form>"#)
+        format!(r#"<form method="post" action="/themes/{slug_escaped}/activate">{hidden}<input type="hidden" name="theme" value="{slug_escaped}"><button class="site-action" type="submit">Activate theme</button></form>"#)
+    };
+    let badge = if is_active {
+        r#" <span class="workspace-active-label">Active</span>"#
+    } else {
+        ""
+    };
+    let notice = if value(&query, "renamed") == "1" {
+        r#"<p class="message success" role="status">Theme renamed.</p>"#
+    } else {
+        ""
     };
     let collections = database(sqlx::query("SELECT name FROM content_types WHERE theme = ? AND workspace_id = ? ORDER BY name")
         .bind(&slug).bind(ctx.workspace_id).fetch_all(&state.pool).await)?;
@@ -500,15 +520,66 @@ async fn show(
     for (_, file) in PARTS {
         let present = read_part(&slug, file).is_some();
         files.push_str(&format!(
-            r#"<li class="content-field-row"><code>{file}</code><span>{}</span></li>"#,
+            r#"<li class="content-field-row"><code>{file}</code><span class="theme-file-status{}">{}</span></li>"#,
+            if present { " installed" } else { "" },
             if present { "Installed" } else { "Missing" }
         ));
     }
     let path = web::escape(&theme_dir(&slug).display().to_string());
     let body = format!(
-        r#"<section class="card w-full"><p class="eyebrow">THEME</p><h1>{name}</h1><p class="field-hint"><code>{path}</code></p><div class="content-actions">{activate}</div><h2 class="mt-6">Files</h2><ul class="content-fields">{files}</ul><p class="field-hint mt-4">Edit these files on disk to change the theme. Templates support <code>{{{{title}}}}</code>, <code>{{{{site_title}}}}</code>, <code>{{{{content}}}}</code>, <code>{{{{header}}}}</code>, <code>{{{{footer}}}}</code>, <code>{{{{stylesheet}}}}</code>, <code>{{{{language}}}}</code>, <code>{{{{slug}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{domain}}}}</code>, <code>{{{{robots}}}}</code>, and <code>{{{{field:key}}}}</code>. Render menus with <code>{{{{menu:slug}}}}</code>, loop sibling published entries with <code>{{{{#each entries}}}}…{{{{/each}}}}</code>.</p>{used_by}</section>"#
+        r#"<section class="dashboard menu-overview">
+<div class="menu-overview-heading"><div><p class="eyebrow">THEME</p><h1>{name}{badge}</h1><p class="menu-overview-description"><code>{path}</code></p></div><div class="menu-overview-actions">{activate}</div></div>{notice}
+<div class="menu-overview-layout"><div class="menu-editor-main"><section class="card"><h2>Files</h2><ul class="content-fields">{files}</ul><p class="field-hint mt-4">Edit these files on disk to change the theme. Templates support <code>{{{{title}}}}</code>, <code>{{{{site_title}}}}</code>, <code>{{{{content}}}}</code>, <code>{{{{header}}}}</code>, <code>{{{{footer}}}}</code>, <code>{{{{stylesheet}}}}</code>, <code>{{{{language}}}}</code>, <code>{{{{slug}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{domain}}}}</code>, <code>{{{{robots}}}}</code>, and <code>{{{{field:key}}}}</code>. Render menus with <code>{{{{menu:slug}}}}</code>, loop sibling published entries with <code>{{{{#each entries}}}}…{{{{/each}}}}</code>. Rich text fields render their saved HTML through <code>{{{{field:key}}}}</code>.</p>{used_by}</section></div>
+<aside class="card menu-overview-theme" aria-labelledby="theme-rename-heading"><span class="menu-overview-theme-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg></span><h2 id="theme-rename-heading">Rename theme</h2><p>Shown in the theme list. Saved as the “Theme Name” header in <code>style.css</code>.</p><form method="post" action="/themes/{slug_escaped}/rename">{hidden}<label for="theme-name">Name</label><input id="theme-name" name="name" value="{name}" maxlength="80" required><button class="site-action mt-4" type="submit">Rename theme</button></form></aside></div></section>"#
     );
     Ok(page(&state, &headers, &ctx, "Theme", &body, StatusCode::OK).await)
+}
+
+async fn rename(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(slug): Path<String>,
+    Form(values): Form<Values>,
+) -> PageResult {
+    let ctx = context(&state, &headers).await?;
+    verify(&state, &headers, &ctx, &values)?;
+    if load_theme(&slug).is_none() {
+        return Err(failure(StatusCode::NOT_FOUND, "Theme not found."));
+    }
+    let name = value(&values, "name").trim();
+    if name.is_empty()
+        || name.chars().count() > 80
+        || name.chars().any(|c| c.is_control() || c == '<')
+        || name.contains("*/")
+    {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "Use a theme name of 1–80 characters without < or */.",
+        ));
+    }
+    let css = read_part(&slug, "style.css").unwrap_or_default();
+    let mut renamed = false;
+    let mut next = String::new();
+    for (index, line) in css.lines().enumerate() {
+        if index < 20 && !renamed && line.trim().starts_with("Theme Name:") {
+            renamed = true;
+            next.push_str("Theme Name: ");
+            next.push_str(name);
+        } else {
+            next.push_str(line);
+        }
+        next.push('\n');
+    }
+    if !renamed {
+        next = format!("/*\nTheme Name: {name}\n*/\n{next}");
+    }
+    std::fs::write(theme_dir(&slug).join("style.css"), next).map_err(|_| {
+        failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not update the theme name.",
+        )
+    })?;
+    Ok(web::redirect(&headers, &format!("/themes/{slug}?renamed=1")))
 }
 
 async fn activate(
@@ -561,7 +632,7 @@ mod tests {
             ("language".into(), "en".into()),
         ]);
         let fields = Values::from([("intro".into(), "Hi <script>".into())]);
-        let html = render_entry(&theme, &vars, "<dl>fields</dl>", &fields, &[], &Values::new());
+        let html = render_entry(&theme, &vars, "<dl>fields</dl>", &fields, &Default::default(), &[], &Values::new());
         assert!(html.contains("<header>Site</header>"));
         assert!(html.contains("<footer>f</footer>"));
         assert!(html.contains("/themes/my-theme/style.css"));
@@ -572,7 +643,7 @@ mod tests {
             has_css: false,
             ..theme
         };
-        assert!(!render_entry(&no_css, &vars, "", &fields, &[], &Values::new()).contains("style.css"));
+        assert!(!render_entry(&no_css, &vars, "", &fields, &Default::default(), &[], &Values::new()).contains("style.css"));
     }
 
     #[test]
@@ -604,7 +675,7 @@ mod tests {
                 fields: Values::new(),
             },
         ];
-        let html = render_entry(&theme, &Values::new(), "BODY", &Values::new(), &entries, &Values::new());
+        let html = render_entry(&theme, &Values::new(), "BODY", &Values::new(), &Default::default(), &entries, &Values::new());
         assert!(html.contains(r#"<li><a href="/blog/first">First &amp; &lt;b&gt;</a> Hi &lt;em&gt;</li>"#));
         assert!(html.contains(r#"<li><a href="/blog/second">Second</a> </li>"#));
         assert!(!html.contains("{{#each"));

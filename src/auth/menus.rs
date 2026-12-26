@@ -245,7 +245,7 @@ fn items_form(items: &[Item], entries: &[(u64, String, String)]) -> String {
         let open = if item.label.is_empty() { " open" } else { "" };
         let href = web::escape(href);
         format!(
-            r#"<details class="menu-item"{empty}{open} data-depth="{depth}"><summary class="menu-item-head"><button type="button" class="menu-item-handle" draggable="true" data-menu-drag aria-label="Drag to reorder, or use Alt and arrow keys" title="Drag to reorder"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/></svg></button><span class="menu-item-num">{:02}</span><strong data-menu-item-title>{}</strong><span class="menu-overview-source" data-menu-item-source>{source}</span><svg class="menu-item-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary><input type="hidden" name="item_depth_{index}" value="{depth}" data-menu-depth><div class="menu-item-body"><div class="menu-item-grid"><label class="menu-item-field"><span>Navigation label</span><input name="item_label_{index}" value="{}" maxlength="80" placeholder="e.g. Blog" data-menu-label></label><div class="menu-item-field menu-link-field"><span id="menu-link-label-{index}" data-menu-link-label>Link to</span><input type="hidden" name="item_link_{index}" value="{href}" data-menu-link><button type="button" class="site-select menu-link-toggle" data-menu-toggle aria-labelledby="menu-link-label-{index} menu-current-{index}" aria-haspopup="listbox" aria-expanded="false"><span id="menu-current-{index}" data-menu-current>{current}</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><div class="menu-link-panel" hidden><input type="search" class="menu-link-search" placeholder="Search collections or entries..." data-menu-search aria-label="Search collections or entries"><div class="menu-link-options" role="listbox" aria-label="Link destination"><button type="button" role="option" data-value="" aria-selected="{}">Custom link</button>{}</div><p class="menu-link-no-results" data-menu-no-results hidden>No matching entries. Try another search.</p></div></div><label class="menu-item-field" data-menu-url{url_hidden}><span>Custom URL</span><input name="item_url_{index}" value="{}" maxlength="2048" placeholder="https://example.com or /about"></label><label class="menu-item-field"><span>Opens in</span><select class="site-select" name="item_target_{index}">{}</select></label></div><div class="menu-item-tools"><div><button type="button" class="menu-item-move" data-menu-move="up" hidden>Move up</button><button type="button" class="menu-item-move" data-menu-move="down" hidden>Move down</button><button type="button" class="menu-item-indent" data-menu-indent hidden>Nest under previous</button></div><button type="button" class="menu-item-remove" data-menu-remove hidden>Remove item</button></div></div></details>"#,
+            r#"<details class="menu-item"{empty}{open} data-depth="{depth}"><summary class="menu-item-head"><button type="button" class="menu-item-handle" draggable="true" data-menu-drag aria-label="Drag to reorder, or use Alt and arrow keys" title="Drag to reorder"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/></svg></button><span class="menu-item-num">{:02}</span><strong data-menu-item-title>{}</strong><span class="menu-overview-source" data-menu-item-source>{source}</span><svg class="menu-item-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary><input type="hidden" name="item_depth_{index}" value="{depth}" data-menu-depth><div class="menu-item-body"><div class="menu-item-grid"><label class="menu-item-field"><span>Navigation label</span><input name="item_label_{index}" value="{}" maxlength="80" placeholder="e.g. Blog" data-menu-label></label><div class="menu-item-field menu-link-field"><span id="menu-link-label-{index}" data-menu-link-label>Link to</span><input type="hidden" name="item_link_{index}" value="{href}" data-menu-link><button type="button" class="site-select menu-link-toggle" data-menu-toggle aria-labelledby="menu-link-label-{index} menu-current-{index}" aria-haspopup="listbox" aria-expanded="false"><span id="menu-current-{index}" data-menu-current>{current}</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><div class="menu-link-panel" hidden><input type="search" class="menu-link-search" placeholder="Search collections or entries..." data-menu-search aria-label="Search collections or entries"><div class="menu-link-options" role="listbox" aria-label="Link destination"><button type="button" role="option" data-value="" aria-selected="{}">Custom link</button>{}</div><p class="menu-link-no-results" data-menu-no-results hidden>No matching entries. Try another search.</p></div></div><label class="menu-item-field" data-menu-url{url_hidden}><span>Custom URL</span><input name="item_url_{index}" value="{}" maxlength="2048" placeholder="https://example.com or /about"></label><label class="menu-item-field"><span>Opens in</span><select class="site-select" name="item_target_{index}">{}</select></label></div><div class="menu-item-tools"><div><button type="button" class="menu-item-move" data-menu-move="up" hidden>Move up</button><button type="button" class="menu-item-move" data-menu-move="down" hidden>Move down</button><button type="button" class="menu-item-indent" data-menu-indent hidden>Nest under previous</button><button type="button" class="menu-item-outdent" data-menu-outdent hidden>Move up a level</button></div><button type="button" class="menu-item-remove" data-menu-remove hidden>Remove item</button></div></div></details>"#,
             index + 1,
             web::escape(title),
             web::escape(&item.label),
@@ -263,6 +263,10 @@ fn items_form(items: &[Item], entries: &[(u64, String, String)]) -> String {
         for child in &item.children {
             rows.push_str(&item_form(index, child, 1));
             index += 1;
+            for grandchild in &child.children {
+                rows.push_str(&item_form(index, grandchild, 2));
+                index += 1;
+            }
         }
     }
     if index < MAX_ITEMS {
@@ -348,7 +352,9 @@ fn parse_items(values: &Values, entries: &[(u64, String, String)]) -> Vec<Item> 
         let link = value(values, &format!("item_link_{index}"));
         let url = value(values, &format!("item_url_{index}")).trim();
         let target = value(values, &format!("item_target_{index}"));
-        let depth = value(values, &format!("item_depth_{index}")) == "1";
+        let depth = value(values, &format!("item_depth_{index}"))
+            .parse::<u8>()
+            .unwrap_or(0);
         if label.is_empty() {
             continue;
         }
@@ -369,7 +375,12 @@ fn parse_items(values: &Values, entries: &[(u64, String, String)]) -> Vec<Item> 
             },
             children: Vec::new(),
         };
-        if depth && let Some(parent) = items.last_mut() {
+        if depth >= 2
+            && let Some(parent) = items.last_mut()
+            && let Some(child) = parent.children.last_mut()
+        {
+            child.children.push(item);
+        } else if depth >= 1 && let Some(parent) = items.last_mut() {
             parent.children.push(item);
         } else {
             items.push(item);
@@ -382,6 +393,14 @@ fn parse_items(values: &Values, entries: &[(u64, String, String)]) -> Vec<Item> 
     items
 }
 
+fn each_item<'a>(items: &'a [Item]) -> Box<dyn Iterator<Item = &'a Item> + 'a> {
+    Box::new(
+        items
+            .iter()
+            .flat_map(|item| std::iter::once(item).chain(each_item(&item.children))),
+    )
+}
+
 fn validate<'a>(values: &'a Values, items: &[Item]) -> Result<&'a str, &'static str> {
     let name = value(values, "name").trim();
     if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
@@ -392,10 +411,7 @@ fn validate<'a>(values: &'a Values, items: &[Item]) -> Result<&'a str, &'static 
             "Use a slug of 1–60 lowercase letters, numbers, or hyphens, starting with a letter.",
         );
     }
-    if items
-        .iter()
-        .flat_map(|item| std::iter::once(item).chain(item.children.iter()))
-        .any(|item| {
+    if each_item(items).any(|item| {
             !item.href.starts_with("entry:")
                 && !item.href.starts_with('/')
                 && !item.href.starts_with("https://")
@@ -588,6 +604,11 @@ async fn edit_page(
         for (depth, node) in [(0, item)]
             .into_iter()
             .chain(item.children.iter().map(|child| (1, child)))
+            .chain(
+                item.children
+                    .iter()
+                    .flat_map(|child| child.children.iter().map(|grand| (2, grand))),
+            )
         {
             body_values.insert(format!("item_label_{index}"), node.label.clone());
             if node.href.starts_with("entry:") {
@@ -792,6 +813,10 @@ mod tests {
             ("item_link_4".into(), "entry:3".into()),
             ("item_depth_4".into(), "1".into()),
             ("item_target_4".into(), "_self".into()),
+            ("item_label_5".into(), "Grandchild".into()),
+            ("item_url_5".into(), "/deep".into()),
+            ("item_depth_5".into(), "2".into()),
+            ("item_target_5".into(), "_blank".into()),
         ]);
         let items = parse_items(&values, &entries);
         assert_eq!(items.len(), 3);
@@ -801,5 +826,8 @@ mod tests {
         assert_eq!(items[2].href, "/fallback");
         assert_eq!(items[2].children.len(), 1);
         assert_eq!(items[2].children[0].label, "Child");
+        assert_eq!(items[2].children[0].children.len(), 1);
+        assert_eq!(items[2].children[0].children[0].label, "Grandchild");
+        assert_eq!(items[2].children[0].children[0].target, "_blank");
     }
 }

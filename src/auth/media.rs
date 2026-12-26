@@ -7,6 +7,7 @@ use axum::{
     routing::{get, post},
 };
 use image::{ImageFormat, ImageReader, Limits};
+use serde::Serialize;
 use sqlx::{MySql, MySqlPool, Row, Transaction, mysql::MySqlRow};
 use std::{
     collections::{HashMap, HashSet},
@@ -14,12 +15,12 @@ use std::{
 };
 use tokio::sync::Semaphore;
 
-const MAX_FILE: usize = 10 * 1024 * 1024;
+pub(super) const MAX_FILE: usize = 10 * 1024 * 1024;
 const MAX_FILES: usize = 20;
 const MAX_BATCH: usize = 50 * 1024 * 1024;
 const MAX_ACCOUNT: u64 = 250 * 1024 * 1024;
 const PAGE_SIZE: u64 = 24;
-const ACCEPT: &str = ".png,.jpg,.jpeg,.webp,.gif,.pdf,.txt,.csv,.zip,.docx,.xlsx,.pptx";
+pub(super) const ACCEPT: &str = ".png,.jpg,.jpeg,.webp,.gif,.pdf,.txt,.csv,.zip,.docx,.xlsx,.pptx";
 const METADATA: &str = "SELECT m.id, CAST(m.public_key AS CHAR CHARACTER SET utf8mb4) AS public_key, m.filename, m.original_name, m.mime_type, m.byte_size, m.width, m.height, m.alt_text FROM media_assets m JOIN workspaces w ON w.id = m.workspace_id";
 static IMAGE_JOBS: Semaphore = Semaphore::const_new(2);
 type Values = HashMap<String, String>;
@@ -65,6 +66,7 @@ pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/media", get(library))
+        .route("/media/picker", get(picker))
         .route(
             "/media/upload",
             post(upload).layer(DefaultBodyLimit::max(MAX_BATCH + 131072)),
@@ -79,6 +81,7 @@ pub(super) fn routes() -> Router<AppState> {
             "/media/{id}/replace",
             post(replace_image).layer(DefaultBodyLimit::max(MAX_FILE + 16384)),
         )
+        .route("/media/delete", post(bulk_delete))
         .route("/media/{id}/delete", get(confirm_delete).post(delete))
         .route("/uploads/{key}/thumbnail", get(thumbnail))
         .route("/uploads/{key}/{filename}", get(download))
@@ -435,6 +438,34 @@ async fn process_upload(name: String, bytes: Vec<u8>) -> Result<Prepared, Respon
     .map_err(|message| failure(StatusCode::BAD_REQUEST, &message))
 }
 
+#[derive(Serialize)]
+struct UploadedAsset {
+    url: String,
+    name: String,
+    mime_type: &'static str,
+}
+
+fn upload_response(headers: &HeaderMap, assets: Vec<UploadedAsset>) -> Response {
+    let json = headers
+        .get(header::ACCEPT)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .split(',')
+                .any(|part| part.split(';').next().unwrap_or_default().trim() == "application/json")
+        });
+    if json {
+        (
+            StatusCode::CREATED,
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(serde_json::json!({ "assets": assets })),
+        )
+            .into_response()
+    } else {
+        web::redirect(headers, &format!("/media?uploaded={}", assets.len()))
+    }
+}
+
 async fn upload(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -455,7 +486,7 @@ async fn upload(
         let prepared = process_upload(original_name.clone(), bytes).await?;
         batch.push((original_name, prepared));
     }
-    let count = batch.len();
+    let mut uploaded = Vec::with_capacity(batch.len());
     let mut tx = database(state.pool.begin().await)?;
     database(
         sqlx::query("SELECT id FROM users WHERE id = ? FOR UPDATE")
@@ -482,16 +513,23 @@ async fn upload(
         ));
     }
     for (original_name, prepared) in batch {
+        let key = super::new_token();
+        let asset = UploadedAsset {
+            url: format!("/uploads/{key}/{}", prepared.filename),
+            name: original_name.clone(),
+            mime_type: prepared.mime,
+        };
         let result = database(sqlx::query("INSERT INTO media_assets (workspace_id, public_key, filename, original_name, mime_type, byte_size, width, height, alt_text, data, thumbnail, created_at, updated_at) SELECT id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP() FROM workspaces WHERE id = ? AND owner_id = ?")
-        .bind(super::new_token()).bind(&prepared.filename).bind(&original_name).bind(prepared.mime).bind(prepared.data.len() as u64)
+        .bind(key).bind(&prepared.filename).bind(&original_name).bind(prepared.mime).bind(prepared.data.len() as u64)
         .bind(prepared.width).bind(prepared.height).bind(alt).bind(prepared.data).bind(prepared.thumbnail)
         .bind(ctx.workspace_id).bind(ctx.user.id).execute(&mut *tx).await)?;
         if result.rows_affected() == 0 {
             return Err(failure(StatusCode::NOT_FOUND, "Workspace not found."));
         }
+        uploaded.push(asset);
     }
     database(tx.commit().await)?;
-    Ok(web::redirect(&headers, &format!("/media?uploaded={count}")))
+    Ok(upload_response(&headers, uploaded))
 }
 
 struct Asset {
@@ -626,8 +664,62 @@ fn asset_card(asset: &Asset) -> String {
     };
     let size = size_label(asset.size);
     format!(
-        r#"<article class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm"><a class="flex h-44 items-center justify-center bg-slate-50" href="/media/{id}" aria-label="Edit media: {name}">{preview}</a><div class="p-4"><a class="block truncate font-semibold text-[var(--ink)] hover:text-brand" href="/media/{id}" title="{name}">{name}</a><p class="mt-1 truncate text-xs text-slate-500">{size} · {kind}</p><div class="mt-4 flex items-center justify-between gap-3 text-sm"><a class="font-semibold" href="/media/{id}">Details &amp; URL</a><a class="text-red-700 hover:text-red-800" href="/media/{id}/delete">Delete</a></div></div></article>"#
+        r#"<article class="relative overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm"><label class="absolute left-3 top-3 z-10 grid size-7 cursor-pointer place-items-center rounded-md border border-slate-300 bg-white/95 has-checked:border-brand has-checked:bg-brand" title="Select {name}"><input class="peer sr-only" type="checkbox" name="media_{id}" value="1" data-media-check aria-label="Select {name}"><svg class="size-4 text-transparent peer-checked:text-white" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg></label><a class="flex h-44 items-center justify-center bg-slate-50" href="/media/{id}" aria-label="Edit media: {name}">{preview}</a><div class="p-4"><a class="block truncate font-semibold text-[var(--ink)] hover:text-brand" href="/media/{id}" title="{name}">{name}</a><p class="mt-1 truncate text-xs text-slate-500">{size} · {kind}</p><div class="mt-4 flex items-center justify-between gap-3 text-sm"><a class="font-semibold" href="/media/{id}">Details &amp; URL</a><a class="text-red-700 hover:text-red-800" href="/media/{id}/delete">Delete</a></div></div></article>"#
     )
+}
+
+async fn picker(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Values>,
+) -> PageResult {
+    let ctx = context(&state, &headers).await?;
+    if value(&query, "workspace_id").parse::<u64>().ok() != Some(ctx.workspace_id) {
+        return Err(failure(
+            StatusCode::CONFLICT,
+            "Your active workspace changed. Reopen the entry in the correct workspace.",
+        ));
+    }
+    let search = value(&query, "q").trim();
+    if search.chars().count() > 100 || search.chars().any(char::is_control) {
+        return Err(failure(StatusCode::BAD_REQUEST, "Use a shorter file name to search."));
+    }
+    let current = value(&query, "page")
+        .parse::<u64>()
+        .ok()
+        .filter(|page| (1..=10000).contains(page))
+        .unwrap_or(1);
+    let mut assets = database(
+        sqlx::query(&format!("{METADATA} WHERE m.workspace_id = ? AND w.owner_id = ? AND LOCATE(?, m.original_name) > 0 ORDER BY m.created_at DESC, m.id DESC LIMIT ? OFFSET ?"))
+            .bind(ctx.workspace_id)
+            .bind(ctx.user.id)
+            .bind(search)
+            .bind(PAGE_SIZE + 1)
+            .bind((current - 1) * PAGE_SIZE)
+            .fetch_all(&state.pool)
+            .await,
+    )?;
+    let more = assets.len() > PAGE_SIZE as usize;
+    assets.truncate(PAGE_SIZE as usize);
+    let assets: Vec<_> = assets
+        .into_iter()
+        .map(Asset::from_row)
+        .map(|asset| {
+            let thumbnail = asset.image().then(|| format!("/uploads/{}/thumbnail", asset.key));
+            serde_json::json!({
+                "url": asset.url(),
+                "name": asset.name,
+                "mime_type": asset.mime,
+                "size": size_label(asset.size),
+                "thumbnail_url": thumbnail,
+            })
+        })
+        .collect();
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({ "assets": assets, "page": current, "has_more": more })),
+    )
+        .into_response())
 }
 
 async fn library(
@@ -678,7 +770,12 @@ async fn library(
     {
         Some(1) => "File uploaded.".to_owned(),
         Some(count) => format!("{count} files uploaded."),
-        None if value(&query, "deleted") == "1" => "Media deleted.".to_owned(),
+        None if value(&query, "deleted").parse::<usize>().is_ok_and(|n| n > 0) => {
+            match value(&query, "deleted").parse::<usize>().unwrap() {
+                1 => "1 media file deleted.".to_owned(),
+                n => format!("{n} media files deleted."),
+            }
+        }
         None => String::new(),
     };
     let message = if notice.is_empty() {
@@ -694,8 +791,9 @@ async fn library(
     } else {
         upload
     };
+    let hidden = hidden(&ctx);
     let body = format!(
-        r#"<section class="w-full"><header class="mb-6 flex flex-wrap items-start justify-between gap-4"><div><h1>Media library</h1><p class="text-slate-500">Your workspace's images, documents, and useful little extras.</p></div><a class="inline-flex shrink-0 items-center gap-2 rounded-md bg-brand px-4 py-3 font-semibold text-white hover:bg-brand-dark hover:text-white" href="/media?upload=1" data-open-media-upload aria-controls="media-upload-dialog" aria-haspopup="dialog"><svg class="size-5" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Upload media</a></header>{message}{upload}<div class="mb-4 flex items-center justify-between gap-4"><h2 class="m-0 text-xl">Your media</h2><span class="text-sm text-slate-500">{total} files · Page {current} of {pages}</span></div><div class="grid grid-cols-1 gap-5 min-[500px]:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">{cards}</div><nav class="mt-6 flex gap-4" aria-label="Media pages">{pagination}</nav><script src="/assets/media.js" defer></script></section>"#
+        r#"<section class="w-full"><header class="mb-6 flex flex-wrap items-start justify-between gap-4"><div><h1>Media library</h1><p class="text-slate-500">Your workspace's images, documents, and useful little extras.</p></div><a class="inline-flex shrink-0 items-center gap-2 rounded-md bg-brand px-4 py-3 font-semibold text-white hover:bg-brand-dark hover:text-white" href="/media?upload=1" data-open-media-upload aria-controls="media-upload-dialog" aria-haspopup="dialog"><svg class="size-5" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Upload media</a></header>{message}{upload}<div class="mb-4 flex items-center justify-between gap-4"><h2 class="m-0 text-xl">Your media</h2><span class="text-sm text-slate-500">{total} files · Page {current} of {pages}</span></div><form method="post" action="/media/delete">{hidden}<div class="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3" data-media-bulk><label class="flex cursor-pointer items-center gap-2 text-sm font-semibold"><input class="size-4 accent-brand" type="checkbox" data-media-select-all>Select all</label><span class="text-sm text-slate-500" data-media-bulk-count></span><button class="ml-auto inline-flex items-center gap-2 rounded-md border border-red-200 bg-white px-3 py-2 text-sm font-semibold text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50" type="submit" data-media-bulk-delete disabled><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg>Delete selected</button></div><div class="grid grid-cols-1 gap-5 min-[500px]:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">{cards}</div></form><nav class="mt-6 flex gap-4" aria-label="Media pages">{pagination}</nav><script src="/assets/media.js" defer></script></section>"#
     );
     Ok(page(&state, &ctx, "Media", &body).await)
 }
@@ -965,6 +1063,57 @@ async fn delete(
     Ok(web::redirect(&headers, "/media?deleted=1"))
 }
 
+async fn bulk_delete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(values): Form<Values>,
+) -> PageResult {
+    let ctx = context(&state, &headers).await?;
+    verify(&state, &headers, &ctx, &values)?;
+    let mut ids: Vec<u64> = values
+        .keys()
+        .filter_map(|key| key.strip_prefix("media_")?.parse::<u64>().ok())
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids.truncate(200);
+    if ids.is_empty()
+        || values.keys().any(|key| {
+            !["csrf", "workspace_id", "confirm"].contains(&key.as_str())
+                && !key.starts_with("media_")
+        })
+    {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "Select media files to delete.",
+        ));
+    }
+    if value(&values, "confirm") != "delete" {
+        let count = ids.len();
+        let files = if count == 1 { "file" } else { "files" };
+        let boxes = ids
+            .iter()
+            .map(|id| format!(r#"<input type="hidden" name="media_{id}" value="1">"#))
+            .collect::<String>();
+        let hidden = hidden(&ctx);
+        let body = format!(
+            r#"<section class="w-full rounded-xl border border-slate-200 bg-white p-7"><h1>Delete {count} media {files}?</h1><p class="my-5 text-slate-600">Permanently delete the selected {files}? Their media URLs will stop working, including links already used in your content. This cannot be undone.</p><form method="post" action="/media/delete">{hidden}{boxes}<input type="hidden" name="confirm" value="delete"><div class="flex flex-wrap items-center gap-5"><button class="rounded-md bg-red-700 px-4 py-3 font-semibold text-white hover:bg-red-800" type="submit">Delete permanently</button><a href="/media">Cancel</a></div></form></section>"#
+        );
+        return Ok(page(&state, &ctx, "Delete media", &body).await);
+    }
+    let placeholders = std::iter::repeat_n("?", ids.len()).collect::<Vec<_>>().join(",");
+    let sql = format!("DELETE FROM media_assets WHERE workspace_id = ? AND id IN ({placeholders})");
+    let mut query = sqlx::query(&sql).bind(ctx.workspace_id);
+    for id in &ids {
+        query = query.bind(id);
+    }
+    let result = database(query.execute(&state.pool).await)?;
+    Ok(web::redirect(
+        &headers,
+        &format!("/media?deleted={}", result.rows_affected()),
+    ))
+}
+
 fn valid_key(key: &str) -> bool {
     key.len() == 64
         && key
@@ -1067,6 +1216,33 @@ mod tests {
                 .await
                 .unwrap(),
         )
+    }
+
+    #[tokio::test]
+    async fn upload_responses_support_inline_uploads_without_changing_library_redirects() {
+        let assets = || {
+            vec![UploadedAsset {
+                url: format!("/uploads/{}/cover.png", "a".repeat(64)),
+                name: "Cover & photo.png".into(),
+                mime_type: "image/png",
+            }]
+        };
+        let mut headers = HeaderMap::new();
+        let response = upload_response(&headers, assets());
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(response.headers()[header::LOCATION], "/media?uploaded=1");
+
+        headers.insert(header::ACCEPT, "application/json".parse().unwrap());
+        let response = upload_response(&headers, assets());
+        assert_eq!(response.status(), StatusCode::CREATED);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+        let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["assets"].as_array().unwrap().len(), 1);
+        assert_eq!(json["assets"][0]["name"], "Cover & photo.png");
+        assert_eq!(json["assets"][0]["url"], assets()[0].url);
+        assert_eq!(json["assets"][0]["mime_type"], "image/png");
     }
 
     #[test]
@@ -1938,6 +2114,28 @@ mod tests {
         assert_eq!(row.get::<String, _>("alt_text"), "Blue sky");
         let url = format!("/uploads/{key}/{}", row.get::<String, _>("filename"));
         let thumb = format!("/uploads/{key}/thumbnail");
+        let picker_url = format!("/media/picker?workspace_id={site}&q=Summer");
+        let (status, _, bytes) = request(&app, "GET", &picker_url, vec![], &cookies, "").await;
+        assert_eq!(status, StatusCode::OK);
+        let picker: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(picker["assets"].as_array().unwrap().len(), 1);
+        assert_eq!(picker["assets"][0]["url"], url);
+        assert_eq!(picker["assets"][0]["thumbnail_url"], thumb);
+        assert_eq!(picker["has_more"], false);
+        assert_eq!(
+            request(&app, "GET", &picker_url, vec![], &bob_cookies, "").await.0,
+            StatusCode::CONFLICT
+        );
+        let (_, _, bytes) = request(
+            &app, "GET", &format!("/media/picker?workspace_id={bob_site}"), vec![], &bob_cookies, "",
+        ).await;
+        let picker: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(picker["assets"].as_array().unwrap().is_empty());
+        let (_, _, bytes) = request(
+            &app, "GET", &format!("/media/picker?workspace_id={site}&q=%25"), vec![], &cookies, "",
+        ).await;
+        let picker: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(picker["assets"].as_array().unwrap().is_empty());
         let (status, headers, bytes) = request(&app, "GET", &url, vec![], "", "").await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(bytes, png);
