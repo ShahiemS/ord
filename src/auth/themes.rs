@@ -274,23 +274,32 @@ pub(super) struct Entry {
 pub(super) struct CollectionQuery {
     pub(super) slug: String,
     pub(super) alphabetical: bool,
+    pub(super) limit: u8,
 }
 
 impl CollectionQuery {
     fn parse(name: &str) -> Option<Self> {
         let mut parts = name.strip_prefix("collection:")?.split_whitespace();
         let slug = parts.next()?;
-        let alphabetical = match parts.next() {
-            None => false,
-            Some("sort:title") => true,
-            Some(_) => return None,
-        };
-        if parts.next().is_some() {
-            return None;
+        let mut alphabetical = false;
+        let mut limit = 50;
+        for option in parts {
+            if option == "sort:title" && !alphabetical {
+                alphabetical = true;
+            } else if let Some(value) = option.strip_prefix("limit:") {
+                let parsed = value.parse::<u8>().ok()?;
+                if parsed == 0 || parsed > 50 || limit != 50 {
+                    return None;
+                }
+                limit = parsed;
+            } else {
+                return None;
+            }
         }
         Some(Self {
             slug: slug.into(),
             alphabetical,
+            limit,
         })
     }
 
@@ -756,7 +765,7 @@ async fn show(
     let body = format!(
         r#"<section class="dashboard menu-overview">
 <div class="menu-overview-heading"><div><p class="eyebrow">THEME</p><h1>{name}{badge}</h1><p class="menu-overview-description"><code>{path}</code></p></div><div class="menu-overview-actions"><a class="collection-secondary-action" href="/ord-manage/customizer">Customizer</a>{activate}</div></div>{notice}
-<div class="menu-overview-layout"><div class="menu-editor-main"><section class="card"><h2>Files</h2><ul class="content-fields">{files}</ul><p class="field-hint mt-4">Edit these files on disk to change the theme. Templates support <code>{{{{title}}}}</code>, <code>{{{{site_title}}}}</code>, <code>{{{{content}}}}</code>, <code>{{{{header}}}}</code>, <code>{{{{footer}}}}</code>, <code>{{{{stylesheet}}}}</code>, <code>{{{{language}}}}</code>, <code>{{{{slug}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{domain}}}}</code>, <code>{{{{robots}}}}</code>, and <code>{{{{field:key}}}}</code>. Render menus with <code>{{{{menu:slug}}}}</code>, loop sibling published entries with <code>{{{{#each entries}}}}…{{{{/each}}}}</code>. Rich text fields render their saved HTML through <code>{{{{field:key}}}}</code>. Site values from the <a href="/ord-manage/customizer">Customizer</a> render with <code>{{{{site:key}}}}</code>, such as <code>{{{{site:logo}}}}</code>.</p>{used_by}</section></div>
+<div class="menu-overview-layout"><div class="menu-editor-main"><section class="card"><h2>Files</h2><ul class="content-fields">{files}</ul><p class="field-hint mt-4">Edit these files on disk to change the theme. Templates support <code>{{{{title}}}}</code>, <code>{{{{site_title}}}}</code>, <code>{{{{content}}}}</code>, <code>{{{{header}}}}</code>, <code>{{{{footer}}}}</code>, <code>{{{{stylesheet}}}}</code>, <code>{{{{language}}}}</code>, <code>{{{{slug}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{domain}}}}</code>, <code>{{{{robots}}}}</code>, and <code>{{{{field:key}}}}</code>. Render menus with <code>{{{{menu:slug}}}}</code>, loop sibling published entries with <code>{{{{#each entries}}}}…{{{{/each}}}}</code>, or a collection with <code>{{{{#each collection:slug}}}}…{{{{/each}}}}</code>. Add <code>sort:title</code> or <code>limit:3</code> inside the opening tag to sort or shorten the list. Rich text fields render their saved HTML through <code>{{{{field:key}}}}</code>. Site values from the <a href="/ord-manage/customizer">Customizer</a> render with <code>{{{{site:key}}}}</code>, such as <code>{{{{site:logo}}}}</code>.</p>{used_by}</section></div>
 <aside class="card menu-overview-theme" aria-labelledby="theme-rename-heading"><span class="menu-overview-theme-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg></span><h2 id="theme-rename-heading">Rename theme</h2><p>Shown in the theme list. Saved as the “Theme Name” header in <code>style.css</code>.</p><form method="post" action="/ord-manage/themes/{slug_escaped}/rename">{hidden}<label for="theme-name">Name</label><input id="theme-name" name="name" value="{name}" maxlength="80" required><button class="site-action mt-4" type="submit">Rename theme</button></form></aside></div></section>"#
     );
     Ok(page(&state, &headers, &ctx, "Theme", &body, StatusCode::OK).await)
@@ -1068,17 +1077,26 @@ mod tests {
     }
 
     #[test]
-    fn collection_sorting_is_optional_and_uses_fixed_sql() {
+    fn collection_sorting_and_limits_are_optional_and_use_fixed_sql() {
         let recent = CollectionQuery::parse("collection:city").unwrap();
         let alphabetical = CollectionQuery::parse("collection:city sort:title").unwrap();
+        let limited = CollectionQuery::parse("collection:city limit:3 sort:title").unwrap();
         assert_eq!(recent.slug, "city");
         assert_eq!(alphabetical.slug, "city");
+        assert_eq!(limited.slug, "city");
+        assert_eq!(recent.limit, 50);
+        assert_eq!(alphabetical.limit, 50);
+        assert_eq!(limited.limit, 3);
         assert_eq!(recent.order_by(), "e.updated_at DESC, e.id DESC");
         assert_eq!(alphabetical.order_by(), "e.title ASC, e.id ASC");
         for invalid in [
             "collection:",
             "collection:city sort:invalid",
             "collection:city sort:title extra",
+            "collection:city limit:0",
+            "collection:city limit:51",
+            "collection:city limit:abc",
+            "collection:city limit:3 limit:4",
         ] {
             assert!(CollectionQuery::parse(invalid).is_none());
         }
