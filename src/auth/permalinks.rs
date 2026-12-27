@@ -527,6 +527,47 @@ fn base_url(state: &AppState, headers: &HeaderMap) -> String {
     format!("{scheme}://{host}")
 }
 
+/// Only published, routable ancestors belong in a breadcrumb trail.
+async fn schema_breadcrumbs(
+    pool: &MySqlPool,
+    workspace_id: u64,
+    path: &str,
+    title: &str,
+) -> Vec<serde_json::Value> {
+    let rows = sqlx::query(&crate::db::sql(
+        "SELECT e.id, e.title, e.slug, t.permalink_pattern, w.homepage_entry_id FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE t.workspace_id = ? AND e.status = 'published' AND (e.id = w.homepage_entry_id OR LOCATE(CONCAT(REPLACE(t.permalink_pattern, '{slug}', e.slug), '/'), ?) = 1)",
+    ))
+    .bind(workspace_id)
+    .bind(path)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let mut ancestors = rows
+        .into_iter()
+        .filter_map(|row| {
+            let is_home = row.get::<Option<u64>, _>("homepage_entry_id")
+                == Some(row.get::<u64, _>("id"));
+            let url = if is_home {
+                "/".to_owned()
+            } else {
+                let pattern = row.get::<Option<String>, _>("permalink_pattern")?;
+                pattern.replace("{slug}", row.get::<&str, _>("slug"))
+            };
+            if url == path || !path.starts_with(&url) || url.is_empty() {
+                return None;
+            }
+            Some((url, row.get::<String, _>("title")))
+        })
+        .collect::<Vec<_>>();
+    ancestors.sort_by_key(|(url, _)| url.len());
+    let mut breadcrumbs = ancestors
+        .into_iter()
+        .map(|(url, name)| serde_json::json!({"url": url, "name": name}))
+        .collect::<Vec<_>>();
+    breadcrumbs.push(serde_json::json!({"url": path, "name": title}));
+    breadcrumbs
+}
+
 async fn public_entry(
     pool: &MySqlPool,
     workspace_id: u64,
@@ -548,7 +589,7 @@ async fn public_entry(
         let Some(entry_id) = homepage else {
             return not_found();
         };
-        let row = match sqlx::query(&crate::db::sql("SELECT e.id AS entry_id, e.title, CAST(e.data AS CHAR) AS data, e.slug, t.id AS collection_id, t.theme AS collection_theme, t.permalink_pattern, w.site_title, w.site_language, w.noindex, w.domain FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE e.id = ? AND t.workspace_id = ? AND e.status = 'published'"))
+        let row = match sqlx::query(&crate::db::sql("SELECT e.id AS entry_id, e.title, CAST(e.data AS CHAR) AS data, e.slug, DATE_FORMAT(e.created_at, '%Y-%m-%dT%H:%i:%sZ') AS created, DATE_FORMAT(e.updated_at, '%Y-%m-%dT%H:%i:%sZ') AS updated, t.id AS collection_id, t.theme AS collection_theme, t.permalink_pattern, w.site_title, w.site_language, w.noindex, w.domain FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE e.id = ? AND t.workspace_id = ? AND e.status = 'published'"))
             .bind(entry_id).bind(workspace_id).fetch_optional(pool).await {
             Ok(Some(row)) => row,
             Ok(None) => return not_found(),
@@ -562,7 +603,7 @@ async fn public_entry(
         let Some((pattern, slug)) = split_path(path) else {
             return not_found();
         };
-        let row = match sqlx::query(&crate::db::sql("SELECT e.id AS entry_id, e.title, CAST(e.data AS CHAR) AS data, e.slug, t.id AS collection_id, t.theme AS collection_theme, w.site_title, w.site_language, w.noindex, w.domain FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE w.id = ? AND t.permalink_pattern = ? AND e.slug = ? AND e.status = 'published'"))
+        let row = match sqlx::query(&crate::db::sql("SELECT e.id AS entry_id, e.title, CAST(e.data AS CHAR) AS data, e.slug, DATE_FORMAT(e.created_at, '%Y-%m-%dT%H:%i:%sZ') AS created, DATE_FORMAT(e.updated_at, '%Y-%m-%dT%H:%i:%sZ') AS updated, t.id AS collection_id, t.theme AS collection_theme, w.site_title, w.site_language, w.noindex, w.domain FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE w.id = ? AND t.permalink_pattern = ? AND e.slug = ? AND e.status = 'published'"))
             .bind(workspace_id).bind(&pattern).bind(slug).fetch_optional(pool).await {
             Ok(Some(row)) => row,
             Ok(None) => return not_found(),
@@ -719,6 +760,7 @@ async fn public_entry(
         )
     };
     let page = {
+        let breadcrumbs = schema_breadcrumbs(pool, workspace_id, path, &title_raw).await;
         let meta = serde_json::json!({
             "title": title_raw,
             "slug": row.get::<&str, _>("slug"),
@@ -726,6 +768,10 @@ async fn public_entry(
             "domain": row.get::<&str, _>("domain"),
             "base_url": base_url,
             "site_title": row.get::<&str, _>("site_title"),
+            "language": row.get::<&str, _>("site_language"),
+            "created": row.get::<&str, _>("created"),
+            "updated": row.get::<&str, _>("updated"),
+            "breadcrumbs": breadcrumbs,
             "fields": values,
         });
         let head = super::plugins::hook_html(pool, workspace_id, "theme.head", &meta).await;

@@ -29,6 +29,10 @@ url = "/ord-manage/plugins/ord-seo/settings?tab=robots"
 label = "Local"
 url = "/ord-manage/plugins/ord-seo/settings?tab=local"
 
+[[nav.children]]
+label = "Structured data"
+url = "/ord-manage/plugins/ord-seo/settings?tab=structured%20data"
+
 [[settings.fields]]
 key = "default_description"
 label = "Default description"
@@ -247,3 +251,46 @@ kind = "media"
 section = "Local"
 group = "Business image"
 group_hint = "Add a representative photo of your business."
+
+[[settings.fields]]
+key = "schema_enabled"
+label = "Enable website and page schemas"
+kind = "boolean"
+section = "Structured data"
+group = "Website & pages"
+group_hint = "Linked WebSite, WebPage, publisher, breadcrumb and image data for search engines."
+hint = "Breadcrumbs use published parent pages. ImageObject is added when a suitable image is available."
+
+[[settings.fields]]
+key = "schema_site_name"
+label = "Website name"
+kind = "text"
+section = "Structured data"
+group = "Website & pages"
+hint = "Leave empty to use the workspace site title."
+
+[[settings.fields]]
+key = "schema_publisher_type"
+label = "Publisher type"
+kind = "select"
+section = "Structured data"
+group = "Publisher"
+group_hint = "The organization or person responsible for this website."
+options = ["Organization", "Person"]
+hint = "Defaults to Organization. An enabled LocalBusiness is reused as the organization."
+
+[[settings.fields]]
+key = "schema_publisher_name"
+label = "Organization or person name"
+kind = "text"
+section = "Structured data"
+group = "Publisher"
+hint = "Organization defaults to the business or site name. Enter the person's actual name when choosing Person."
+
+[[settings.fields]]
+key = "schema_publisher_image"
+label = "Publisher logo or photo"
+kind = "media"
+section = "Structured data"
+group = "Publisher"
+hint = "An organization logo or a person's profile photo. Added as a linked ImageObject."

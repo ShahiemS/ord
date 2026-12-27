@@ -125,6 +125,8 @@ impl WasmPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{Value, json};
+    use std::collections::HashSet;
 
     fn module(source: &str) -> WasmPlugin {
         WasmPlugin {
@@ -204,5 +206,141 @@ mod tests {
             )
             .expect("fn_word_count");
         assert_eq!(words, "3");
+    }
+
+    fn schema_input(settings: Value) -> Value {
+        json!({
+            "plugin": "ord-seo",
+            "settings": settings,
+            "data": {
+                "domain": "example.test",
+                "base_url": "http://127.0.0.1:18765",
+                "url": "/news/hello",
+                "title": "Hello </script><script>alert(1)</script>",
+                "site_title": "Example",
+                "language": "nl",
+                "created": "2026-01-02T09:00:00Z",
+                "updated": "2026-02-03T10:30:00Z",
+                "fields": {"featured_image": "/uploads/shared.png"},
+                "breadcrumbs": [
+                    {"url": "/", "name": "Home"},
+                    {"url": "/news/hello", "name": "Hello"}
+                ],
+            },
+        })
+    }
+
+    fn example_head(input: &Value) -> String {
+        let plugin = load(Path::new("plugins/ord-seo/plugin.wasm"))
+            .expect("the installed example plugin should compile");
+        let output = plugin.call("theme.head", &input.to_string()).expect("theme.head");
+        serde_json::from_str::<Value>(&output).unwrap()["html"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    fn graph_from_head(html: &str) -> Value {
+        let script = html
+            .split_once(r#"<script type="application/ld+json">"#)
+            .expect("JSON-LD script")
+            .1
+            .split_once("</script>")
+            .unwrap()
+            .0;
+        serde_json::from_str(script).expect("valid, script-safe JSON-LD")
+    }
+
+    #[test]
+    fn schema_graph_links_nodes_and_merges_the_local_organization() {
+        let input = schema_input(json!({
+            "schema_enabled": "true",
+            "local_enabled": "true",
+            "local_type": "Restaurant",
+            "local_name": "Example restaurant",
+            "schema_site_name": "Example website",
+            "schema_publisher_image": "/uploads/shared.png",
+        }));
+        let html = example_head(&input);
+        let graph = graph_from_head(&html);
+        assert_eq!(graph["@context"], "https://schema.org");
+        let nodes = graph["@graph"].as_array().unwrap();
+        let ids = nodes.iter().map(|node| node["@id"].as_str().unwrap()).collect::<HashSet<_>>();
+        assert_eq!(ids.len(), nodes.len(), "node identifiers must be unique");
+        assert_eq!(nodes.iter().filter(|n| n["@type"] == "ImageObject").count(), 1);
+        let organization = nodes.iter().find(|n| n["@id"] == "https://example.test/#organization").unwrap();
+        assert_eq!(organization["@type"], json!(["Organization", "Restaurant"]));
+        let site = nodes.iter().find(|n| n["@type"] == "WebSite").unwrap();
+        assert_eq!(site["name"], "Example website");
+        assert_eq!(site["publisher"]["@id"], organization["@id"]);
+        let page = nodes.iter().find(|n| n["@type"] == "WebPage").unwrap();
+        assert_eq!(page["url"], "https://example.test/news/hello");
+        assert_eq!(page["dateModified"], input["data"]["updated"]);
+        assert_eq!(page["inLanguage"], "nl");
+        assert_eq!(page["primaryImageOfPage"], organization["logo"]);
+        assert_eq!(page["name"], input["data"]["title"]);
+        assert!(!html.contains("<script>alert(1)"));
+        assert!(html.contains(r"\u003c/script\u003e"));
+        let breadcrumbs = nodes.iter().find(|n| n["@type"] == "BreadcrumbList").unwrap();
+        assert_eq!(breadcrumbs["itemListElement"][1]["position"], 2);
+        assert_eq!(breadcrumbs["itemListElement"][0]["item"], "https://example.test/");
+        fn check_refs(value: &Value, ids: &HashSet<&str>) {
+            match value {
+                Value::Object(map) => {
+                    if map.len() == 1 && let Some(id) = map.get("@id").and_then(Value::as_str) {
+                        assert!(ids.contains(id), "unresolved reference: {id}");
+                    }
+                    for value in map.values() { check_refs(value, ids); }
+                }
+                Value::Array(values) => for value in values { check_refs(value, ids); },
+                _ => {}
+            }
+        }
+        check_refs(&graph, &ids);
+    }
+
+    #[test]
+    fn person_publisher_keeps_the_local_business_and_hours_separate() {
+        let input = schema_input(json!({
+            "schema_enabled": "true",
+            "schema_publisher_type": "Person",
+            "schema_publisher_name": "Ada Example",
+            "local_enabled": "true",
+            "local_type": "Dentist",
+            "local_name": "Example practice",
+            "local_hours_mo": "22:00-02:00",
+        }));
+        let graph = graph_from_head(&example_head(&input));
+        let nodes = graph["@graph"].as_array().unwrap();
+        let person = nodes.iter().find(|n| n["@type"] == "Person").unwrap();
+        assert_eq!(person["name"], "Ada Example");
+        let business = nodes.iter().find(|n| n["@type"] == "Dentist").unwrap();
+        assert_ne!(person["@id"], business["@id"]);
+        assert_eq!(business["name"], "Example practice");
+        assert_eq!(business["openingHoursSpecification"][0]["closes"], "02:00");
+        let page = nodes.iter().find(|n| n["@type"] == "WebPage").unwrap();
+        assert_eq!(page["publisher"]["@id"], person["@id"]);
+    }
+
+    #[test]
+    fn schemas_omit_disabled_or_unavailable_data() {
+        let mut input = schema_input(json!({}));
+        assert!(!example_head(&input).contains("application/ld+json"));
+        input["settings"] = json!({
+            "schema_enabled": "true",
+            "schema_publisher_type": "Person",
+            "schema_publisher_image": "javascript:alert(1)",
+        });
+        input["data"]["fields"] = json!({"document": "/uploads/manual.pdf"});
+        input["data"]["breadcrumbs"] = json!([{"name": "Current page", "url": "/news/hello"}]);
+        let graph = graph_from_head(&example_head(&input));
+        let nodes = graph["@graph"].as_array().unwrap();
+        assert_eq!(nodes.len(), 2, "only website and page have sufficient data");
+        assert!(nodes.iter().all(|n| n["publisher"].is_null()));
+        input["settings"] = json!({"local_enabled": "true"});
+        let graph = graph_from_head(&example_head(&input));
+        let nodes = graph["@graph"].as_array().unwrap();
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0]["@type"], "LocalBusiness");
     }
 }

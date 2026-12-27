@@ -1098,7 +1098,7 @@ async fn settings(
             sections.push(&field.section);
         }
     }
-    sections.truncate(5);
+    sections.truncate(8);
     let mut view_links = String::new();
     for (hook, path) in [("sitemap", "/sitemap.xml"), ("robots", "/robots.txt")] {
         if plugin.hooks.contains(&hook) {
@@ -1132,6 +1132,8 @@ async fn settings(
             let tab = if section.is_empty() { "General" } else { section };
             let icon = if tab.eq_ignore_ascii_case("social") {
                 r#"<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 10.5 6.8-4M8.6 13.5l6.8 4"/>"#
+            } else if tab.eq_ignore_ascii_case("structured data") {
+                r#"<path d="m7 6-6 6 6 6m10-12 6 6-6 6M14 4l-4 16"/>"#
             } else {
                 r#"<path d="M4 7h9m4 0h3M4 17h3m4 0h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>"#
             };

@@ -1,7 +1,7 @@
 # Ord SEO — example plugin
 
 Adds per-entry meta title, meta description and OG image fields, plus
-keywords, Open Graph and Twitter Card tags to public pages. Includes a
+Open Graph, Twitter Card tags and linked JSON-LD to public pages. Includes a
 sidebar link, a dashboard widget, and a `{{plugin:word_count}}` template
 variable.
 
@@ -16,8 +16,30 @@ Per-entry fields (all optional, shown on every entry form):
 
 Workspace settings: default description, Twitter handle, a default OG
 image, an XML sitemap toggle with per-collection include/exclude, and a
-robots.txt toggle with optional custom rules — grouped into General,
-Social, Sitemap and Robots tabs via `section`.
+robots.txt toggle with optional custom rules, LocalBusiness details and
+site-wide structured data. Settings use General, Social, Sitemap, Robots,
+Local and Structured data tabs via `section`.
+
+## Structured data
+
+Enable **website and page schemas** in the Structured data tab to emit a
+single schema.org `@graph`:
+
+- `WebSite`: website name (defaults to site title), URL, language and publisher.
+- `WebPage`: current canonical URL, title, description, saved creation/update
+  dates, website reference and primary image when available.
+- `Organization` or `Person`: choose the publisher type, name and logo/photo.
+  An organization defaults to the business/site name; a person requires an
+  explicit name. An enabled LocalBusiness shares the organization node
+  instead of generating a duplicate identity.
+- `BreadcrumbList`: uses published homepage/ancestor entries and the current
+  page. No trail is emitted without a real parent; collection prefixes are
+  not assumed to be published landing pages.
+- `ImageObject`: images use absolute canonical-domain URLs and are linked
+  from the publisher, page or LocalBusiness. Reused images are deduplicated.
+
+LocalBusiness can still be enabled independently. All nodes use stable `@id`
+references, and JSON-LD is escaped for safe embedding in an HTML script.
 
 ## Build the WASM module
 

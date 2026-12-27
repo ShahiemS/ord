@@ -454,11 +454,6 @@ fn dashboard_sidebar(
     } else {
         ""
     };
-    let account_active = if section == "My account" {
-        " active"
-    } else {
-        ""
-    };
     let sites = matches!(
         section,
         "Workspaces" | "Add workspace" | "Edit workspace" | "Workspace settings"
@@ -466,11 +461,6 @@ fn dashboard_sidebar(
     let sites_active = if sites { " active" } else { "" };
     let sites_current = if sites { " aria-current=\"page\"" } else { "" };
     let dashboard_current = if section == "Dashboard" {
-        " aria-current=\"page\""
-    } else {
-        ""
-    };
-    let account_current = if section == "My account" {
         " aria-current=\"page\""
     } else {
         ""
@@ -492,8 +482,8 @@ fn dashboard_sidebar(
         });
     let site_name = escape(site_name);
     let dashboard_icon = sidebar_icon("M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z");
-    let account_icon =
-        sidebar_icon("M20 21v-2a6 6 0 0 0-6-6h-4a6 6 0 0 0-6 6v2M16 6a4 4 0 1 1-8 0 4 4 0 0 1 8 0");
+    let settings_icon =
+        sidebar_icon("M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2");
     let mut upcoming = String::new();
     for (label, path) in [
         (
@@ -603,8 +593,8 @@ fn dashboard_sidebar(
         r##"<aside id="dashboard-sidebar" class="workspace-sidebar" aria-label="Workspace sidebar">
 <div class="workspace-brand"><a href="/ord-manage/" aria-label="ORD dashboard"><img src="/assets/ord-logo.webp" width="124" height="42" alt="ORD"></a><button class="sidebar-close" type="button" data-sidebar-close aria-label="Close navigation">{}</button></div>
 <a class="workspace-switcher" href="/ord-manage/workspaces" title="Switch workspace"><span class="workspace-avatar">O</span><div><strong class="block text-white">{site_name}</strong><span>{site_subtext}</span></div></a>
-<nav aria-label="Main navigation"><p class="workspace-nav-label">Workspace</p><a class="workspace-nav-item{dashboard_active}" href="/ord-manage/"{dashboard_current}>{dashboard_icon}<span>Dashboard</span></a><a class="workspace-nav-item{account_active}" href="/ord-manage/account"{account_current}>{account_icon}<span>My account</span></a><a class="workspace-nav-item{sites_active}" href="/ord-manage/workspaces"{sites_current}>{dashboard_icon}<span>Workspaces</span></a><a class="workspace-nav-item{types_active}" href="/ord-manage/content-types"{types_current}>{content_icon}<span>Content types</span></a>{collection_links}<p class="workspace-nav-label mt-7">Manage website</p><a class="workspace-nav-item{media_active}" href="/ord-manage/media"{media_current}>{media_icon}<span>Media</span></a><a class="workspace-nav-item{themes_active}" href="/ord-manage/themes"{themes_current}>{themes_icon}<span>Themes</span></a><a class="workspace-nav-item{customizer_active}" href="/ord-manage/customizer"{customizer_current}>{customizer_icon}<span>Customizer</span></a><a class="workspace-nav-item{menus_active}" href="/ord-manage/menus"{menus_current}>{menus_icon}<span>Menus</span></a><a class="workspace-nav-item{plugins_active}" href="/ord-manage/plugins"{plugins_current}>{plugins_icon}<span>Plugins</span></a>{plugin_links}{upcoming}</nav>
-<div class="workspace-sidebar-bottom"><a class="workspace-user" href="/ord-manage/account"><span class="workspace-avatar">{initial}</span><span><strong>{username}</strong><small>{email}</small></span></a>
+<nav aria-label="Main navigation"><p class="workspace-nav-label">Workspace</p><a class="workspace-nav-item{dashboard_active}" href="/ord-manage/"{dashboard_current}>{dashboard_icon}<span>Dashboard</span></a><a class="workspace-nav-item{sites_active}" href="/ord-manage/workspaces"{sites_current}>{dashboard_icon}<span>Workspaces</span></a><a class="workspace-nav-item{types_active}" href="/ord-manage/content-types"{types_current}>{content_icon}<span>Content types</span></a>{collection_links}<p class="workspace-nav-label mt-7">Manage website</p><a class="workspace-nav-item{media_active}" href="/ord-manage/media"{media_current}>{media_icon}<span>Media</span></a><a class="workspace-nav-item{themes_active}" href="/ord-manage/themes"{themes_current}>{themes_icon}<span>Themes</span></a><a class="workspace-nav-item{customizer_active}" href="/ord-manage/customizer"{customizer_current}>{customizer_icon}<span>Customizer</span></a><a class="workspace-nav-item{menus_active}" href="/ord-manage/menus"{menus_current}>{menus_icon}<span>Menus</span></a><a class="workspace-nav-item{plugins_active}" href="/ord-manage/plugins"{plugins_current}>{plugins_icon}<span>Plugins</span></a>{plugin_links}{upcoming}</nav>
+<div class="workspace-sidebar-bottom"><a class="workspace-user" href="/ord-manage/account" title="Account settings"><span class="workspace-avatar">{initial}</span><span><strong>{username}</strong><small>{email}</small></span>{settings_icon}</a>
 <form method="post" action="/ord-manage/logout" hx-post="/ord-manage/logout" hx-target="#logout-message" hx-disabled-elt="find button"><input type="hidden" name="csrf" value="{token}"><button class="workspace-nav-item sidebar-signout" type="submit">{}<span>Sign out</span></button><div id="logout-message" role="status"></div></form>
 </div>
 </aside>"##,
@@ -1422,9 +1412,10 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains("name=\"current_password\""));
         assert!(body.contains("name=\"new_password\""));
-        assert!(body.contains(
-            "class=\"workspace-nav-item active\" href=\"/ord-manage/account\" aria-current=\"page\""
-        ));
+        assert!(body.contains("class=\"workspace-user\" href=\"/ord-manage/account\""));
+        assert!(
+            !body.contains("class=\"workspace-nav-item active\" href=\"/ord-manage/account\"")
+        );
         assert!(
             !dashboard_sidebar(
                 &User {
