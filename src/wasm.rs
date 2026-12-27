@@ -417,4 +417,36 @@ mod tests {
         input["data"]["title"] = json!("");
         assert!(!example_head(&input).contains("application/ld+json"));
     }
+
+    #[test]
+    fn llms_file_is_opt_in_and_supports_generated_and_custom_markdown() {
+        let plugin = load(Path::new("plugins/ord-seo/plugin.wasm")).unwrap();
+        let mut input = json!({
+            "settings": {},
+            "data": {
+                "site_title": "Example",
+                "domain": "https://example.test",
+                "entries": [{"title": "A [page]", "url": "https://example.test/page"}],
+            },
+        });
+        assert_eq!(plugin.call("llms", &input.to_string()), Some(String::new()));
+        input["settings"] = json!({"llms_enabled": "true", "sitemap_enabled": "true"});
+        let output = plugin.call("llms", &input.to_string()).unwrap();
+        let value: Value = serde_json::from_str(&output).unwrap();
+        let text = value["text"].as_str().unwrap();
+        assert!(text.starts_with("# Example\n"));
+        assert!(text.contains(r"[A \[page\]](https://example.test/page)"));
+        assert!(text.contains("https://example.test/sitemap.xml"));
+        input["data"]["entries"] = json!((0..100).map(|i| json!({
+            "title": format!("Published page {i}"),
+            "url": format!("https://example.test/page-{i}"),
+        })).collect::<Vec<_>>());
+        let output = plugin.call("llms", &input.to_string()).expect("100-page guide fits production limits");
+        let value: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(value["text"].as_str().unwrap().matches("https://example.test/page-").count(), 100);
+        input["settings"]["llms_content"] = json!("# Custom\n\nMy guide");
+        let output = plugin.call("llms", &input.to_string()).unwrap();
+        let value: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(value["text"], "# Custom\n\nMy guide\n");
+    }
 }

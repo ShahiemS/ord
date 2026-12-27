@@ -48,6 +48,17 @@ parent page for that eligibility. Collection prefixes are not assumed to
 be published landing pages. The switch adds JSON-LD only, not a visible
 breadcrumb bar, and starts off until explicitly enabled.
 
+## llms.txt
+
+The **LLMs** tab enables `/llms.txt` (also `/sites/{workspace_id}/llms.txt`
+for preview). Leave Custom Markdown empty to generate a guide using the site
+title, default description, up to 100 published pages and enabled sitemap,
+or provide a complete custom Markdown body. Disabled files return 404.
+The `llms` plugin hook returns `{"text": "..."}`; the host serves it as
+`text/plain; charset=utf-8`. This optional convention does not enforce
+crawler access or guarantee AI indexing. Plugin settings allow up to 64
+fields; entry fields retain their 32-field limit.
+
 ## Build the WASM module
 
 ```bash

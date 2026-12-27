@@ -30,6 +30,7 @@ const HOOKS: &[&str] = &[
     "admin.dashboard",
     "sitemap",
     "robots",
+    "llms",
 ];
 
 pub(super) fn dir() -> PathBuf {
@@ -163,7 +164,7 @@ fn load_plugin(path: &std::path::Path) -> Option<Plugin> {
         return None;
     }
     let valid_fields = |fields: &Vec<FieldDecl>, settings: bool| {
-        fields.len() <= 32
+        fields.len() <= (if settings { 64 } else { 32 })
             && fields.iter().all(|field| {
                 (1..=60).contains(&field.key.len())
                     && field
@@ -412,6 +413,22 @@ pub(super) async fn robots_txt(
             if let Some(text) = text.filter(|text| !text.trim().is_empty()) {
                 return Some(text.to_owned());
             }
+        }
+    }
+    None
+}
+
+pub(super) async fn llms_txt(
+    pool: &MySqlPool,
+    workspace_id: u64,
+    data: &serde_json::Value,
+) -> Option<String> {
+    for (plugin, settings) in active(pool, workspace_id).await {
+        if let Some(output) = invoke(&plugin, &settings, "llms", data)
+            && let Some(text) = output.get("text").and_then(|value| value.as_str())
+            && !text.trim().is_empty()
+        {
+            return Some(text.to_owned());
         }
     }
     None
@@ -1102,7 +1119,7 @@ async fn settings(
     }
     sections.truncate(8);
     let mut view_links = String::new();
-    for (hook, path) in [("sitemap", "/sitemap.xml"), ("robots", "/robots.txt")] {
+    for (hook, path) in [("sitemap", "/sitemap.xml"), ("robots", "/robots.txt"), ("llms", "/llms.txt")] {
         if plugin.hooks.contains(&hook) {
             view_links.push_str(&format!(
                 r#"<a class="settings-sitemap-link" href="{path}" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3h7v7M21 3 10 14M21 14v6H3V3h6"/></svg>View {path}</a>"#

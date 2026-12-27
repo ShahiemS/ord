@@ -272,7 +272,7 @@ pub(super) async fn public_by_domain(
         return not_found();
     };
     if uri.path() != "/"
-        && !matches!(uri.path(), "/sitemap.xml" | "/robots.txt")
+        && !matches!(uri.path(), "/sitemap.xml" | "/robots.txt" | "/llms.txt")
         && split_path(uri.path()).is_none()
     {
         return not_found();
@@ -287,7 +287,7 @@ pub(super) async fn public_by_domain(
         Ok(rows) => rows,
         Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
-    if matches!(uri.path(), "/sitemap.xml" | "/robots.txt") {
+    if matches!(uri.path(), "/sitemap.xml" | "/robots.txt" | "/llms.txt") {
         let workspace_id = match sites.as_slice() {
             [site] => Some(site.get("id")),
             [] => {
@@ -314,8 +314,10 @@ pub(super) async fn public_by_domain(
         let base = base_url(&state, &headers);
         return if uri.path() == "/sitemap.xml" {
             sitemap(&state.pool, workspace_id, &base).await
-        } else {
+        } else if uri.path() == "/robots.txt" {
             robots(&state.pool, workspace_id, &base).await
+        } else {
+            llms(&state.pool, workspace_id, &base).await
         };
     }
     if sites.len() != 1 {
@@ -429,6 +431,58 @@ async fn robots(pool: &MySqlPool, workspace_id: u64, request_base: &str) -> Resp
     }
 }
 
+async fn llms(pool: &MySqlPool, workspace_id: u64, request_base: &str) -> Response {
+    let site = match sqlx::query(&crate::db::sql(
+        "SELECT domain, site_title, homepage_entry_id FROM workspaces WHERE id = ?",
+    ))
+    .bind(workspace_id)
+    .fetch_one(pool)
+    .await
+    {
+        Ok(site) => site,
+        Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let domain = site.get::<Option<String>, _>("domain").unwrap_or_default();
+    let base = if domain.is_empty() {
+        request_base.trim_end_matches('/').to_owned()
+    } else {
+        format!("https://{domain}")
+    };
+    let rows = match sqlx::query(&crate::db::sql(
+        "SELECT e.id, e.title, e.slug, t.permalink_pattern FROM content_entries e JOIN content_types t ON t.id = e.content_type_id WHERE t.workspace_id = ? AND e.status = 'published' ORDER BY e.title, e.id LIMIT 100",
+    ))
+    .bind(workspace_id)
+    .fetch_all(pool)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let homepage = site.get::<Option<u64>, _>("homepage_entry_id");
+    let entries = rows.iter().filter_map(|row| {
+        let path = if Some(row.get::<u64, _>("id")) == homepage {
+            "/".to_owned()
+        } else {
+            row.get::<Option<String>, _>("permalink_pattern")?
+                .replace("{slug}", row.get::<&str, _>("slug"))
+        };
+        if path.is_empty() { return None; }
+        Some(serde_json::json!({
+            "title": row.get::<&str, _>("title"),
+            "url": format!("{base}{path}"),
+        }))
+    }).collect::<Vec<_>>();
+    let data = serde_json::json!({
+        "domain": base,
+        "site_title": site.get::<&str, _>("site_title"),
+        "entries": entries,
+    });
+    match super::plugins::llms_txt(pool, workspace_id, &data).await {
+        Some(text) => ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response(),
+        None => not_found(),
+    }
+}
+
 pub(super) async fn public_home(
     state: &AppState,
     headers: &HeaderMap,
@@ -487,6 +541,9 @@ async fn public_preview(
     }
     if path == "robots.txt" {
         return robots(&state.pool, workspace_id, &base_url(&state, &headers)).await;
+    }
+    if path == "llms.txt" {
+        return llms(&state.pool, workspace_id, &base_url(&state, &headers)).await;
     }
     public_entry(
         &state.pool,

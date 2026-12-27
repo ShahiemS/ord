@@ -452,3 +452,41 @@ pub extern "C" fn robots(ptr: i32, len: i32) -> i64 {
     }
     respond(&json!({"text": text}))
 }
+
+/// Optional Markdown guide for language-model consumers; not crawler access control.
+#[no_mangle]
+pub extern "C" fn llms(ptr: i32, len: i32) -> i64 {
+    let input = input(ptr, len);
+    if setting(&input, "llms_enabled") != "true" {
+        return 0;
+    }
+    let custom = setting(&input, "llms_content").trim();
+    if !custom.is_empty() {
+        return respond(&json!({"text": format!("{custom}\n")}));
+    }
+    let inline = |value: &str| value.split_whitespace().collect::<Vec<_>>().join(" ");
+    let title = inline(input["data"]["site_title"].as_str().unwrap_or("Website"));
+    let mut text = format!("# {title}\n");
+    let description = inline(setting(&input, "default_description"));
+    if !description.is_empty() {
+        text.push_str(&format!("\n> {description}\n"));
+    }
+    if let Some(entries) = input["data"]["entries"].as_array() {
+        if !entries.is_empty() {
+            text.push_str("\n## Pages\n\n");
+        }
+        for entry in entries {
+            let title = inline(entry["title"].as_str().unwrap_or(""))
+                .replace('\\', "\\\\").replace('[', "\\[").replace(']', "\\]");
+            let url = entry["url"].as_str().unwrap_or("");
+            if !title.is_empty() && (url.starts_with("https://") || url.starts_with("http://")) {
+                text.push_str(&format!("- [{title}]({url})\n"));
+            }
+        }
+    }
+    let domain = input["data"]["domain"].as_str().unwrap_or("").trim_end_matches('/');
+    if setting(&input, "sitemap_enabled") == "true" && !domain.is_empty() {
+        text.push_str(&format!("\n## Resources\n\n- [XML sitemap]({domain}/sitemap.xml)\n"));
+    }
+    respond(&json!({"text": text}))
+}

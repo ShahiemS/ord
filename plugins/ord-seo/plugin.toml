@@ -37,6 +37,10 @@ url = "/ord-manage/plugins/ord-seo/settings?tab=structured%20data"
 label = "Breadcrumbs"
 url = "/ord-manage/plugins/ord-seo/settings?tab=breadcrumbs"
 
+[[nav.children]]
+label = "LLMs"
+url = "/ord-manage/plugins/ord-seo/settings?tab=llms"
+
 [[settings.fields]]
 key = "default_description"
 label = "Default description"
@@ -322,3 +326,21 @@ kind = "text"
 section = "Breadcrumbs"
 group = "BreadcrumbList"
 hint = "Optional, for example Home. Leave empty to use the published homepage title. A homepage must be assigned before it can appear."
+
+[[settings.fields]]
+key = "llms_enabled"
+label = "Enable llms.txt"
+kind = "boolean"
+section = "LLMs"
+category = "AI discovery"
+group = "llms.txt"
+group_hint = "An optional Markdown guide for language-model consumers."
+hint = "Serves /llms.txt. This does not control crawler access or guarantee AI indexing."
+
+[[settings.fields]]
+key = "llms_content"
+label = "Custom Markdown"
+kind = "long_text"
+section = "LLMs"
+group = "llms.txt"
+hint = "Leave empty to generate a guide from your site title, default description, up to 100 published pages and enabled sitemap."
