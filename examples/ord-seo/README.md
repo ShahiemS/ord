@@ -18,7 +18,8 @@ Workspace settings: default description, Twitter handle, a default OG
 image, an XML sitemap toggle with per-collection include/exclude, and a
 robots.txt toggle with optional custom rules, LocalBusiness details and
 site-wide structured data. Settings use General, Social, Sitemap, Robots,
-Local and Structured data tabs via `section`.
+Local, Structured data and Breadcrumbs tabs via `section`. Sidebar categories
+separate Search & sharing, Crawling and Structured data.
 
 ## Structured data
 
@@ -32,14 +33,20 @@ single schema.org `@graph`:
   An organization defaults to the business/site name; a person requires an
   explicit name. An enabled LocalBusiness shares the organization node
   instead of generating a duplicate identity.
-- `BreadcrumbList`: uses published homepage/ancestor entries and the current
-  page. No trail is emitted without a real parent; collection prefixes are
-  not assumed to be published landing pages.
 - `ImageObject`: images use absolute canonical-domain URLs and are linked
   from the publisher, page or LocalBusiness. Reused images are deduplicated.
 
 LocalBusiness can still be enabled independently. All nodes use stable `@id`
 references, and JSON-LD is escaped for safe embedding in an HTML script.
+
+**Breadcrumbs** has its own **Enable BreadcrumbList** switch, independent of
+website/page schemas, and an optional homepage label. It uses only published
+homepage/ancestor entries plus the current page. Flat pages still emit a
+single current-page item; no parent links are invented. Google breadcrumb
+rich results require at least two items, so assign a published homepage or
+parent page for that eligibility. Collection prefixes are not assumed to
+be published landing pages. The switch adds JSON-LD only, not a visible
+breadcrumb bar, and starts off until explicitly enabled.
 
 ## Build the WASM module
 
@@ -129,6 +136,8 @@ cannot take Ord down, they just skip the plugin output for that call.
   saved, `""` = none selected)
 - Within a settings tab, `group` adds a titled, responsive field group.
   Set `group_hint` on its first field to explain the group.
+- Set `category` on a tab's first settings field to add a sidebar category
+  heading before that tab. Adjacent tabs with the same category share it.
 - Settings-only `kind = "select"` renders a dropdown using its `options`
   array. `kind = "opening_hours"` renders opening/closing time inputs
   for one day, stored under the original field key as `HH:MM-HH:MM`.

@@ -33,16 +33,22 @@ url = "/ord-manage/plugins/ord-seo/settings?tab=local"
 label = "Structured data"
 url = "/ord-manage/plugins/ord-seo/settings?tab=structured%20data"
 
+[[nav.children]]
+label = "Breadcrumbs"
+url = "/ord-manage/plugins/ord-seo/settings?tab=breadcrumbs"
+
 [[settings.fields]]
 key = "default_description"
 label = "Default description"
 kind = "long_text"
+category = "Search & sharing"
 hint = "Used when an entry does not set its own meta description."
 
 [[settings.fields]]
 key = "twitter"
 label = "Twitter handle"
 section = "Social"
+category = "Search & sharing"
 kind = "text"
 hint = "With or without the leading @."
 
@@ -92,6 +98,7 @@ key = "sitemap_enabled"
 label = "Enable XML sitemap"
 kind = "boolean"
 section = "Sitemap"
+category = "Crawling"
 hint = "Serves a sitemap at /sitemap.xml on the site domain."
 
 [[settings.fields]]
@@ -106,6 +113,7 @@ key = "robots_enabled"
 label = "Enable robots.txt"
 kind = "boolean"
 section = "Robots"
+category = "Crawling"
 hint = "Serves robots.txt on the site domain and disallows /ord-manage/ by default."
 
 [[settings.fields]]
@@ -120,6 +128,7 @@ key = "local_enabled"
 label = "Enable LocalBusiness data"
 kind = "boolean"
 section = "Local"
+category = "Structured data"
 group = "Business details"
 group_hint = "Your business identity for search engines and local results."
 hint = "Adds a schema.org LocalBusiness JSON-LD block to public pages."
@@ -257,9 +266,10 @@ key = "schema_enabled"
 label = "Enable website and page schemas"
 kind = "boolean"
 section = "Structured data"
+category = "Structured data"
 group = "Website & pages"
-group_hint = "Linked WebSite, WebPage, publisher, breadcrumb and image data for search engines."
-hint = "Breadcrumbs use published parent pages. ImageObject is added when a suitable image is available."
+group_hint = "Linked WebSite, WebPage, publisher and image data for search engines."
+hint = "ImageObject is added when a suitable image is available. Control BreadcrumbList separately in Breadcrumbs."
 
 [[settings.fields]]
 key = "schema_site_name"
@@ -294,3 +304,21 @@ kind = "media"
 section = "Structured data"
 group = "Publisher"
 hint = "An organization logo or a person's profile photo. Added as a linked ImageObject."
+
+[[settings.fields]]
+key = "schema_breadcrumbs_enabled"
+label = "Enable BreadcrumbList"
+kind = "boolean"
+section = "Breadcrumbs"
+category = "Structured data"
+group = "BreadcrumbList"
+group_hint = "Describe each page's place in your website hierarchy to search engines."
+hint = "Includes the current page and any published parent pages. Works independently of website/page schemas; does not add a visible breadcrumb bar."
+
+[[settings.fields]]
+key = "schema_breadcrumbs_home_name"
+label = "Homepage label"
+kind = "text"
+section = "Breadcrumbs"
+group = "BreadcrumbList"
+hint = "Optional, for example Home. Leave empty to use the published homepage title. A homepage must be assigned before it can appear."

@@ -261,6 +261,7 @@ mod tests {
     fn schema_graph_links_nodes_and_merges_the_local_organization() {
         let input = schema_input(json!({
             "schema_enabled": "true",
+            "schema_breadcrumbs_enabled": "true",
             "local_enabled": "true",
             "local_type": "Restaurant",
             "local_name": "Example restaurant",
@@ -376,5 +377,44 @@ mod tests {
         let nodes = graph["@graph"].as_array().unwrap();
         assert_eq!(nodes.len(), 1);
         assert_eq!(nodes[0]["@type"], "LocalBusiness");
+    }
+
+    #[test]
+    fn breadcrumbs_toggle_is_independent_and_never_invents_a_parent() {
+        let mut input = schema_input(json!({
+            "schema_enabled": "true",
+            "schema_breadcrumbs_enabled": "false",
+        }));
+        let graph = graph_from_head(&example_head(&input));
+        let nodes = graph["@graph"].as_array().unwrap();
+        assert!(nodes.iter().all(|node| node["@type"] != "BreadcrumbList"));
+        let page = nodes.iter().find(|node| node["@type"] == "WebPage").unwrap();
+        assert!(page["breadcrumb"].is_null());
+        input["settings"] = json!({
+            "schema_breadcrumbs_enabled": "true",
+            "schema_breadcrumbs_home_name": "Start",
+        });
+        let graph = graph_from_head(&example_head(&input));
+        let nodes = graph["@graph"].as_array().unwrap();
+        assert_eq!(nodes.len(), 1, "breadcrumbs work without website/page schemas");
+        assert_eq!(nodes[0]["@type"], "BreadcrumbList");
+        assert_eq!(nodes[0]["itemListElement"][0]["name"], "Start");
+        assert_eq!(nodes[0]["itemListElement"][1]["position"], 2);
+        input["data"]["breadcrumbs"] = json!([
+            {"name": "Current page", "url": "/news/hello"}
+        ]);
+        let graph = graph_from_head(&example_head(&input));
+        let items = graph["@graph"][0]["itemListElement"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "a flat page must not lose its breadcrumb");
+        assert_eq!(items[0]["item"], "https://example.test/news/hello");
+        assert_eq!(items[0]["position"], 1);
+        input["data"]["breadcrumbs"] = json!([]);
+        let graph = graph_from_head(&example_head(&input));
+        let items = graph["@graph"][0]["itemListElement"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "current-page metadata is a safe fallback");
+        assert_eq!(items[0]["name"], input["data"]["title"]);
+        assert_eq!(items[0]["item"], "https://example.test/news/hello");
+        input["data"]["title"] = json!("");
+        assert!(!example_head(&input).contains("application/ld+json"));
     }
 }

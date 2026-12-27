@@ -123,11 +123,66 @@ fn local_business(input: &Value, base: &str, graph: &mut Vec<Value>) -> Option<V
     Some(Value::Object(business))
 }
 
+fn breadcrumbs(input: &Value, base: &str, canonical: &str) -> Option<Value> {
+    if !enabled(input, "schema_breadcrumbs_enabled") {
+        return None;
+    }
+    let mut items = Vec::new();
+    let home = format!("{base}/");
+    let home_name = text(input, "schema_breadcrumbs_home_name");
+    for crumb in input["data"]["breadcrumbs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let url = match absolute(base, crumb["url"].as_str().unwrap_or("")) {
+            Some(url) => url,
+            None => continue,
+        };
+        let name = if url == home && !home_name.is_empty() {
+            home_name
+        } else {
+            crumb["name"].as_str().unwrap_or("").trim()
+        };
+        if !name.is_empty() {
+            items.push(json!({
+                "@type": "ListItem",
+                "position": items.len() + 1,
+                "name": name,
+                "item": url,
+            }));
+        }
+    }
+    // A flat page still has a current-page crumb; never fabricate a parent.
+    let title = input["data"]["title"].as_str().unwrap_or("").trim();
+    if !title.is_empty()
+        && items.last().and_then(|item| item["item"].as_str()) != Some(canonical)
+    {
+        items.push(json!({
+            "@type": "ListItem",
+            "position": items.len() + 1,
+            "name": title,
+            "item": canonical,
+        }));
+    }
+    if items.is_empty() {
+        return None;
+    }
+    Some(json!({
+        "@type": "BreadcrumbList",
+        "@id": format!("{canonical}#breadcrumb"),
+        "itemListElement": items,
+    }))
+}
+
 /// One graph keeps site-wide identities stable across pages and avoids
 /// describing the same local business as a separate, duplicate publisher.
 pub(super) fn graph(input: &Value, description: &str, image: &str) -> Option<Value> {
     let schemas_enabled = enabled(input, "schema_enabled");
-    if !schemas_enabled && !enabled(input, "local_enabled") {
+    if !schemas_enabled
+        && !enabled(input, "local_enabled")
+        && !enabled(input, "schema_breadcrumbs_enabled")
+    {
         return None;
     }
     let data = &input["data"];
@@ -150,6 +205,8 @@ pub(super) fn graph(input: &Value, description: &str, image: &str) -> Option<Val
     }
     let home = format!("{base}/");
     let mut graph = Vec::new();
+    let breadcrumb = absolute(&base, data["url"].as_str().unwrap_or(""))
+        .and_then(|canonical| breadcrumbs(input, &base, &canonical));
     let mut business = local_business(input, &base, &mut graph);
     if schemas_enabled {
         let is_person = text(input, "schema_publisher_type") == "Person";
@@ -237,31 +294,8 @@ pub(super) fn graph(input: &Value, description: &str, image: &str) -> Option<Val
             if let Some(image) = image_ref(&mut graph, &base, image) {
                 page["primaryImageOfPage"] = image;
             }
-            let mut items = Vec::new();
-            if let Some(crumbs) = data["breadcrumbs"].as_array() {
-                for crumb in crumbs {
-                    let name = crumb["name"].as_str().unwrap_or("").trim();
-                    if let Some(url) = absolute(&base, crumb["url"].as_str().unwrap_or("")) {
-                        if !name.is_empty() {
-                            items.push(json!({
-                                "@type": "ListItem",
-                                "position": items.len() + 1,
-                                "name": name,
-                                "item": url,
-                            }));
-                        }
-                    }
-                }
-            }
-            // A breadcrumb trail requires an actual parent, not invented URLs.
-            if items.len() > 1 {
-                let breadcrumb_id = format!("{canonical}#breadcrumb");
-                graph.push(json!({
-                    "@type": "BreadcrumbList",
-                    "@id": breadcrumb_id,
-                    "itemListElement": items,
-                }));
-                page["breadcrumb"] = json!({"@id": breadcrumb_id});
+            if let Some(breadcrumb) = &breadcrumb {
+                page["breadcrumb"] = json!({"@id": breadcrumb["@id"]});
             }
             graph.push(page);
         }
@@ -269,5 +303,12 @@ pub(super) fn graph(input: &Value, description: &str, image: &str) -> Option<Val
     if let Some(business) = business {
         graph.push(business);
     }
-    Some(json!({"@context": "https://schema.org", "@graph": graph}))
+    if let Some(breadcrumb) = breadcrumb {
+        graph.push(breadcrumb);
+    }
+    if graph.is_empty() {
+        None
+    } else {
+        Some(json!({"@context": "https://schema.org", "@graph": graph}))
+    }
 }

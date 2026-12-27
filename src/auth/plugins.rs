@@ -106,6 +106,8 @@ struct FieldDecl {
     #[serde(default)]
     section: String,
     #[serde(default)]
+    category: String,
+    #[serde(default)]
     options: Vec<String>,
     #[serde(default)]
     group: String,
@@ -1128,12 +1130,27 @@ async fn settings(
         let mut radios = String::new();
         let mut bar = String::new();
         let mut panels = String::new();
+        let mut last_category = "";
         for (i, section) in sections.iter().enumerate() {
             let tab = if section.is_empty() { "General" } else { section };
+            let category = plugin
+                .settings_fields
+                .iter()
+                .find(|field| field.section == *section && !field.category.is_empty())
+                .map_or("", |field| field.category.as_str());
+            if !category.is_empty() && category != last_category {
+                bar.push_str(&format!(
+                    r#"<p class="settings-tab-category">{}</p>"#,
+                    web::escape(category)
+                ));
+            }
+            last_category = category;
             let icon = if tab.eq_ignore_ascii_case("social") {
                 r#"<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 10.5 6.8-4M8.6 13.5l6.8 4"/>"#
             } else if tab.eq_ignore_ascii_case("structured data") {
                 r#"<path d="m7 6-6 6 6 6m10-12 6 6-6 6M14 4l-4 16"/>"#
+            } else if tab.eq_ignore_ascii_case("breadcrumbs") {
+                r#"<path d="M3 5h6v6H3zM15 13h6v6h-6zM6 11v5h9m-3-3 3 3-3 3"/>"#
             } else {
                 r#"<path d="M4 7h9m4 0h3M4 17h3m4 0h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>"#
             };
@@ -1153,6 +1170,11 @@ async fn settings(
                 .collect::<Vec<_>>();
             let section_fields = settings_field_groups(&section_fields, &render_field);
             panels.push_str(&format!(r#"<section class="settings-tab-panel">{section_fields}</section>"#));
+        }
+        if !view_links.is_empty() {
+            view_links = format!(
+                r#"<p class="settings-tab-category">View files</p>{view_links}"#
+            );
         }
         tab_rail = format!(
             r#"{radios}<nav class="settings-tab-bar" aria-label="{} settings"><div class="settings-tab-heading"><span class="settings-plugin-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v4m0 10v4M3 12h4m10 0h4M5.6 5.6l2.8 2.8m7.2 7.2 2.8 2.8M5.6 18.4l2.8-2.8m7.2-7.2 2.8-2.8"/><circle cx="12" cy="12" r="3"/></svg></span><div><strong>{}</strong><span>Plugin settings</span></div></div>{bar}{view_links}</nav>"#,
