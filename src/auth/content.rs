@@ -448,6 +448,9 @@ pub(super) struct Field {
     pub(super) hint: String,
     /// Editor preview kind declared by the plugin ("serp"); empty otherwise.
     pub(super) preview: String,
+    /// Asset URLs declared by the plugin (`editor_assets`) to load on the
+    /// entry editor; empty for collection fields.
+    pub(super) editor_assets: Vec<String>,
 }
 
 async fn fields<'a>(
@@ -458,6 +461,7 @@ async fn fields<'a>(
         .bind(id).fetch_all(executor).await)?.into_iter().map(|row| Field {
             label: row.get("label"), key: row.get("field_key"), kind: row.get("kind"), required: row.get::<i8, _>("is_required") != 0,
             group: String::new(), section: String::new(), hint: String::new(), preview: String::new(),
+            editor_assets: Vec::new(),
         }).collect())
 }
 
@@ -1290,9 +1294,27 @@ fn entry_form(
         } else {
             String::new()
         };
+        let mut assets: Vec<&str> = Vec::new();
+        for field in &fields {
+            for asset in &field.editor_assets {
+                if !assets.contains(&asset.as_str()) {
+                    assets.push(asset);
+                }
+            }
+        }
+        let tags = assets
+            .iter()
+            .map(|asset| {
+                if asset.ends_with(".css") {
+                    format!(r#"<link rel="stylesheet" href="{asset}">"#)
+                } else {
+                    format!(r#"<script src="{asset}" defer></script>"#)
+                }
+            })
+            .collect::<String>();
         let group = web::escape(group);
         plugin_cards.push_str(&format!(
-            r#"<details class="card plugin-fields" open><summary class="plugin-fields-summary"><span class="plugin-fields-heading"><span class="eyebrow">PLUGIN</span><h2>{group}</h2></span><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary><div class="plugin-fields-body">{preview}{body}</div></details>"#
+            r#"{tags}<details class="card plugin-fields" open><summary class="plugin-fields-summary"><span class="plugin-fields-heading"><span class="eyebrow">PLUGIN</span><h2>{group}</h2></span><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary><div class="plugin-fields-body">{preview}{body}</div></details>"#
         ));
     }
     let is_published = value(values, "status") == "published";
@@ -1304,9 +1326,10 @@ fn entry_form(
     if definitions.iter().any(|field| field.kind == "media") {
         html.push_str(media_picker_dialog());
     }
-    if definitions.iter().any(|field| {
-        matches!(field.kind.as_str(), "media" | "rich_text") || !field.preview.is_empty()
-    }) {
+    if definitions
+        .iter()
+        .any(|field| matches!(field.kind.as_str(), "media" | "rich_text"))
+    {
         html.push_str(r#"<script src="/assets/content.js" defer></script>"#);
     }
     html
@@ -1967,6 +1990,7 @@ mod tests {
             section: String::new(),
             hint: String::new(),
             preview: String::new(),
+            editor_assets: Vec::new(),
         }
     }
 
@@ -2195,6 +2219,43 @@ mod tests {
         assert!(sidebar.contains("href=\"/sites/1/post/entry-1\""));
         assert!(sidebar.contains("<svg"));
         assert!(!sidebar.contains("Public preview"));
+    }
+
+    #[test]
+    fn plugin_editor_assets_are_emitted_next_to_the_plugin_card() {
+        let item = Collection {
+            id: 1,
+            workspace_id: 1,
+            permalink_pattern: None,
+            name: "Posts".into(),
+            slug: "posts".into(),
+            description: String::new(),
+            theme: None,
+        };
+        let mut field = field("text");
+        field.group = "Ord SEO".into();
+        field.editor_assets = vec![
+            "/plugins/ord-seo/assets/editor.css".into(),
+            "/plugins/ord-seo/assets/editor.js".into(),
+        ];
+        let html = entry_form(
+            &item,
+            &[field.clone()],
+            &values("test"),
+            "",
+            Some(1),
+            None,
+            "",
+            &[],
+            ("", "", ""),
+        );
+        assert_eq!(html.matches("/plugins/ord-seo/assets/").count(), 2);
+        assert!(html.contains(
+            r#"<link rel="stylesheet" href="/plugins/ord-seo/assets/editor.css">"#
+        ));
+        assert!(html.contains(
+            r#"<script src="/plugins/ord-seo/assets/editor.js" defer></script>"#
+        ));
     }
 
     #[test]

@@ -7,6 +7,7 @@ author = "Ord"
 min_ord_version = "0.1.0"
 entrypoint = "plugin.wasm"
 preview = "serp social"
+editor_assets = ["editor.css", "editor.js"]
 
 [[nav]]
 label = "Ord SEO"

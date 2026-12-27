@@ -1,0 +1,39 @@
+/* Ord SEO — styles for the SERP and social share previews in the entry
+   editor. `@reference` lets `@apply` use utilities without emitting
+   Tailwind's preflight, which would reset the host admin page.
+   Build: npm run build:plugin-css  →  assets/editor.css */
+@reference "tailwindcss";
+
+@layer components {
+  .serp-preview { @apply mb-6; }
+  .serp-preview .eyebrow { @apply mb-2.5; }
+  .serp-result { @apply max-w-[620px] rounded-lg border border-(--line) bg-white px-4 py-3.5; font-family: Arial, Helvetica, sans-serif; }
+  .serp-site { @apply mb-1.5 flex items-center gap-3; }
+  .serp-favicon { @apply flex size-7 shrink-0 items-center justify-center rounded-full border border-[#e8eaed] bg-white text-[#5f6368]; }
+  .serp-favicon img { @apply size-[18px] rounded-full object-cover; }
+  .serp-site-meta { @apply flex min-w-0 flex-1 flex-col; }
+  .serp-site-name { @apply text-sm leading-[1.3] text-[#202124]; }
+  .serp-url { @apply break-all text-xs leading-[1.3] text-[#4d5158]; }
+  .serp-more { @apply ml-auto shrink-0 text-[#4d5158]; }
+  .serp-title { @apply mt-0.5 mb-[3px] text-xl font-normal leading-[1.3] text-[#1a0dab] hover:underline; }
+  .serp-desc { @apply m-0 line-clamp-2 text-sm leading-[1.58] text-[#4d5158]; }
+  .serp-desc.serp-empty { @apply italic text-[#9aa0a6]; }
+
+  .social-preview { @apply mb-6; }
+  .social-preview .eyebrow { @apply mb-2.5; }
+  .social-preview-grid { @apply grid gap-4 min-[900px]:grid-cols-2; }
+  .social-card { @apply m-0; }
+  .social-card figcaption { @apply mb-1.5 text-xs font-semibold text-(--muted); }
+  .social-card-frame { @apply overflow-hidden rounded-lg border border-(--line) bg-white; font-family: Arial, Helvetica, sans-serif; }
+  .social-card-img { @apply block aspect-[1.91] bg-[#e4e6eb]; }
+  .social-card-img img { @apply block size-full object-cover; }
+  .social-card-img.social-img-empty { @apply flex items-center justify-center; }
+  .social-card-img.social-img-empty::after { content: "No image"; @apply text-[13px] text-[#9aa0a6]; }
+  .social-card-text { @apply bg-[#f0f2f5] px-3 py-2.5; }
+  .social-card-domain { @apply block text-[11px] uppercase tracking-[0.02em] text-[#606770]; }
+  .social-card-title { @apply mt-0.5 line-clamp-2 text-[15px] font-semibold leading-[1.3] text-[#1c1e21]; }
+  .social-card-desc { @apply mt-0.5 block truncate text-[13px] text-[#606770]; }
+  .social-x .social-card-frame { @apply rounded-2xl; }
+  .social-x .social-card-text { @apply border-t border-(--line) bg-white; }
+  .social-x .social-card-domain { @apply normal-case; }
+}

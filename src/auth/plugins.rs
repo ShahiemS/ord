@@ -60,6 +60,8 @@ struct PluginMeta {
     entrypoint: String,
     #[serde(default)]
     preview: String,
+    #[serde(default)]
+    editor_assets: Vec<String>,
 }
 
 fn default_entrypoint() -> String {
@@ -108,6 +110,7 @@ pub(super) struct Plugin {
     content_fields: Vec<FieldDecl>,
     hooks: Vec<&'static str>,
     preview: String,
+    editor_assets: Vec<String>,
 }
 
 fn valid_id(id: &str) -> bool {
@@ -147,7 +150,16 @@ fn load_plugin(path: &std::path::Path) -> Option<Plugin> {
                     && content::KINDS.iter().any(|(kind, _)| *kind == field.kind)
             })
     };
-    if !valid_fields(&manifest.settings.fields) || !valid_fields(&manifest.fields) {
+    let valid_assets = manifest.plugin.editor_assets.len() <= 8
+        && manifest.plugin.editor_assets.iter().all(|file| {
+            (1..=80).contains(&file.len())
+                && !file.starts_with('.')
+                && (file.ends_with(".css") || file.ends_with(".js"))
+                && file
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+        });
+    if !valid_fields(&manifest.settings.fields) || !valid_fields(&manifest.fields) || !valid_assets {
         return None;
     }
     let wasm = crate::wasm::load(&path.join(&manifest.plugin.entrypoint));
@@ -187,6 +199,7 @@ fn load_plugin(path: &std::path::Path) -> Option<Plugin> {
             .filter(|kind| matches!(*kind, "serp" | "social"))
             .collect::<Vec<_>>()
             .join(" "),
+        editor_assets: manifest.plugin.editor_assets,
     })
 }
 
@@ -414,6 +427,11 @@ pub(super) async fn content_fields(pool: &MySqlPool, workspace_id: u64) -> Vec<c
                 section: field.section.clone(),
                 hint: field.hint.clone(),
                 preview: plugin.preview.clone(),
+                editor_assets: plugin
+                    .editor_assets
+                    .iter()
+                    .map(|file| format!("/plugins/{}/assets/{file}", plugin.id))
+                    .collect(),
             });
         }
     }

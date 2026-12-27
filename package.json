@@ -3,7 +3,9 @@
   "private": true,
   "scripts": {
     "build:css": "tailwindcss -i ./src/assets/css/styles.css -o ./src/assets/css/site.css --minify",
-    "watch:css": "tailwindcss -i ./src/assets/css/styles.css -o ./src/assets/css/site.css --watch"
+    "watch:css": "tailwindcss -i ./src/assets/css/styles.css -o ./src/assets/css/site.css --watch",
+    "build:plugin-css": "tailwindcss -i ./examples/ord-seo/styles/editor.css -o ./examples/ord-seo/assets/editor.css --minify",
+    "watch:plugin-css": "tailwindcss -i ./examples/ord-seo/styles/editor.css -o ./examples/ord-seo/assets/editor.css --watch"
   },
   "devDependencies": {
     "@tailwindcss/cli": "4.1.18",

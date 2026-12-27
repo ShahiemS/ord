@@ -31,6 +31,19 @@ Copy it next to the manifest as `plugin.wasm`:
 cp target/wasm32-unknown-unknown/release/ord_seo.wasm plugin.wasm
 ```
 
+## Editor assets
+
+`assets/editor.js` powers the live SERP/social previews in the entry editor
+and `assets/editor.css` styles them; both are declared via `editor_assets` in
+`plugin.toml`. The CSS is generated with Tailwind from `styles/editor.css`:
+
+```bash
+npm run build:plugin-css   # from the repository root
+```
+
+Ship the compiled `assets/` folder inside the plugin ZIP — the host serves it
+under `/plugins/ord-seo/assets/` and injects the tags on the entry editor.
+
 ## Install
 
 Package the plugin directory into a ZIP — either flat or inside a single
@@ -70,7 +83,10 @@ cannot take Ord down, they just skip the plugin output for that call.
   `preview` (optional, space- or comma-separated — `"serp"` adds a Google
   search-result preview bound to the plugin's `seo_title`/`seo_description`
   fields; `"social"` adds Facebook/WhatsApp and X card previews bound to its
-  `og_title`/`og_description`/`og_image` fields)
+  `og_title`/`og_description`/`og_image` fields), `editor_assets` (optional,
+  up to 8 `.css`/`.js` filenames inside the plugin's `assets/` folder, loaded
+  on the entry editor whenever the plugin's fields are shown — served from
+  `/plugins/{id}/assets/{file}`)
 - `[[nav]]` — sidebar links, must point under `/ord-manage/`
 - `[[settings.fields]]` — shown on the plugin's settings page, stored per
   workspace (`key`, `label`, `kind`, `hint`)
