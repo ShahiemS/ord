@@ -69,9 +69,37 @@ fn read_part(slug: &str, file: &str) -> Option<String> {
         })
 }
 
+fn valid_collection_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.len() <= 64
+        && slug.as_bytes()[0].is_ascii_lowercase()
+        && slug
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+}
+
 fn load_theme(slug: &str) -> Option<Theme> {
     if !valid_slug(slug) {
         return None;
+    }
+    let mut posts = HashMap::new();
+    if let Ok(files) = std::fs::read_dir(theme_dir(slug)) {
+        for file in files.flatten() {
+            let Some(name) = file.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let Some(collection) = name
+                .strip_prefix("post-")
+                .and_then(|name| name.strip_suffix(".html"))
+            else {
+                continue;
+            };
+            if valid_collection_slug(collection)
+                && let Some(template) = read_part(slug, &name)
+            {
+                posts.insert(collection.to_owned(), template);
+            }
+        }
     }
     let css = read_part(slug, "style.css").unwrap_or_default();
     Some(Theme {
@@ -80,6 +108,7 @@ fn load_theme(slug: &str) -> Option<Theme> {
         page: read_part(slug, "page.html")?,
         not_found: read_part(slug, "404.html"),
         post: read_part(slug, "post.html")?,
+        posts,
         header: read_part(slug, "header.html").unwrap_or_default(),
         footer: read_part(slug, "footer.html").unwrap_or_default(),
         has_css: !css.is_empty(),
@@ -238,6 +267,7 @@ pub(super) struct Theme {
     pub(super) page: String,
     pub(super) not_found: Option<String>,
     pub(super) post: String,
+    pub(super) posts: HashMap<String, String>,
     pub(super) header: String,
     pub(super) footer: String,
     has_css: bool,
@@ -315,6 +345,7 @@ impl CollectionQuery {
 pub(super) fn referenced_collections(theme: &Theme) -> std::collections::BTreeSet<CollectionQuery> {
     [&theme.post, &theme.header, &theme.footer, &theme.page]
         .into_iter()
+        .chain(theme.posts.values())
         .flat_map(|template| template.split("{{").skip(1))
         .filter_map(|part| part.split_once("}}"))
         .filter_map(|(token, _)| token.trim().strip_prefix("#each "))
@@ -480,6 +511,7 @@ pub(super) fn render_not_found(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_entry(
     theme: &Theme,
+    collection_slug: Option<&str>,
     vars: &Values,
     content: &str,
     fields: &Values,
@@ -490,10 +522,13 @@ pub(super) fn render_entry(
     site_html: &std::collections::HashSet<String>,
     plugins: &Values,
 ) -> String {
+    let post = collection_slug
+        .and_then(|slug| theme.posts.get(slug))
+        .unwrap_or(&theme.post);
     let mut post_vars = vars.clone();
     post_vars.insert("content".into(), content.to_owned());
     let article = fill(
-        &theme.post,
+        post,
         &post_vars,
         fields,
         html_fields,
@@ -761,11 +796,19 @@ async fn show(
             if present { "Installed" } else { "Missing" }
         ));
     }
+    let mut collection_posts: Vec<&String> = theme.posts.keys().collect();
+    collection_posts.sort();
+    for collection in collection_posts {
+        let file = format!("post-{collection}.html");
+        files.push_str(&format!(
+            r#"<li class="content-field-row"><code>{file}</code><span class="theme-file-status installed">Installed</span></li>"#
+        ));
+    }
     let path = web::escape(&theme_dir(&slug).display().to_string());
     let body = format!(
         r#"<section class="dashboard menu-overview">
 <div class="menu-overview-heading"><div><p class="eyebrow">THEME</p><h1>{name}{badge}</h1><p class="menu-overview-description"><code>{path}</code></p></div><div class="menu-overview-actions"><a class="collection-secondary-action" href="/ord-manage/customizer">Customizer</a>{activate}</div></div>{notice}
-<div class="menu-overview-layout"><div class="menu-editor-main"><section class="card"><h2>Files</h2><ul class="content-fields">{files}</ul><p class="field-hint mt-4">Edit these files on disk to change the theme. Templates support <code>{{{{title}}}}</code>, <code>{{{{site_title}}}}</code>, <code>{{{{content}}}}</code>, <code>{{{{header}}}}</code>, <code>{{{{footer}}}}</code>, <code>{{{{stylesheet}}}}</code>, <code>{{{{language}}}}</code>, <code>{{{{slug}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{domain}}}}</code>, <code>{{{{robots}}}}</code>, and <code>{{{{field:key}}}}</code>. Render menus with <code>{{{{menu:slug}}}}</code>, loop sibling published entries with <code>{{{{#each entries}}}}…{{{{/each}}}}</code>, or a collection with <code>{{{{#each collection:slug}}}}…{{{{/each}}}}</code>. Add <code>sort:title</code> or <code>limit:3</code> inside the opening tag to sort or shorten the list. Rich text fields render their saved HTML through <code>{{{{field:key}}}}</code>. Site values from the <a href="/ord-manage/customizer">Customizer</a> render with <code>{{{{site:key}}}}</code>, such as <code>{{{{site:logo}}}}</code>.</p>{used_by}</section></div>
+<div class="menu-overview-layout"><div class="menu-editor-main"><section class="card"><h2>Files</h2><ul class="content-fields">{files}</ul><p class="field-hint mt-4">Edit these files on disk to change the theme. Use <code>post-collection-slug.html</code> to give one collection its own entry template; <code>post.html</code> remains the fallback. Templates support <code>{{{{title}}}}</code>, <code>{{{{site_title}}}}</code>, <code>{{{{content}}}}</code>, <code>{{{{header}}}}</code>, <code>{{{{footer}}}}</code>, <code>{{{{stylesheet}}}}</code>, <code>{{{{language}}}}</code>, <code>{{{{slug}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{domain}}}}</code>, <code>{{{{robots}}}}</code>, and <code>{{{{field:key}}}}</code>. Render menus with <code>{{{{menu:slug}}}}</code>, loop sibling published entries with <code>{{{{#each entries}}}}…{{{{/each}}}}</code>, or a collection with <code>{{{{#each collection:slug}}}}…{{{{/each}}}}</code>. Add <code>sort:title</code> or <code>limit:3</code> inside the opening tag to sort or shorten the list. Rich text fields render their saved HTML through <code>{{{{field:key}}}}</code>. Site values from the <a href="/ord-manage/customizer">Customizer</a> render with <code>{{{{site:key}}}}</code>, such as <code>{{{{site:logo}}}}</code>.</p>{used_by}</section></div>
 <aside class="card menu-overview-theme" aria-labelledby="theme-rename-heading"><span class="menu-overview-theme-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg></span><h2 id="theme-rename-heading">Rename theme</h2><p>Shown in the theme list. Saved as the “Theme Name” header in <code>style.css</code>.</p><form method="post" action="/ord-manage/themes/{slug_escaped}/rename">{hidden}<label for="theme-name">Name</label><input id="theme-name" name="name" value="{name}" maxlength="80" required><button class="site-action mt-4" type="submit">Rename theme</button></form></aside></div></section>"#
     );
     Ok(page(&state, &headers, &ctx, "Theme", &body, StatusCode::OK).await)
@@ -871,6 +914,7 @@ mod tests {
         ]);
         let html = render_entry(
             &theme,
+            None,
             &vars,
             "<p>Example content</p>",
             &Values::new(),
@@ -893,6 +937,7 @@ mod tests {
             name: "My theme".into(),
             page: "<html>{{stylesheet}}<body>{{header}}{{content}}{{footer}}</body></html>".into(),
             post: "<article><h1>{{title}}</h1>{{content}}<p>{{field:intro}}</p></article>".into(),
+            posts: HashMap::new(),
             header: "<header>{{site_title}}<img src=\"{{site:logo}}\">{{site:missing}}</header>"
                 .into(),
             footer: "<footer>f</footer>".into(),
@@ -911,6 +956,7 @@ mod tests {
         let site = Values::from([("logo".into(), "/uploads/k/logo.png".into())]);
         let html = render_entry(
             &theme,
+            None,
             &vars,
             "<dl>fields</dl>",
             &fields,
@@ -934,6 +980,7 @@ mod tests {
         assert!(
             !render_entry(
                 &no_css,
+                None,
                 &vars,
                 "",
                 &fields,
@@ -955,6 +1002,7 @@ mod tests {
             name: "T".into(),
             page: "{{content}}".into(),
             post: "{{content}}<ul>{{#each entries}}<li><a href=\"{{url}}\">{{title}}</a> {{field:intro}}{{site:tagline}}</li>{{/each}}</ul>".into(),
+            posts: HashMap::new(),
             header: String::new(),
             footer: String::new(),
             has_css: false,
@@ -982,6 +1030,7 @@ mod tests {
         ];
         let html = render_entry(
             &theme,
+            None,
             &Values::new(),
             "BODY",
             &Values::new(),
@@ -1043,6 +1092,10 @@ mod tests {
             page: "{{#each collection:news}}{{title}}{{/each}}{{header}}{{content}}{{footer}}"
                 .into(),
             post: "{{#each collection:categories}}{{title}}{{/each}}{{#each collection:categories sort:title}}{{title}}{{/each}}".into(),
+            posts: HashMap::from([(
+                "custom".into(),
+                "{{#each collection:custom}}{{title}}{{/each}}".into(),
+            )]),
             header: "{{ #each collection:categories }}{{title}}{{/each}}".into(),
             footer: "{{#each entries}}{{title}}{{/each}}".into(),
             has_css: false,
@@ -1053,6 +1106,7 @@ mod tests {
             std::collections::BTreeSet::from([
                 CollectionQuery::parse("collection:categories").unwrap(),
                 CollectionQuery::parse("collection:news").unwrap(),
+                CollectionQuery::parse("collection:custom").unwrap(),
                 CollectionQuery::parse("collection:categories sort:title").unwrap(),
             ])
         );
@@ -1063,6 +1117,7 @@ mod tests {
         }];
         let html = render_entry(
             &theme,
+            None,
             &Values::new(),
             "",
             &Values::new(),
@@ -1074,6 +1129,46 @@ mod tests {
             &Values::new(),
         );
         assert_eq!(html, "CategoryCategory");
+    }
+
+    #[test]
+    fn collection_post_templates_override_the_default_post_template() {
+        let theme = Theme {
+            slug: "t".into(),
+            name: "T".into(),
+            page: "{{content}}".into(),
+            post: "Default {{title}}".into(),
+            posts: HashMap::from([
+                ("companies".into(), "Company {{title}}".into()),
+                ("posts".into(), "Post {{field:intro}}".into()),
+            ]),
+            header: String::new(),
+            footer: String::new(),
+            has_css: false,
+            not_found: None,
+        };
+        let vars = Values::from([("title".into(), "Example".into())]);
+        let fields = Values::from([("intro".into(), "Hello".into())]);
+        for (collection, expected) in [
+            (Some("companies"), "Company Example"),
+            (Some("posts"), "Post Hello"),
+            (Some("missing"), "Default Example"),
+        ] {
+            let html = render_entry(
+                &theme,
+                collection,
+                &vars,
+                "",
+                &fields,
+                &Default::default(),
+                &[],
+                &Values::new(),
+                &Values::new(),
+                &Default::default(),
+                &Values::new(),
+            );
+            assert_eq!(html, expected);
+        }
     }
 
     #[test]

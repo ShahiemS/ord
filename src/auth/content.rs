@@ -72,6 +72,10 @@ pub(super) fn routes() -> Router<AppState> {
         )
         .route("/ord-manage/content-types/{id}", get(collection))
         .route(
+            "/ord-manage/content-types/{id}/settings",
+            post(save_collection),
+        )
+        .route(
             "/ord-manage/content-types/{id}/delete",
             get(confirm_delete_collection).post(delete_collection),
         )
@@ -253,6 +257,16 @@ pub(super) fn automatic_field_key(label: &str) -> String {
     key.trim_end_matches('_').to_owned()
 }
 
+fn collection_identity_error(name: &str, slug: &str) -> Option<&'static str> {
+    if !valid_label(name, 100) {
+        Some("Collection name must contain 1–100 characters without control characters.")
+    } else if !valid_key(slug, b'-') {
+        Some("Use a slug of 1–64 lowercase letters, numbers, or hyphens, starting with a letter.")
+    } else {
+        None
+    }
+}
+
 fn collection_form(values: &Values, hidden: &str, error: Option<&str>) -> String {
     let name = web::escape(value(values, "name"));
     let slug = web::escape(value(values, "slug"));
@@ -297,10 +311,8 @@ async fn create_collection(
     let slug = value(&values, "slug").trim();
     let description = value(&values, "description").trim();
     let pattern = value(&values, "permalink_pattern").trim();
-    let error = if !valid_label(name, 100) {
-        Some("Collection name must contain 1–100 characters without control characters.")
-    } else if !valid_key(slug, b'-') {
-        Some("Use a slug of 1–64 lowercase letters, numbers, or hyphens, starting with a letter.")
+    let error = if let Some(error) = collection_identity_error(name, slug) {
+        Some(error)
     } else if !pattern.is_empty() && !permalinks::valid_pattern(pattern) {
         Some(
             "Use a permalink such as /blog/{slug}, with lowercase path segments and a final {slug}. Admin routes are reserved.",
@@ -489,6 +501,7 @@ async fn collection(
     let slug = web::escape(&item.slug);
     let description = web::escape(&item.description);
     let theme_options = super::themes::installed();
+    let collection_settings = collection_settings_form(&item, &hidden(&state, &headers, &ctx));
     let permalink_settings = permalink_form(&item, &hidden(&state, &headers, &ctx), &theme_options);
     let count: i64 = database(
         sqlx::query_scalar(&crate::db::sql(
@@ -555,7 +568,7 @@ async fn collection(
     let body = format!(
         r#"<section class="collection-settings">
 <header class="collection-settings-heading"><div><p class="eyebrow">COLLECTION SETTINGS</p><h1>{name}</h1><p class="content-description">{description}</p><div class="collection-meta"><code>{slug}</code><span>{count} entries</span></div></div><div class="collection-heading-actions"><a class="collection-secondary-action" href="/ord-manage/content-types/{id}/entries">Manage entries</a><a class="collection-secondary-action collection-danger" href="/ord-manage/content-types/{id}/delete">Delete</a><a class="site-action" href="/ord-manage/content-types/{id}/entries/new"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add entry</a></div></header>
-<div class="collection-settings-layout"><section class="card collection-fields-card" aria-labelledby="collection-fields-heading"><div class="collection-fields-heading"><div><h2 id="collection-fields-heading">Custom fields <span class="collection-field-count">{field_count} / 32</span></h2><p>The building blocks of every entry in this collection.</p></div></div><div class="collection-built-in"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg><p><strong>Title &amp; status are included.</strong> Add fields for everything else your content needs.</p></div><ul class="collection-field-list">{rows}</ul><p class="collection-fields-note">Fields can be added at any time, even after entries exist.</p></section><aside class="collection-settings-sidebar" aria-label="Collection settings">{builder}{permalink_settings}</aside></div></section><script src="/assets/content.js" defer></script>"#
+<div class="collection-settings-layout"><section class="card collection-fields-card" aria-labelledby="collection-fields-heading"><div class="collection-fields-heading"><div><h2 id="collection-fields-heading">Custom fields <span class="collection-field-count">{field_count} / 32</span></h2><p>The building blocks of every entry in this collection.</p></div></div><div class="collection-built-in"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg><p><strong>Title &amp; status are included.</strong> Add fields for everything else your content needs.</p></div><ul class="collection-field-list">{rows}</ul><p class="collection-fields-note">Fields can be added at any time, even after entries exist.</p></section><aside class="collection-settings-sidebar" aria-label="Collection settings">{collection_settings}{builder}{permalink_settings}</aside></div></section><script src="/assets/content.js" defer></script>"#
     );
     Ok(page(
         &state,
@@ -567,6 +580,19 @@ async fn collection(
         StatusCode::OK,
     )
     .await)
+}
+
+fn collection_settings_form(item: &Collection, hidden: &str) -> String {
+    let id = item.id;
+    let name = web::escape(&item.name);
+    let slug = web::escape(&item.slug);
+    format!(
+        r#"<section class="card collection-settings-panel" aria-labelledby="collection-details-heading">
+<div class="collection-panel-heading"><span class="collection-panel-icon"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg></span><div><h2 id="collection-details-heading">Collection details</h2><p>Rename this content type or change its template slug.</p></div></div>
+<form method="post" action="/ord-manage/content-types/{id}/settings">{hidden}<div class="collection-form-field"><label for="collection-name">Collection name</label><input id="collection-name" name="name" value="{name}" maxlength="100" required></div>
+<div class="collection-form-field"><label for="collection-slug">Collection slug</label><input class="collection-code-input" id="collection-slug" name="slug" value="{slug}" maxlength="64" pattern="[a-z][a-z0-9-]*" required aria-describedby="collection-slug-hint"><p class="field-hint" id="collection-slug-hint">Lowercase letters, numbers, and hyphens. Changing it also changes the <code>post-{slug}.html</code> filename and <code>collection:{slug}</code> loops used by themes.</p></div>
+<button class="primary" type="submit">Save collection</button></form></section>"#
+    )
 }
 
 fn permalink_form(item: &Collection, hidden: &str, themes: &[(String, String)]) -> String {
@@ -617,6 +643,50 @@ fn permalink_form(item: &Collection, hidden: &str, themes: &[(String, String)]) 
 <details class="collection-permalink-help"><summary>Before changing URLs</summary><p>Changing the pattern changes all entry URLs. Old URLs do not redirect. Domain URLs require a unique workspace domain pointing to this app; public preview links work without DNS changes.</p></details>
 <button class="primary" type="submit">Save permalinks</button></form></section>"#
     )
+}
+
+async fn save_collection(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<u64>,
+    Form(values): Form<Values>,
+) -> PageResult {
+    let ctx = context(&state, &headers).await?;
+    verify(&state, &headers, &ctx, &values)?;
+    load_collection(&state.pool, ctx.workspace_id, id).await?;
+    let name = value(&values, "name").trim();
+    let slug = value(&values, "slug").trim();
+    if let Some(error) = collection_identity_error(name, slug) {
+        return Err(failure(StatusCode::BAD_REQUEST, error));
+    }
+    let result = sqlx::query(&crate::db::sql(
+        "UPDATE content_types SET name = ?, slug = ? WHERE id = ? AND workspace_id = ?",
+    ))
+    .bind(name)
+    .bind(slug)
+    .bind(id)
+    .bind(ctx.workspace_id)
+    .execute(&state.pool)
+    .await;
+    if let Err(error) = result {
+        if error
+            .as_database_error()
+            .is_some_and(|error| error.is_unique_violation())
+        {
+            return Err(failure(
+                StatusCode::CONFLICT,
+                "Another collection in this workspace already uses that slug.",
+            ));
+        }
+        return Err(failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not save the collection.",
+        ));
+    }
+    Ok(web::redirect(
+        &headers,
+        &format!("/ord-manage/content-types/{id}"),
+    ))
 }
 
 async fn save_permalink(
@@ -2007,6 +2077,29 @@ mod tests {
             assert!(valid_key(&key, b'_'));
             assert!(!key.ends_with('_'));
         }
+    }
+
+    #[test]
+    fn collection_settings_validate_identity_and_escape_form_values() {
+        assert!(collection_identity_error("Categories", "categories").is_none());
+        assert!(collection_identity_error("", "categories").is_some());
+        assert!(collection_identity_error("Bad\nname", "categories").is_some());
+        assert!(collection_identity_error("Categories", "0categories").is_some());
+        assert!(collection_identity_error("Categories", "Categories").is_some());
+        let item = Collection {
+            id: 7,
+            workspace_id: 2,
+            permalink_pattern: None,
+            name: "Fish & Chips".into(),
+            slug: "fish-chips".into(),
+            description: String::new(),
+            theme: None,
+        };
+        let html = collection_settings_form(&item, "csrf");
+        assert!(html.contains(r#"action="/ord-manage/content-types/7/settings""#));
+        assert!(html.contains(r#"value="Fish &amp; Chips""#));
+        assert!(html.contains(r#"value="fish-chips""#));
+        assert!(html.contains("post-fish-chips.html"));
     }
 
     #[test]
