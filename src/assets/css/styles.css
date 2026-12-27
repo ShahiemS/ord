@@ -581,7 +581,22 @@
 
   .dashboard { width: 100%; margin: 0; }
   .dashboard-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; margin: 6px 0 22px; }
-  .dashboard-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; }
+  .dashboard-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 24px; align-items: start; }
+  .card.dash-profile, .card.dash-card { padding: 28px; }
+  .dash-card-head { display: flex; align-items: center; gap: 14px; min-width: 0; }
+  .dash-card-head h2 { margin: 0; font-size: 19px; overflow-wrap: anywhere; }
+  .dash-card-head p { margin: 3px 0 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+  .dash-card-head .eyebrow { margin: 0 0 4px; font-size: 11px; }
+  .dash-avatar, .dash-tile { display: grid; place-items: center; width: 48px; height: 48px; border-radius: 12px; flex-shrink: 0; }
+  .dash-avatar { background: var(--lav); color: var(--accent); font-size: 18px; font-weight: 700; }
+  .dash-tile { background: linear-gradient(135deg, #eeedfd, #f7f6ff); border: 1px solid #e2dfff; color: var(--accent); }
+  .dash-tile svg { width: 22px; height: 22px; }
+  .dash-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 16px 20px; margin: 22px 0 0; padding-top: 20px; border-top: 1px solid var(--line); }
+  .dash-meta div { min-width: 0; }
+  .dash-meta dt { margin: 0; }
+  .dash-meta dd { font-weight: 600; }
+  .dash-card-text { margin: 16px 0 0; font-size: 14px; color: var(--muted); }
+  .dash-card .site-action { margin-top: 22px; }
   .updates-page { max-width: 900px; }
   .card.update-card, .card.update-notes { padding: 28px; }
   .update-card-heading { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 16px; }

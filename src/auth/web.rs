@@ -512,7 +512,9 @@ fn dashboard_sidebar(
     } else {
         ""
     };
-    let themes_icon = sidebar_icon("m14.622 17.897-10.68-2.913M18.376 2.622a1 1 0 1 1 3.002 3.002L17.36 9.643a.5.5 0 0 0 0 .707l.944.944a2.41 2.41 0 0 1 0 3.408l-.944.944a.5.5 0 0 1-.707 0L8.354 7.348a.5.5 0 0 1 0-.707l.944-.944a2.41 2.41 0 0 1 3.408 0l.944.944a.5.5 0 0 0 .707 0zM9 8c-1.804 2.71-3.97 3.46-6.583 3.948a.507.507 0 0 0-.302.819l7.32 8.883a1 1 0 0 0 1.185.204C12.735 20.405 16 16.792 16 15");
+    let themes_icon = sidebar_icon(
+        "m14.622 17.897-10.68-2.913M18.376 2.622a1 1 0 1 1 3.002 3.002L17.36 9.643a.5.5 0 0 0 0 .707l.944.944a2.41 2.41 0 0 1 0 3.408l-.944.944a.5.5 0 0 1-.707 0L8.354 7.348a.5.5 0 0 1 0-.707l.944-.944a2.41 2.41 0 0 1 3.408 0l.944.944a.5.5 0 0 0 .707 0zM9 8c-1.804 2.71-3.97 3.46-6.583 3.948a.507.507 0 0 0-.302.819l7.32 8.883a1 1 0 0 0 1.185.204C12.735 20.405 16 16.792 16 15",
+    );
     let themes_active = if section == "Themes" { " active" } else { "" };
     let themes_current = if section == "Themes" {
         " aria-current=\"page\""
@@ -673,22 +675,40 @@ pub(super) async fn workspace_content_for_collection(
 async fn dashboard_content(state: &AppState, user: &User, token: &str) -> String {
     let username = escape(&user.username);
     let email = escape(&user.email);
-    let registered = escape(&user.registered_at);
-    let login = escape(user.last_login_at.as_deref().unwrap_or("Not yet"));
+    let initial = user
+        .username
+        .chars()
+        .next()
+        .map(|c| c.to_ascii_uppercase())
+        .unwrap_or('U');
+    let format_date = |raw: Option<&str>, with_time: bool| {
+        raw.and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
+            .map(|date| {
+                date.format(if with_time {
+                    "%d %b %Y, %H:%M UTC"
+                } else {
+                    "%d %b %Y"
+                })
+                .to_string()
+            })
+            .unwrap_or_else(|| escape(raw.unwrap_or("Not yet")))
+    };
+    let registered = format_date(Some(&user.registered_at), false);
+    let login = format_date(user.last_login_at.as_deref(), true);
     let site = super::workspaces::current_workspace(state, user.id).await;
     let widgets = match &site {
         Some(site) => super::plugins::dashboard_widgets(&state.pool, site.id).await,
         None => String::new(),
     };
     let site_card = site.map_or(
-        r#"<section class="card empty-state"><span class="badge">A FRESH START</span><h2>No workspace selected.</h2><p>Create your first site or choose one from the workspace list.</p><a class="site-action mt-4" href="/ord-manage/workspaces">Choose a workspace</a></section>"#.to_owned(),
-        |site| format!(r##"<section class="card empty-state"><span class="badge">ACTIVE WORKSPACE</span><h2>{}</h2><p>Manage your collections and entries from the sidebar.</p><a class="site-action mt-4" href="/ord-manage/workspaces/{}">Workspace settings</a></section>"##, escape(&site.title), site.id),
+        format!(r##"<section class="card dash-card"><div class="dash-card-head"><span class="dash-tile">{}</span><div><p class="eyebrow">A fresh start</p><h2>No workspace selected</h2></div></div><p class="dash-card-text">Create your first site or choose one from the workspace list.</p><a class="site-action" href="/ord-manage/workspaces">Choose a workspace</a></section>"##, sidebar_icon("M12 5v14M5 12h14")),
+        |site| format!(r##"<section class="card dash-card"><div class="dash-card-head"><span class="dash-tile">{}</span><div><p class="eyebrow">Active workspace</p><h2>{}</h2></div></div><p class="dash-card-text">Manage collections and entries from the sidebar.</p><a class="site-action" href="/ord-manage/workspaces/{}">Workspace settings</a></section>"##, sidebar_icon("M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18M3 12h18M12 3c2.5 2.5 3.8 5.6 3.8 9s-1.3 6.5-3.8 9c-2.5-2.5-3.8-5.6-3.8-9S9.5 5.5 12 3z"), escape(&site.title), site.id),
     );
     let body = format!(
         r##"<section class="dashboard">
 <div class="dashboard-heading"><div><p class="eyebrow">YOUR WORKSPACE</p><h1>Welcome, {username}.</h1><p class="intro">A clean slate for your next great idea.</p></div>
 </div>
-<div class="dashboard-grid"><section class="card profile" aria-labelledby="profile-title"><p class="eyebrow">THE ESSENTIALS</p><h2 id="profile-title">Your account</h2><dl><dt>Username</dt><dd>{username}</dd><dt>Email</dt><dd>{email}</dd><dt>Registered (UTC)</dt><dd><time>{registered}</time></dd><dt>Last sign in (UTC)</dt><dd><time>{login}</time></dd></dl></section>
+<div class="dashboard-grid"><section class="card dash-profile" aria-labelledby="profile-title"><div class="dash-card-head"><span class="dash-avatar">{initial}</span><div><h2 id="profile-title">Your account</h2><p>{email}</p></div></div><dl class="dash-meta"><div><dt>Username</dt><dd>{username}</dd></div><div><dt>Member since</dt><dd><time>{registered}</time></dd></div><div><dt>Last sign in</dt><dd><time>{login}</time></dd></div></dl></section>
 {site_card}{widgets}</div>
 </section>"##
     );
