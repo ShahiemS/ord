@@ -634,6 +634,14 @@ async fn context(state: &AppState, headers: &HeaderMap) -> Result<Context, Respo
     })
 }
 
+fn section_of(field: &FieldDecl) -> &str {
+    if field.section.is_empty() {
+        "General"
+    } else {
+        field.section.as_str()
+    }
+}
+
 fn failure(status: StatusCode, message: &str) -> Response {
     let message = web::escape(message);
     (status, Html(web::document("Plugins", "workspace-page", &format!(
@@ -1209,8 +1217,13 @@ async fn settings(
     };
     let mut sections: Vec<&str> = Vec::new();
     for field in &plugin.settings_fields {
-        if !sections.contains(&field.section.as_str()) {
-            sections.push(&field.section);
+        let section = if field.section.is_empty() {
+            "General"
+        } else {
+            field.section.as_str()
+        };
+        if !sections.contains(&section) {
+            sections.push(section);
         }
     }
     sections.truncate(12);
@@ -1245,11 +1258,13 @@ async fn settings(
         let mut panels = String::new();
         let mut last_category = "";
         for (i, section) in sections.iter().enumerate() {
-            let tab = if section.is_empty() { "General" } else { section };
+            let tab = section;
             let category = plugin
                 .settings_fields
                 .iter()
-                .find(|field| field.section == *section && !field.category.is_empty())
+                .find(|field| {
+                    section_of(field) == *section && !field.category.is_empty()
+                })
                 .map_or("", |field| field.category.as_str());
             if !category.is_empty() && category != last_category {
                 bar.push_str(&format!(
@@ -1278,7 +1293,7 @@ async fn settings(
                 .settings_fields
                 .iter()
                 .any(|field| {
-                    field.section == *section
+                    section_of(field) == *section
                         && field.kind == "boolean"
                         && matches!(
                             saved.get(&field.key).map_or("", String::as_str),
@@ -1297,7 +1312,7 @@ async fn settings(
             let section_fields = plugin
                 .settings_fields
                 .iter()
-                .filter(|field| field.section == *section)
+                .filter(|field| section_of(field) == *section)
                 .collect::<Vec<_>>();
             let section_fields = settings_field_groups(&section_fields, &render_field);
             panels.push_str(&format!(r#"<section class="settings-tab-panel">{section_fields}</section>"#));
@@ -1418,7 +1433,7 @@ async fn save_settings(
     let tab = plugin
         .settings_fields
         .iter()
-        .map(|field| field.section.as_str())
+        .map(section_of)
         .any(|section| section == tab)
         .then_some(tab)
         .unwrap_or("");

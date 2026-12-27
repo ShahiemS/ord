@@ -58,7 +58,7 @@ label = "404 page title"
 kind = "text"
 section = "General"
 group = "404 page"
-hint = "Title for the 404 page. Defaults to "Page not found". Style the page in your theme\'s 404.html."
+hint = "Title for the 404 page. Defaults to Page not found. Style the page in your theme's 404.html."
 
 [[settings.fields]]
 key = "twitter"

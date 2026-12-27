@@ -59,6 +59,19 @@ The `llms` plugin hook returns `{"text": "..."}`; the host serves it as
 crawler access or guarantee AI indexing. Plugin settings allow up to 64
 fields; entry fields retain their 32-field limit.
 
+## 404 page
+
+Themes can ship an optional `404.html` part (listed on the theme's Files
+list). When the active theme has one, missing public pages render that
+template with the usual `{{title}}`, `{{site_title}}`, `{{header}}`,
+`{{footer}}`, `{{menu:slug}}`, `{{site:key}}` and `{{plugin:name}}` tokens,
+plus `theme.head`/`theme.footer` hook output. Otherwise Ord falls back to
+its built-in 404 page.
+
+The **404 page title** setting (General tab) changes the `{{title}}` text —
+default "Page not found" — via the `not_found` hook returning
+`{"title": "..."}`.
+
 ## 404 Monitor
 
 Enable **404 monitoring** under Diagnostics to record missing public GET/HEAD
