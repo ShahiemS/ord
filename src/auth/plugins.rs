@@ -1542,6 +1542,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bundled_seo_plugin_loads_and_registers_hooks() {
+        let plugin = load_plugin(std::path::Path::new("plugins/ord-seo")).expect("Ord SEO");
+        assert!(plugin.compatible && plugin.wasm.is_some());
+        assert!(plugin.hooks.contains(&"theme.head"));
+    }
+
+    #[test]
     fn validates_plugin_ids() {
         assert!(valid_id("ord-seo"));
         assert!(!valid_id("A"));

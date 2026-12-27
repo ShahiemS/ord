@@ -797,6 +797,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bundled_classic_renders_a_page() {
+        let theme = load_theme("classic").expect("Classic theme");
+        let vars = Values::from([
+            ("title".into(), "Sample".into()),
+            ("url".into(), "/sample".into()),
+            ("site_title".into(), "Demo".into()),
+            ("slug".into(), "sample".into()),
+            ("language".into(), "en".into()),
+        ]);
+        let html = render_entry(
+            &theme,
+            &vars,
+            "<p>Example content</p>",
+            &Values::new(),
+            &Default::default(),
+            &[],
+            &Values::new(),
+            &Values::new(),
+            &Default::default(),
+            &Values::new(),
+        );
+        assert!(html.contains("/themes/classic/style.css"));
+        assert!(html.contains("<p>Example content</p>"));
+        assert!(!html.contains("{{"));
+    }
+
+    #[test]
     fn fills_template_tokens_and_escapes_fields() {
         let theme = Theme {
             slug: "my-theme".into(),

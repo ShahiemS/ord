@@ -25,13 +25,22 @@ async fn authenticated_user(state: &AppState, headers: &HeaderMap) -> Result<Use
 }
 
 fn panel(token: &str, error: Option<&str>) -> String {
+    let status = updates::status();
+    let requirements = updates::configuration().and_then(|_| {
+        if let Some(release) = &status.release
+            && updates::newer(&release.version)
+            && !updates::active(&status)
+            && updates::release_files(release).is_ok()
+        {
+            updates::extension_support(release)?;
+        }
+        Ok(())
+    });
     render(
-        updates::status(),
+        status,
         token,
         error,
-        updates::configuration()
-            .err()
-            .map(|error| error.to_string()),
+        requirements.err().map(|e| e.to_string()),
     )
 }
 
@@ -51,11 +60,19 @@ fn render(
         .as_ref()
         .is_some_and(|release| updates::newer(&release.version));
     let active = updates::active(&status);
-    let ready = available && requirements.is_none() && !active;
+    let incomplete = available
+        && !active
+        && status
+            .release
+            .as_ref()
+            .is_some_and(|r| updates::release_files(r).is_err());
+    let ready = available && !incomplete && requirements.is_none() && !active;
     let availability = if status.phase == "recovery_required" {
         "Needs attention"
     } else if active {
         "Updating"
+    } else if incomplete {
+        "Release incomplete"
     } else if available {
         "Update available"
     } else if status.release.is_some() {
@@ -96,12 +113,20 @@ fn render(
         let notes = if release.notes.trim().is_empty() { "No release notes provided." } else { &release.notes };
         format!(r#"<section class="card update-notes"><h2>Release notes</h2><p class="update-meta">Released {}</p><pre class="update-release-notes">{}</pre></section>"#, escape(&date), escape(notes))
     });
-    let setup = requirements.as_ref().map_or(String::new(), |message| {
+    let setup = if incomplete {
         format!(
-            r#"<div class="update-alert update-alert-info"><strong>Updates need a quick setup</strong><br>{}</div>"#,
-            escape(message)
+            r#"<div class="update-alert update-alert-info" role="status">Ord {} does not have a complete download for {}. Check for updates again after the release files are published.</div>"#,
+            escape(latest),
+            updates::TARGET
         )
-    });
+    } else {
+        requirements.as_ref().map_or(String::new(), |message| {
+            format!(
+                r#"<div class="update-alert update-alert-info"><strong>Updates need a quick setup</strong><br>{}</div>"#,
+                escape(message)
+            )
+        })
+    };
     let job = status.job.as_ref().map_or(String::new(), |job| {
         format!(r#"<p class="update-note">Recovery files: <code>{}</code><br>Keep these private; backups contain the full database.</p>"#, escape(&job.display().to_string()))
     });
@@ -288,6 +313,42 @@ mod tests {
             }),
             ..updates::Status::default()
         };
+        let assets: Vec<_> = ["", ".json", ".sig"]
+            .iter()
+            .map(|suffix| {
+                let name = format!("ord-{}{suffix}", updates::TARGET);
+                updates::Asset {
+                    browser_download_url: format!(
+                        "https://github.com/ShahiemS/ord/releases/download/v{next}/{name}"
+                    ),
+                    name,
+                    state: "uploaded".into(),
+                    size: 12,
+                }
+            })
+            .collect();
+        for index in 0..3 {
+            let mut partial = assets.clone();
+            partial.remove(index);
+            status.release.as_mut().unwrap().assets = partial;
+            let html = render(status.clone(), "test-token", None, None);
+            assert!(html.contains("Release incomplete"));
+            assert!(html.contains("disabled>Install update"));
+            assert!(!html.contains("update-install-form"));
+        }
+        for issue in ["empty", "uploading", "wrong url"] {
+            let mut files = assets.clone();
+            match issue {
+                "empty" => files[0].size = 0,
+                "uploading" => files[1].state = "starter".into(),
+                _ => files[2].browser_download_url.push_str(".bad"),
+            }
+            status.release.as_mut().unwrap().assets = files;
+            assert!(
+                render(status.clone(), "test-token", None, None).contains("Release incomplete")
+            );
+        }
+        status.release.as_mut().unwrap().assets = assets;
         let html = render(status.clone(), "test-token", None, None);
         assert!(html.contains("Update available"));
         assert!(html.contains("1970-01-01 00:00:00 UTC"));

@@ -1,94 +1,151 @@
-name: Signed Ord release
+name: Publish ORD Release
+run-name: ORD ${{ inputs.bump }} ${{ inputs.preview && 'preview (Linux only)' || 'release' }}
+
 on:
-  push:
-    tags: ['v*.*.*', '[0-9]*.[0-9]*.[0-9]*']
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version increase
+        required: true
+        type: choice
+        default: patch
+        options: [patch, minor, major]
+      preview:
+        description: Test Linux x86_64 only without publishing
+        type: boolean
+        default: false
+
+concurrency:
+  group: ord-release
+  cancel-in-progress: false
+
 permissions:
   contents: read
+
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+      matrix: ${{ steps.next.outputs.matrix }}
+    steps:
+      - name: Require master
+        run: test "$GITHUB_REF" = refs/heads/master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Test release planning
+        run: python3 -B .github/test_release.py
+      - name: Choose next unused version
+        id: next
+        env:
+          BUMP: ${{ inputs.bump }}
+          PREVIEW: ${{ inputs.preview }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ "$PREVIEW" == true ]]; then args+=(--preview); fi
+          python3 .github/release.py plan "$BUMP" "${args[@]}" | tee -a "$GITHUB_OUTPUT"
+      - name: Record version
+        run: echo "### ORD ${{ steps.next.outputs.version }}" >> "$GITHUB_STEP_SUMMARY"
+
   build:
+    needs: plan
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            target: x86_64-unknown-linux-musl
-          - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-musl
-          - os: macos-15-intel
-            target: x86_64-apple-darwin
-          - os: macos-15
-            target: aarch64-apple-darwin
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      TARGET: ${{ matrix.target }}
+      ORD_RELEASE_FROM: ${{ vars.ORD_RELEASE_FROM }}
       MACOSX_DEPLOYMENT_TARGET: '13.0'
       CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - name: Install Rust target
-        run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1 && rustup target add '${{ matrix.target }}'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set version and install Rust
+        run: |
+          python3 .github/release.py prepare "$VERSION"
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustup target add "$TARGET"
       - name: Install Linux linker
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - name: Validate release version
-        shell: bash
+      - name: Test core, updater and bundled extensions
+        run: cargo test --locked --target "$TARGET"
+      - name: Build and verify executable identity
         run: |
-          python3 - <<'PY'
-          import json, os, re, subprocess
-          tag = os.environ['GITHUB_REF_NAME'].removeprefix('v')
-          assert re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', tag), 'Tag must be a stable semantic version (0.1.3 or v0.1.3)'
-          metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--no-deps', '--format-version', '1']))
-          version = metadata['packages'][0]['version']
-          assert re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version), 'Only stable semantic versions may be released'
-          assert tag == version, f'Tag {tag} does not match Cargo.toml version {version}'
-          PY
-      - name: Test
-        run: cargo test --locked --target '${{ matrix.target }}'
-      - name: Build
-        run: cargo build --locked --release --target '${{ matrix.target }}'
-      - name: Package and sign manifest
-        shell: bash
-        env:
-          ORD_RELEASE_PRIVATE_KEY: ${{ secrets.ORD_RELEASE_PRIVATE_KEY }}
-          ORD_RELEASE_FROM: ${{ vars.ORD_RELEASE_FROM }}
-          TARGET: ${{ matrix.target }}
-        run: |
-          set -euo pipefail
-          test -n "$ORD_RELEASE_PRIVATE_KEY"
-          test -n "$ORD_RELEASE_FROM"
-          umask 077
-          key="$(mktemp)"
-          trap 'rm -f "$key"' EXIT
-          printf '%s\n' "$ORD_RELEASE_PRIVATE_KEY" > "$key"
-          mkdir -p dist
+          cargo build --locked --release --target "$TARGET"
+          mkdir dist
           cp "target/$TARGET/release/ord-hosting-test" "dist/ord-$TARGET"
-          python3 - <<'PY'
-          import hashlib, json, os, pathlib
-          target = os.environ['TARGET']
-          binary = pathlib.Path('dist') / ('ord-' + target)
-          manifest = {'protocol': 1, 'version': os.environ['GITHUB_REF_NAME'].removeprefix('v'), 'target': target,
-                      'from': os.environ['ORD_RELEASE_FROM'], 'min_mysql_major': 8, 'min_mariadb': '10.6.0',
-                      'min_os_major': 13 if 'apple' in target else 5,
-                      'binary_sha256': hashlib.sha256(binary.read_bytes()).hexdigest()}
-          binary.with_suffix('.json').write_text(json.dumps(manifest, sort_keys=True) + '\n')
-          PY
-          openssl dgst -sha256 -sign "$key" -out "dist/ord-$TARGET.sig" "dist/ord-$TARGET.json"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+          "dist/ord-$TARGET" --ord-release-info | python3 -c '
+          import json, os, sys
+          info = json.load(sys.stdin)
+          if info != dict(version=os.environ["VERSION"], target=os.environ["TARGET"], protocol=1):
+              sys.exit("Incorrect release identity")'
+      - name: Test backup, restore and restart with a disposable database
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: bash .github/test-restart.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ord-${{ matrix.target }}
-          path: dist/*
+          path: dist/ord-${{ matrix.target }}
           if-no-files-found: error
+          retention-days: 2
+
   release:
-    needs: build
+    needs: [plan, build]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: dist
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ord-*
           merge-multiple: true
-      - name: Publish release
+          path: dist
+      - name: Prepare release commit
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          test "$(python3 .github/release.py plan "$BUMP" | head -n1)" = "version=$VERSION"
+          python3 .github/release.py prepare "$VERSION"
+      - name: Sign and verify all manifests
+        env:
+          ORD_RELEASE_PRIVATE_KEY: ${{ secrets.ORD_RELEASE_PRIVATE_KEY }}
+          ORD_RELEASE_FROM: ${{ vars.ORD_RELEASE_FROM }}
+          PREVIEW: ${{ inputs.preview }}
+        run: |
+          args=()
+          if [[ "$PREVIEW" == true ]]; then args+=(--preview); fi
+          python3 .github/release.py package "$VERSION" "${args[@]}"
+      - name: Publish only a complete release from the tested commit
+        if: inputs.preview == false
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes --title "Ord ${GITHUB_REF_NAME#v}"
+        run: |
+          set -euo pipefail
+          git fetch origin master --tags
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Cargo.toml Cargo.lock
+          git commit -m "Release ORD $VERSION"
+          git tag "$VERSION"
+          git push --atomic origin HEAD:refs/heads/master "refs/tags/$VERSION"
+          gh release create "$VERSION" --draft --verify-tag --generate-notes --title "ORD $VERSION" dist/*
+          gh release download "$VERSION" --dir "$RUNNER_TEMP/verify"
+          diff -qr dist "$RUNNER_TEMP/verify"
+          gh release edit "$VERSION" --draft=false --latest

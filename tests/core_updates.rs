@@ -144,10 +144,11 @@ else:
 import os, pathlib, sys
 args = sys.argv[1:]
 if '--version' in args:
-    print('mysql fixture')
+    print('MariaDB fixture' if os.environ.get('MARIADB_FIXTURE') else 'mysql fixture')
 elif '--execute' in args:
+    if bool(os.environ.get('MARIADB_FIXTURE')) == ('--no-login-paths' in args): sys.exit(2)
     query = args[args.index('--execute') + 1]
-    print('8.0.40' if query == 'SELECT VERSION()' else 'ord_users\tBASE TABLE\tInnoDB\t1024')
+    print(('10.6.28-MariaDB' if os.environ.get('MARIADB_FIXTURE') else '8.0.40') if query == 'SELECT VERSION()' else 'ord_users\tBASE TABLE\tInnoDB\t1024')
 else:
     root = pathlib.Path(os.environ['FIXTURE'])
     if os.environ.get('FAIL_RESTORE') == 'yes': sys.exit(1)
@@ -156,7 +157,19 @@ else:
         );
         executable(
             &root.join("tools/mysqldump"),
-            "#!/bin/sh\nif [ \"$1\" = '--version' ]; then echo 'mysqldump fixture'; else printf '%s\\n' 'DATABASE BACKUP'; fi\n",
+            r#"#!/bin/sh
+if [ "$1" = '--version' ]; then
+    if [ -n "$MARIADB_FIXTURE" ]; then echo 'MariaDB dump fixture'; else echo 'mysqldump fixture'; fi
+    exit 0
+fi
+for arg in "$@"; do
+    case "$arg" in
+        --connect-timeout=*) exit 7 ;;
+        --no-login-paths) if [ -n "$MARIADB_FIXTURE" ]; then exit 7; fi ;;
+    esac
+done
+echo 'DATABASE BACKUP'
+"#,
         );
         executable(
             &root.join("tools/df"),
@@ -164,7 +177,7 @@ else:
         );
         let assets: Vec<Value> = ["", ".json", ".sig"].into_iter().map(|extension| {
             let name = format!("ord-{target}{extension}");
-            json!({"name":name, "browser_download_url":format!("https://github.com/test/ord/releases/download/v{next}/{name}")})
+            json!({"name":name, "state":"uploaded", "size":1, "browser_download_url":format!("https://github.com/test/ord/releases/download/v{next}/{name}")})
         }).collect();
         let status = json!({"phase":"queued", "message":"test", "last_checked":0, "release":{"version":next, "tag":format!("v{next}"), "published_at":"2026-01-01T00:00:00Z", "notes":"test", "assets":assets}, "job":root.join("state/job")});
         fs::write(
@@ -390,4 +403,13 @@ fn invalid_signature_and_missing_compatibility_fail_closed() {
             .unwrap()
             .contains("Compatibility")
     );
+}
+
+#[test]
+fn mariadb_uses_supported_client_flags() {
+    let Some(fixture) = Fixture::new(false) else {
+        return;
+    };
+    successful(fixture.worker().env("MARIADB_FIXTURE", "1"));
+    assert_eq!(fixture.status()["phase"], "complete");
 }

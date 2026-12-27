@@ -179,6 +179,10 @@ pub struct Release {
 pub struct Asset {
     pub name: String,
     pub browser_download_url: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub size: u64,
 }
 #[derive(Deserialize)]
 struct GithubRelease {
@@ -532,7 +536,8 @@ pub async fn begin() -> Result<()> {
     if !newer(&release.version) {
         return Err("No newer stable release is available".into());
     }
-    compatibility(&Version::parse(&release.version)?)?;
+    release_files(release)?;
+    extension_support(release)?;
     let job = fs::canonicalize(directory())?.join(format!(
         "update-{}-{}",
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos(),
@@ -593,7 +598,18 @@ pub async fn begin() -> Result<()> {
     }
 }
 
-fn download(release: &Release, name: &str, path: &Path, limit: u64) -> Result<()> {
+pub fn extension_support(release: &Release) -> Result<()> {
+    compatibility(&Version::parse(&release.version)?)
+}
+
+pub fn release_files(release: &Release) -> Result<()> {
+    for suffix in [".json", ".sig", ""] {
+        asset_url(release, &format!("ord-{TARGET}{suffix}"))?;
+    }
+    Ok(())
+}
+
+fn asset_url<'a>(release: &'a Release, name: &str) -> Result<&'a str> {
     let asset = release
         .assets
         .iter()
@@ -605,10 +621,17 @@ fn download(release: &Release, name: &str, path: &Path, limit: u64) -> Result<()
         release.tag,
         name
     );
+    if asset.state != "uploaded" || asset.size == 0 {
+        return Err(format!("Release file {name} is not ready").into());
+    }
     if asset.browser_download_url != expected {
         return Err("Unexpected release asset URL".into());
     }
-    let mut command = curl(&asset.browser_download_url);
+    Ok(&asset.browser_download_url)
+}
+
+fn download(release: &Release, name: &str, path: &Path, limit: u64) -> Result<()> {
+    let mut command = curl(asset_url(release, name)?);
     command
         .arg("--max-filesize")
         .arg(limit.to_string())
@@ -651,10 +674,23 @@ fn database_connection(tool: &str, select_database: bool) -> Result<Command> {
         return Err("Updater requires an explicit database username".into());
     }
     let mut command = Command::new(tool);
+    // MariaDB clients do not implement MySQL's login-path file or its opt-out.
+    // Keep --no-defaults first and preserve the MySQL opt-out for MySQL binaries.
+    let mut identify = Command::new(tool);
+    identify.arg("--version");
+    let banner = output(identify)?;
+    command.arg("--no-defaults");
+    if !String::from_utf8_lossy(&banner)
+        .to_ascii_lowercase()
+        .contains("mariadb")
+    {
+        command.arg("--no-login-paths");
+    }
+    // Dump clients reject --connect-timeout. The backup process has its own deadline.
+    if matches!(tool, "mysql" | "mariadb") {
+        command.arg("--connect-timeout=10");
+    }
     command.args([
-        "--no-defaults",
-        "--no-login-paths",
-        "--connect-timeout=10",
         "--default-character-set=utf8mb4",
         "--protocol=TCP",
         "--host",
@@ -833,7 +869,8 @@ fn verify_and_stage(status: &mut Status, job: &Path) -> Result<()> {
     requirements()?;
     storage_requirements(job)?;
     let release = status.release.clone().ok_or("Missing release")?;
-    compatibility(&Version::parse(&release.version)?)?;
+    release_files(&release)?;
+    extension_support(&release)?;
     phase(
         status,
         "downloading",
@@ -1353,6 +1390,13 @@ mod tests {
             Version::parse(VERSION).unwrap().major + 1
         )));
     }
+    #[test]
+    fn release_source_range_is_valid_when_configured() {
+        if let Ok(range) = env::var("ORD_RELEASE_FROM") {
+            VersionReq::parse(&range).expect("Invalid ORD_RELEASE_FROM");
+        }
+    }
+
     #[test]
     fn manifest_binds_version_platform_and_source() {
         let next = format!("{}.0.0", Version::parse(VERSION).unwrap().major + 1);
