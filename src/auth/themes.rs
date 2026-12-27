@@ -294,6 +294,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/ord-manage/themes/{slug}/activate", post(activate))
         .route("/ord-manage/themes/{slug}/rename", post(rename))
         .route("/themes/{slug}/style.css", get(stylesheet))
+        .route("/themes/{slug}/assets/{*path}", get(theme_asset))
 }
 
 pub(super) struct Theme {
@@ -623,92 +624,6 @@ pub(super) fn render_blocks(data: &str, templates: &HashMap<String, String>) -> 
         .collect()
 }
 
-/// Plain-text summary of a `blocks` field for contexts without theme output.
-pub(super) fn blocks_plain_text(data: &str) -> String {
-    let Ok(blocks) = serde_json::from_str::<Vec<serde_json::Map<String, serde_json::Value>>>(data)
-    else {
-        return String::new();
-    };
-    blocks
-        .iter()
-        .filter_map(
-            |block| match block.get("type").and_then(|kind| kind.as_str())? {
-                "text" => block.get("html").and_then(|v| v.as_str()).map(|html| {
-                    let mut text = String::with_capacity(html.len());
-                    let mut tag = false;
-                    for c in html.chars() {
-                        match c {
-                            '<' => tag = true,
-                            '>' => tag = false,
-                            _ if !tag => text.push(c),
-                            _ => {}
-                        }
-                    }
-                    text.trim().to_owned()
-                }),
-                "heading" | "quote" => block
-                    .get("text")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_owned),
-                "button" => block
-                    .get("label")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_owned),
-                "image" | "divider" => None,
-                _ => {
-                    let textual = |value: &str| {
-                        !(value.starts_with("/uploads/")
-                            || value.starts_with("http://")
-                            || value.starts_with("https://")
-                            || value == "true")
-                    };
-                    let meta = |key: &str| key == "type" || key.ends_with("_target");
-                    let text = block
-                        .iter()
-                        .filter(|(key, _)| !meta(key))
-                        .filter_map(|(_, value)| match value {
-                            serde_json::Value::String(value) if textual(value) => {
-                                Some(value.clone())
-                            }
-                            serde_json::Value::Array(items) => Some(
-                                items
-                                    .iter()
-                                    .filter_map(|item| {
-                                        item.as_object().map(|object| {
-                                            object
-                                                .iter()
-                                                .filter(|(key, _)| !meta(key))
-                                                .filter_map(|(_, value)| value.as_str())
-                                                .filter(|value| textual(value))
-                                                .collect::<Vec<_>>()
-                                                .join(" ")
-                                        })
-                                    })
-                                    .collect::<Vec<_>>()
-                                    .join(" "),
-                            ),
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    let mut plain = String::with_capacity(text.len());
-                    let mut tag = false;
-                    for c in text.chars() {
-                        match c {
-                            '<' => tag = true,
-                            '>' => tag = false,
-                            _ if !tag => plain.push(c),
-                            _ => {}
-                        }
-                    }
-                    Some(plain)
-                }
-            },
-        )
-        .filter(|text| !text.trim().is_empty())
-        .collect::<Vec<String>>()
-        .join(" ")
-}
 
 /// Renders the optional `404.html` part like a page, without entry fields.
 pub(super) fn render_not_found(
@@ -864,6 +779,66 @@ async fn stylesheet(Path(slug): Path<String>) -> Response {
             .into_response(),
         _ => StatusCode::NOT_FOUND.into_response(),
     }
+}
+
+/// Public theme assets under `themes/{slug}/assets/`, e.g.
+/// `/themes/almeredirect/assets/icons/Menu01Icon.svg`. Dotfiles and `..`
+/// segments are rejected and the resolved file must stay inside `assets/`.
+async fn theme_asset(Path((slug, path)): Path<(String, String)>) -> Response {
+    if !valid_slug(&slug)
+        || path.starts_with('/')
+        || path.contains('\\')
+        || path
+            .split('/')
+            .any(|part| part.is_empty() || part == ".." || part.starts_with('.'))
+    {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let root = theme_dir(&slug).join("assets");
+    let Ok(root) = root.canonicalize() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let file = match root.join(&path).canonicalize() {
+        Ok(file) if file.starts_with(&root) && file.is_file() => file,
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let Ok(bytes) = std::fs::read(&file) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let kind = match file
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("avif") => "image/avif",
+        Some("ico") => "image/x-icon",
+        Some("woff") => "font/woff",
+        Some("woff2") => "font/woff2",
+        Some("ttf") => "font/ttf",
+        Some("otf") => "font/otf",
+        Some("mp4") => "video/mp4",
+        Some("webm") => "video/webm",
+        Some("pdf") => "application/pdf",
+        Some("css") => "text/css; charset=utf-8",
+        Some("js") => "text/javascript; charset=utf-8",
+        Some("json") => "application/json",
+        Some("txt") => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    };
+    (
+        [
+            (header::CONTENT_TYPE, kind),
+            (header::CACHE_CONTROL, "public, max-age=60"),
+        ],
+        bytes,
+    )
+        .into_response()
 }
 
 pub(super) struct Context {
@@ -1469,7 +1444,6 @@ mod tests {
         let escaped = render_blocks(r#"[{"type":"heading","text":"<script>"}]"#, &HashMap::new());
         assert!(escaped.contains("&lt;script&gt;"));
         assert_eq!(render_blocks("not json", &HashMap::new()), "");
-        assert_eq!(blocks_plain_text(data), "Welkom Body Mooi");
     }
 
     #[test]

@@ -1,12 +1,12 @@
 <div class="ad-home"><section class="relative isolate overflow-hidden bg-petrol text-white" aria-labelledby="page-title">
       <div class="mx-auto w-full max-w-[1300px] py-12 sm:py-16 lg:py-24">
-        <img src="/ord-assets/almeredirect/almere-hero.jpg" class="absolute inset-y-0 right-0 h-full w-full object-cover object-[center_70%] opacity-70 sm:w-1/2" alt="" aria-hidden="true">
+        <img src="/themes/almeredirect/assets/almere-hero.jpg" class="absolute inset-y-0 right-0 h-full w-full object-cover object-[center_70%] opacity-70 sm:w-1/2" alt="" aria-hidden="true">
         <div class="absolute inset-y-0 right-0 w-full bg-gradient-to-r from-petrol via-petrol/30 to-petrol/10 sm:w-1/2" aria-hidden="true"></div>
                 <div class="relative z-10 max-w-3xl">
           <h1 id="page-title" class="text-[36px] font-bold leading-[1.12] tracking-[-1px] sm:text-[48px] lg:text-[58px]"><span class="ad-value">{{site:hero_titel}}</span><span>Vind het in Almere.</span></h1>
           <p class="mt-4 max-w-2xl text-[16px] leading-relaxed text-mint sm:text-lg"><span class="ad-value">{{site:hero_intro}}</span><span>Vind restaurants, winkels, specialisten en fijne adressen in Almere. Zoek op bedrijf, categorie of stadsdeel.</span></p>
           <form action="/" class="mt-7 flex max-w-2xl items-center gap-3 rounded-lg bg-white p-2 pl-4 text-muted shadow-xl" role="search">
-            <img src="/ord-assets/almeredirect/icons/Search01Icon.svg" class="icon" alt="" aria-hidden="true">
+            <img src="/themes/almeredirect/assets/icons/Search01Icon.svg" class="icon" alt="" aria-hidden="true">
             <label for="home-search" class="sr-only">Zoek een bedrijf of categorie</label>
             <input id="home-search" name="q" type="search" placeholder="Waar ben je naar op zoek?" class="min-w-0 flex-1 bg-transparent py-3 text-[15px] text-ink outline-none placeholder:text-muted">
             <button type="submit" class="btn-primary min-h-11">Zoeken</button>
@@ -24,10 +24,10 @@
           <h2 id="populaire-categorieen" class="section-title">Populaire categorieën</h2>
           <p class="mt-2 text-[15px] text-body">De meest gezochte ondernemingen in Almere.</p>
         </div>
-        <a href="/categorieen" class="text-link">Bekijk alle categorieën <img src="/ord-assets/almeredirect/icons/ArrowRight02Icon.svg" class="icon" alt="" aria-hidden="true"></a>
+        <a href="/categorieen" class="text-link">Bekijk alle categorieën <img src="/themes/almeredirect/assets/icons/ArrowRight02Icon.svg" class="icon" alt="" aria-hidden="true"></a>
       </div>
       <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {{#each collection:categories where:show_homepage sort:title}}<a href="{{url}}" class="info-card transition hover:border-teal hover:shadow-sm"><div class="info-icon"><img src="/ord-assets/almeredirect/icons/GridViewIcon.svg" class="icon" alt="" aria-hidden="true"></div><h3 class="card-title">{{title}}</h3><p class="text-[15px] leading-[1.7] text-body">{{field:beschrijving}}</p></a>{{/each}}
+        {{#each collection:categories where:show_homepage sort:title}}<a href="{{url}}" class="info-card transition hover:border-teal hover:shadow-sm"><div class="info-icon"><img src="/themes/almeredirect/assets/icons/GridViewIcon.svg" class="icon" alt="" aria-hidden="true"></div><h3 class="card-title">{{title}}</h3><p class="text-[15px] leading-[1.7] text-body">{{field:beschrijving}}</p></a>{{/each}}
       </div>
     </section>
 
@@ -37,11 +37,11 @@
           <h2 id="uitgelicht" class="section-title">Uitgelichte bedrijven</h2>
           <p class="mt-2 text-[15px] text-body">Lokale favorieten uit verschillende stadsdelen.</p>
         </div>
-        <a href="/companies" class="text-link">Bekijk alle bedrijven <img src="/ord-assets/almeredirect/icons/ArrowRight02Icon.svg" class="icon" alt="" aria-hidden="true"></a>
+        <a href="/companies" class="text-link">Bekijk alle bedrijven <img src="/themes/almeredirect/assets/icons/ArrowRight02Icon.svg" class="icon" alt="" aria-hidden="true"></a>
       </div>
       <div class="grid gap-4 md:grid-cols-3 lg:gap-5">
         {{#each collection:companies limit:3}}<a href="{{url}}" class="group overflow-hidden rounded-lg border border-line transition hover:border-teal hover:shadow-sm">
-          <div class="relative h-44 bg-mint/35 bg-cover bg-center transition duration-300 group-hover:scale-[1.03]" style="background-image:url(&quot;{{field:afbeelding}}&quot;)"><span class="absolute bottom-3 left-3 flex size-9 items-center justify-center rounded-lg bg-white"><img src="/ord-assets/almeredirect/icons/GridViewIcon.svg" class="icon size-4" alt="" aria-hidden="true"></span></div>
+          <div class="relative h-44 bg-mint/35 bg-cover bg-center transition duration-300 group-hover:scale-[1.03]" style="background-image:url(&quot;{{field:afbeelding}}&quot;)"><span class="absolute bottom-3 left-3 flex size-9 items-center justify-center rounded-lg bg-white"><img src="/themes/almeredirect/assets/icons/GridViewIcon.svg" class="icon size-4" alt="" aria-hidden="true"></span></div>
           <div class="p-5"><h3 class="card-title">{{title}}</h3><p class="mt-1 text-sm text-muted">{{field:categorie}} · {{field:stadsdeel}}</p><p class="mt-3 text-sm font-bold text-petrol">{{field:beschrijving}}</p></div>
         </a>{{/each}}
       </div>
@@ -53,7 +53,7 @@
           <h2 id="nieuws" class="section-title">Nieuws uit Almere</h2>
           <p class="mt-2 text-[15px] text-body">Lokale updates, nieuwe ondernemers en evenementen in de stad.</p>
         </div>
-        <a href="/posts" class="text-link">Al het nieuws <img src="/ord-assets/almeredirect/icons/ArrowRight02Icon.svg" class="icon" alt="" aria-hidden="true"></a>
+        <a href="/posts" class="text-link">Al het nieuws <img src="/themes/almeredirect/assets/icons/ArrowRight02Icon.svg" class="icon" alt="" aria-hidden="true"></a>
       </div>
       <div class="grid gap-4 md:grid-cols-3 lg:gap-5">
         {{#each collection:posts limit:3}}<article class="group overflow-hidden rounded-lg border border-line transition hover:border-teal">
@@ -63,7 +63,7 @@
               <p class="text-sm font-bold text-teal">AlmereDirect · {{field:datum}}</p>
               <h3 class="card-title mt-2 group-hover:text-teal">{{title}}</h3>
               <p class="text-sm text-body">{{field:beschrijving}}</p>
-              <span class="text-link mt-4">Lees artikel <img src="/ord-assets/almeredirect/icons/ArrowRight02Icon.svg" class="icon" alt="" aria-hidden="true"></span>
+              <span class="text-link mt-4">Lees artikel <img src="/themes/almeredirect/assets/icons/ArrowRight02Icon.svg" class="icon" alt="" aria-hidden="true"></span>
             </div>
           </a>
         </article>{{/each}}      </div>
