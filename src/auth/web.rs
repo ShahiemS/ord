@@ -708,7 +708,7 @@ async fn dashboard_content(state: &AppState, user: &User, token: &str) -> String
         r##"<section class="dashboard">
 <div class="dashboard-heading"><div><p class="eyebrow">YOUR WORKSPACE</p><h1>Welcome, {username}.</h1><p class="intro">A clean slate for your next great idea.</p></div>
 </div>
-<div class="dashboard-grid"><section class="card dash-profile" aria-labelledby="profile-title"><div class="dash-card-head"><span class="dash-avatar">{initial}</span><div><h2 id="profile-title">Your account</h2><p>{email}</p></div></div><dl class="dash-meta"><div><dt>Username</dt><dd>{username}</dd></div><div><dt>Member since</dt><dd><time>{registered}</time></dd></div><div><dt>Last sign in</dt><dd><time>{login}</time></dd></div></dl></section>
+<div class="dashboard-grid"><section class="card dash-profile" aria-labelledby="profile-title"><div class="dash-card-head"><span class="dash-avatar">{initial}</span><div><h2 id="profile-title">Your account</h2><p>{email}</p></div></div><dl class="dash-meta"><div><dt>Username</dt><dd class="dash-username">{username}</dd></div><div><dt>Member since</dt><dd><time>{registered}</time></dd></div><div><dt>Last sign in</dt><dd><time>{login}</time></dd></div></dl></section>
 {site_card}{widgets}</div>
 </section>"##
     );
