@@ -199,7 +199,7 @@ fn repository() -> Result<String> {
     {
         return Err("Invalid GitHub repository".into());
     }
-    Ok(repository)
+    Ok(repository.to_string())
 }
 
 fn curl(url: &str) -> Command {
