@@ -3,7 +3,6 @@
         <img src="/ord-assets/almeredirect/almere-hero.jpg" class="absolute inset-y-0 right-0 h-full w-full object-cover object-[center_70%] opacity-70 sm:w-1/2" alt="" aria-hidden="true">
         <div class="absolute inset-y-0 right-0 w-full bg-gradient-to-r from-petrol via-petrol/30 to-petrol/10 sm:w-1/2" aria-hidden="true"></div>
                 <div class="relative z-10 max-w-3xl">
-          <p class="mb-3 flex items-center gap-2 text-sm font-bold uppercase tracking-[0.08em] text-mint"><img src="/ord-assets/almeredirect/icons/Store01IconWhite.svg" class="icon size-4" alt="" aria-hidden="true"><span>Lokale bedrijven</span><span class="text-white/40" aria-hidden="true">/</span><span class="font-normal normal-case tracking-normal">Almere</span></p>
           <h1 id="page-title" class="text-[36px] font-bold leading-[1.12] tracking-[-1px] sm:text-[48px] lg:text-[58px]"><span class="ad-value">{{site:hero_titel}}</span><span>Vind het in Almere.</span></h1>
           <p class="mt-4 max-w-2xl text-[16px] leading-relaxed text-mint sm:text-lg"><span class="ad-value">{{site:hero_intro}}</span><span>Vind restaurants, winkels, specialisten en fijne adressen in Almere. Zoek op bedrijf, categorie of stadsdeel.</span></p>
           <form action="/" class="mt-7 flex max-w-2xl items-center gap-3 rounded-lg bg-white p-2 pl-4 text-muted shadow-xl" role="search">
@@ -27,7 +26,7 @@
         </div>
       </div>
       <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {{#each collection:categories}}<a href="{{url}}" class="info-card transition hover:border-teal hover:shadow-sm"><div class="info-icon"><img src="/ord-assets/almeredirect/icons/GridViewIcon.svg" class="icon" alt="" aria-hidden="true"></div><h3 class="card-title">{{title}}</h3><p class="text-[15px] leading-[1.7] text-body">{{field:description}}</p></a>{{/each}}
+        {{#each collection:categories}}<a href="{{url}}" class="info-card transition hover:border-teal hover:shadow-sm"><div class="info-icon"><img src="/ord-assets/almeredirect/icons/GridViewIcon.svg" class="icon" alt="" aria-hidden="true"></div><h3 class="card-title">{{title}}</h3><p class="text-[15px] leading-[1.7] text-body">{{field:beschrijving}}</p></a>{{/each}}
       </div>
     </section>
 
@@ -115,11 +114,7 @@
           </div>
           <div class="flex flex-wrap gap-2.5">
             <button type="button" class="menu-item !border-teal !bg-mint">Heel Almere</button>
-            <button type="button" class="menu-item" data-page="Almere Stad">Almere Stad</button>
-            <button type="button" class="menu-item" data-page="Almere Buiten">Almere Buiten</button>
-            <button type="button" class="menu-item" data-page="Almere Poort">Almere Poort</button>
-            <button type="button" class="menu-item" data-page="Almere Haven">Almere Haven</button>
-            <button type="button" class="menu-item" data-page="Almere Hout">Almere Hout</button>
+            {{#each collection:city}}<a href="{{url}}" class="menu-item">{{title}}</a>{{/each}}
           </div>
         </div>
       </div>

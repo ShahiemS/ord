@@ -1,2 +1,2 @@
 [theme]
-ord_version = ">=0.1.4, <=0.1.7"
+ord_version = ">=0.1.4, <0.2.0"

@@ -5,6 +5,7 @@ description = "Meta description and Open Graph tags, plus a word-count helper."
 version = "1.0.0"
 author = "Ord"
 min_ord_version = "0.1.0"
+ord_version = ">=0.1.4, <0.2.0"
 entrypoint = "plugin.wasm"
 preview = "serp social"
 editor_assets = ["editor.css", "editor.js"]
