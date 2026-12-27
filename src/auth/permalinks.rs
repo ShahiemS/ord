@@ -855,7 +855,7 @@ async fn public_entry(
             .fetch_all(pool)
             .await
             .unwrap_or_default();
-        let entries: Vec<super::themes::Entry> = siblings
+        let mut entries: Vec<super::themes::Entry> = siblings
             .iter()
             .filter_map(|entry| {
                 let slug = entry.get::<Option<&str>, _>("slug")?;
@@ -871,9 +871,35 @@ async fn public_entry(
                         ),
                     ]),
                     fields,
+                    collection: None,
                 })
             })
             .collect();
+        for collection in super::themes::referenced_collections(&theme) {
+            let rows = match sqlx::query(&crate::db::sql("SELECT e.title, e.slug, CAST(e.data AS CHAR) AS data, t.permalink_pattern FROM content_entries e JOIN content_types t ON t.id = e.content_type_id WHERE t.workspace_id = ? AND t.slug = ? AND e.status = 'published' AND t.permalink_pattern IS NOT NULL ORDER BY e.updated_at DESC, e.id DESC LIMIT 50"))
+                .bind(workspace_id)
+                .bind(&collection)
+                .fetch_all(pool)
+                .await
+            {
+                Ok(rows) => rows,
+                Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            };
+            entries.extend(rows.iter().filter_map(|entry| {
+                let slug = entry.get::<Option<&str>, _>("slug")?;
+                let url = entry_path(entry.get::<&str, _>("permalink_pattern"), slug)?;
+                let fields = serde_json::from_str(entry.get::<&str, _>("data")).ok()?;
+                Some(super::themes::Entry {
+                    vars: HashMap::from([
+                        ("title".into(), web::escape(entry.get::<&str, _>("title"))),
+                        ("slug".into(), web::escape(slug)),
+                        ("url".into(), web::escape(&url)),
+                    ]),
+                    fields,
+                    collection: Some(collection.clone()),
+                })
+            }));
+        }
         let vars = HashMap::from([
             ("title".into(), title.clone()),
             ("site_title".into(), site.clone()),

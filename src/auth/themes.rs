@@ -267,6 +267,19 @@ pub(super) async fn resolved_theme(
 pub(super) struct Entry {
     pub(super) vars: Values,
     pub(super) fields: Values,
+    pub(super) collection: Option<String>,
+}
+
+pub(super) fn referenced_collections(theme: &Theme) -> std::collections::BTreeSet<String> {
+    [&theme.post, &theme.header, &theme.footer, &theme.page]
+        .into_iter()
+        .flat_map(|template| template.split("{{").skip(1))
+        .filter_map(|part| part.split_once("}}"))
+        .filter_map(|(token, _)| token.trim().strip_prefix("#each collection:"))
+        .map(str::trim)
+        .filter(|slug| !slug.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -299,13 +312,23 @@ fn fill(
                 ),
                 None => ("", &rest[start + 2 + end + 2..]),
             };
-            if name.trim() == "entries" {
-                for entry in entries {
+            let name = name.trim();
+            let collection = name.strip_prefix("collection:").map(str::trim);
+            let plain_fields = std::collections::HashSet::new();
+            if name == "entries" || collection.is_some() {
+                for entry in entries
+                    .iter()
+                    .filter(|entry| entry.collection.as_deref() == collection)
+                {
                     output.push_str(&fill(
                         inner,
                         &entry.vars,
                         &entry.fields,
-                        html_fields,
+                        if collection.is_some() {
+                            &plain_fields
+                        } else {
+                            html_fields
+                        },
                         &[],
                         menus,
                         site,
@@ -445,7 +468,7 @@ pub(super) fn render_entry(
         vars,
         fields,
         html_fields,
-        &[],
+        entries,
         menus,
         site,
         site_html,
@@ -456,7 +479,7 @@ pub(super) fn render_entry(
         vars,
         fields,
         html_fields,
-        &[],
+        entries,
         menus,
         site,
         site_html,
@@ -482,7 +505,7 @@ pub(super) fn render_entry(
         &page_vars,
         fields,
         html_fields,
-        &[],
+        entries,
         menus,
         site,
         site_html,
@@ -905,6 +928,7 @@ mod tests {
                     ("url".into(), "/blog/first".into()),
                 ]),
                 fields: Values::from([("intro".into(), "Hi <em>".into())]),
+                collection: None,
             },
             Entry {
                 vars: Values::from([
@@ -913,6 +937,7 @@ mod tests {
                     ("url".into(), "/blog/second".into()),
                 ]),
                 fields: Values::new(),
+                collection: None,
             },
         ];
         let html = render_entry(
@@ -934,6 +959,77 @@ mod tests {
         assert!(html.contains(r#"<li><a href="/blog/second">Second</a> T&lt;em&gt;</li>"#));
         assert!(!html.contains("{{#each"));
         assert!(!html.contains("{{/each}}"));
+    }
+
+    #[test]
+    fn collection_loops_are_isolated_and_escape_fields() {
+        let entries = vec![
+            Entry {
+                vars: Values::from([("title".into(), "Home".into())]),
+                fields: Values::new(),
+                collection: None,
+            },
+            Entry {
+                vars: Values::from([
+                    ("title".into(), "Food &amp; drink".into()),
+                    ("url".into(), "/categories/food".into()),
+                ]),
+                fields: Values::from([("description".into(), "<script>".into())]),
+                collection: Some("categories".into()),
+            },
+        ];
+        let html = fill(
+            "{{#each entries}}{{title}}{{/each}}|{{#each collection:categories}}<a href=\"{{url}}\">{{title}}</a>{{field:description}}{{/each}}|{{#each collection:missing}}{{title}}{{/each}}",
+            &Values::new(),
+            &Values::new(),
+            &std::collections::HashSet::from(["description".into()]),
+            &entries,
+            &Values::new(),
+            &Values::new(),
+            &Default::default(),
+            &Values::new(),
+        );
+        assert_eq!(
+            html,
+            "Home|<a href=\"/categories/food\">Food &amp; drink</a>&lt;script&gt;|"
+        );
+    }
+
+    #[test]
+    fn collection_references_are_deduplicated_across_theme_parts() {
+        let theme = Theme {
+            slug: "t".into(),
+            name: "T".into(),
+            page: "{{#each collection:news}}{{title}}{{/each}}{{header}}{{content}}{{footer}}"
+                .into(),
+            post: "{{#each collection:categories}}{{title}}{{/each}}".into(),
+            header: "{{ #each collection:categories }}{{title}}{{/each}}".into(),
+            footer: "{{#each entries}}{{title}}{{/each}}".into(),
+            has_css: false,
+            not_found: None,
+        };
+        assert_eq!(
+            referenced_collections(&theme),
+            std::collections::BTreeSet::from(["categories".into(), "news".into(),])
+        );
+        let entries = vec![Entry {
+            vars: Values::from([("title".into(), "Category".into())]),
+            fields: Values::new(),
+            collection: Some("categories".into()),
+        }];
+        let html = render_entry(
+            &theme,
+            &Values::new(),
+            "",
+            &Values::new(),
+            &Default::default(),
+            &entries,
+            &Values::new(),
+            &Values::new(),
+            &Default::default(),
+            &Values::new(),
+        );
+        assert_eq!(html, "CategoryCategory");
     }
 
     #[test]

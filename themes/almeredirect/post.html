@@ -13,10 +13,7 @@
             <button type="submit" class="btn-primary min-h-11">Zoeken</button>
           </form>
           <div class="mt-5 flex flex-wrap gap-2.5 text-sm font-bold">
-            <a href="/?gids=eten-drinken" class="rounded-full bg-teal px-4 py-2 text-white transition hover:bg-petrol">Eten &amp; drinken</a>
-            <a href="/?gids=categorie" class="rounded-full bg-teal px-4 py-2 text-white transition hover:bg-petrol">Winkelen</a>
-            <a href="/?gids=categorie" class="rounded-full bg-teal px-4 py-2 text-white transition hover:bg-petrol">Gezondheid</a>
-            <a href="/?gids=categorie" class="rounded-full bg-teal px-4 py-2 text-white transition hover:bg-petrol">Beauty</a>
+            {{#each collection:categories}}<a href="{{url}}" class="rounded-full bg-teal px-4 py-2 text-white transition hover:bg-petrol">{{title}}</a>{{/each}}
           </div>
         </div>
       </div>
@@ -28,13 +25,9 @@
           <h2 id="populaire-categorieen" class="section-title">Populaire categorieën</h2>
           <p class="mt-2 text-[15px] text-body">De meest gezochte ondernemingen in Almere.</p>
         </div>
-        <a href="/?gids=categorie" class="text-link">Alle categorieën <img src="/ord-assets/almeredirect/icons/ArrowRight02Icon.svg" class="icon" alt="" aria-hidden="true"></a>
       </div>
       <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <a href="/?gids=eten-drinken" class="info-card transition hover:border-teal hover:shadow-sm"><div class="info-icon"><img src="/ord-assets/almeredirect/icons/Restaurant01IconGray.svg" class="icon" alt="" aria-hidden="true"></div><h3 class="card-title">Eten &amp; drinken</h3><p class="text-[15px] leading-[1.7] text-body">Restaurants, cafés en bakkers.</p><span class="text-sm font-bold text-teal">128 bedrijven</span></a>
-        <a href="/?gids=categorie" class="info-card transition hover:border-teal hover:shadow-sm"><div class="info-icon"><img src="/ord-assets/almeredirect/icons/ShoppingBag01Icon.svg" class="icon" alt="" aria-hidden="true"></div><h3 class="card-title">Winkelen</h3><p class="text-[15px] leading-[1.7] text-body">Winkels, boetieks en retail.</p><span class="text-sm font-bold text-teal">214 bedrijven</span></a>
-        <a href="/?gids=categorie" class="info-card transition hover:border-teal hover:shadow-sm"><div class="info-icon"><img src="/ord-assets/almeredirect/icons/Doctor01Icon.svg" class="icon" alt="" aria-hidden="true"></div><h3 class="card-title">Gezondheid</h3><p class="text-[15px] leading-[1.7] text-body">Zorg, welzijn en specialisten.</p><span class="text-sm font-bold text-teal">96 bedrijven</span></a>
-        <a href="/?gids=categorie" class="info-card transition hover:border-teal hover:shadow-sm"><div class="info-icon"><img src="/ord-assets/almeredirect/icons/SparklesIcon.svg" class="icon" alt="" aria-hidden="true"></div><h3 class="card-title">Beauty</h3><p class="text-[15px] leading-[1.7] text-body">Salons, kappers en wellness.</p><span class="text-sm font-bold text-teal">59 bedrijven</span></a>
+        {{#each collection:categories}}<a href="{{url}}" class="info-card transition hover:border-teal hover:shadow-sm"><div class="info-icon"><img src="/ord-assets/almeredirect/icons/GridViewIcon.svg" class="icon" alt="" aria-hidden="true"></div><h3 class="card-title">{{title}}</h3><p class="text-[15px] leading-[1.7] text-body">{{field:description}}</p></a>{{/each}}
       </div>
     </section>
 
