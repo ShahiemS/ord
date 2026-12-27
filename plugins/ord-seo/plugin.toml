@@ -8,7 +8,7 @@ min_ord_version = "0.1.0"
 entrypoint = "plugin.wasm"
 
 [[nav]]
-label = "SEO tips"
+label = "Ord SEO"
 url = "/ord-manage/plugins/ord-seo/settings"
 
 [[settings.fields]]
@@ -28,12 +28,28 @@ label = "Twitter handle"
 kind = "text"
 hint = "With or without the leading @."
 
+[[settings.fields]]
+key = "default_image"
+label = "Default OG image"
+kind = "media"
+hint = "Fallback share image when an entry has no OG image."
+
 [[fields]]
 key = "seo_title"
-label = "SEO title"
+label = "Meta title"
 kind = "text"
+section = "Meta"
+hint = "Overrides the page title in search results and social cards."
 
 [[fields]]
 key = "seo_description"
 label = "Meta description"
 kind = "long_text"
+section = "Meta"
+
+[[fields]]
+key = "og_image"
+label = "OG image"
+kind = "media"
+section = "Social"
+hint = "Image shown when this page is shared on social media."

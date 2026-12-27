@@ -1,8 +1,21 @@
 # Ord SEO — example plugin
 
-Adds `<meta name="description">`, keywords, Open Graph and Twitter tags to
-public pages, per-entry SEO fields, a sidebar link, a dashboard widget, and a
-`{{plugin:word_count}}` template variable.
+Adds per-entry meta title, meta description and OG image fields, plus
+keywords, Open Graph and Twitter Card tags to public pages. Includes a
+sidebar link, a dashboard widget, and a `{{plugin:word_count}}` template
+variable.
+
+Per-entry fields (all optional, shown on every entry form):
+
+- **Meta title** — overrides the rendered `<title>` and `og:title`
+- **Meta description** — `<meta name="description">`, `og:description`,
+  `twitter:description` (falls back to the workspace default)
+- **OG image** — media picker; emits absolute `og:image`/`twitter:image`
+  URLs and switches `twitter:card` to `summary_large_image` (falls back to
+  the workspace default image)
+
+Workspace settings: default description, default OG image, keywords and a
+Twitter handle — used when an entry leaves its fields empty.
 
 ## Build the WASM module
 
@@ -58,7 +71,8 @@ cannot take Ord down, they just skip the plugin output for that call.
 - `[[settings.fields]]` — shown on the plugin's settings page, stored per
   workspace (`key`, `label`, `kind`, `hint`)
 - `[[fields]]` — extra entry fields added to every collection, stored in the
-  entry's data as `plugin_{id}_{key}`
+  entry's data as `plugin_{id}_{key}`. Rendered as a separate card under the
+  entry editor, grouped into tabs by `section` (e.g. `section = "Meta"`)
 
 Field `kind` must be one of Ord's field kinds: `text`, `long_text`, `number`,
 `date`, `boolean`, `url`, `media`, `rich_text`.

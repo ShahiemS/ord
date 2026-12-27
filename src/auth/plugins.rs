@@ -84,6 +84,8 @@ struct FieldDecl {
     kind: String,
     #[serde(default)]
     hint: String,
+    #[serde(default)]
+    section: String,
 }
 
 fn text_kind() -> String {
@@ -343,10 +345,15 @@ fn invoke_named(
 
 /// Sidebar items: manifest `[[nav]]` entries plus `admin.navigation` hook results.
 pub(super) async fn navigation_items(pool: &MySqlPool, workspace_id: u64) -> Vec<(String, String)> {
-    let mut items = Vec::new();
+    let mut items: Vec<(String, String)> = Vec::new();
+    let push = |items: &mut Vec<(String, String)>, label: String, url: String| {
+        if !items.iter().any(|(_, existing)| *existing == url) {
+            items.push((label, url));
+        }
+    };
     for (plugin, settings) in active(pool, workspace_id).await {
         for item in &plugin.nav {
-            items.push((item.label.clone(), item.url.clone()));
+            push(&mut items, item.label.clone(), item.url.clone());
         }
         if let Some(output) = invoke(
             &plugin,
@@ -364,7 +371,7 @@ pub(super) async fn navigation_items(pool: &MySqlPool, workspace_id: u64) -> Vec
                     (label.len() <= 60 && url.starts_with('/') && url.len() <= 200)
                         .then_some((label, url))
                 }) {
-                    items.push(item);
+                    push(&mut items, item.0, item.1);
                 }
             }
         }
@@ -389,10 +396,13 @@ pub(super) async fn content_fields(pool: &MySqlPool, workspace_id: u64) -> Vec<c
     for (plugin, _) in active(pool, workspace_id).await {
         for field in &plugin.content_fields {
             fields.push(content::Field {
-                label: format!("{} · {}", plugin.name, field.label),
+                label: field.label.clone(),
                 key: format!("plugin_{}_{}", plugin.id.replace('-', "_"), field.key),
                 kind: field.kind.clone(),
                 required: false,
+                group: plugin.name.clone(),
+                section: field.section.clone(),
+                hint: field.hint.clone(),
             });
         }
     }

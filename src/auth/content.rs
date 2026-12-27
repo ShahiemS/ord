@@ -435,6 +435,11 @@ pub(super) struct Field {
     pub(super) key: String,
     pub(super) kind: String,
     pub(super) required: bool,
+    /// Plugin name when contributed by a plugin; empty for collection fields.
+    pub(super) group: String,
+    /// Tab name within the plugin's field section; empty for collection fields.
+    pub(super) section: String,
+    pub(super) hint: String,
 }
 
 async fn fields<'a>(
@@ -444,6 +449,7 @@ async fn fields<'a>(
     Ok(database(sqlx::query(&crate::db::sql("SELECT label, field_key, kind, is_required FROM content_fields WHERE content_type_id = ? ORDER BY id"))
         .bind(id).fetch_all(executor).await)?.into_iter().map(|row| Field {
             label: row.get("label"), key: row.get("field_key"), kind: row.get("kind"), required: row.get::<i8, _>("is_required") != 0,
+            group: String::new(), section: String::new(), hint: String::new(),
         }).collect())
 }
 
@@ -465,7 +471,7 @@ async fn collection(
 ) -> PageResult {
     let ctx = context(&state, &headers).await?;
     let item = load_collection(&state.pool, ctx.workspace_id, id).await?;
-    let definitions = fields_with_plugins(&state.pool, ctx.workspace_id, id).await?;
+    let definitions = fields(&state.pool, id).await?;
     let field_count = definitions.len();
     let name = web::escape(&item.name);
     let slug = web::escape(&item.slug);
@@ -1000,23 +1006,98 @@ fn entry_form(
             }
         });
     let delete_link = entry_id.map(|entry_id| format!(r#"<a class="entry-delete" href="/ord-manage/content-types/{id}/entries/{entry_id}/delete">Delete entry</a>"#)).unwrap_or_default();
+    let render_inputs = |fields: &[&Field]| -> String {
+        let mut html = String::new();
+        for field in fields {
+            let key = format!("f_{}", field.key);
+            html.push_str(&field_input(
+                &key,
+                &field.label,
+                &field.kind,
+                value(values, &key),
+                field.required,
+                media,
+            ));
+            if !field.hint.is_empty() {
+                html.push_str(&format!(
+                    r#"<p class="field-hint">{}</p>"#,
+                    web::escape(&field.hint)
+                ));
+            }
+        }
+        html
+    };
     let mut inputs = String::new();
-    for field in definitions {
-        let key = format!("f_{}", field.key);
-        inputs.push_str(&field_input(
-            &key,
-            &field.label,
-            &field.kind,
-            value(values, &key),
-            field.required,
-            media,
+    let main_fields: Vec<&Field> = definitions
+        .iter()
+        .filter(|field| field.group.is_empty())
+        .collect();
+    inputs.push_str(&render_inputs(&main_fields));
+    // Plugin-contributed fields: one card per plugin, tabbed by manifest section.
+    let mut plugin_cards = String::new();
+    let mut groups: Vec<&str> = Vec::new();
+    for field in definitions.iter().filter(|field| !field.group.is_empty()) {
+        if !groups.contains(&field.group.as_str()) {
+            groups.push(&field.group);
+        }
+    }
+    for (card_index, group) in groups.iter().enumerate() {
+        let fields: Vec<&Field> = definitions
+            .iter()
+            .filter(|field| field.group == *group)
+            .collect();
+        let mut sections: Vec<&str> = Vec::new();
+        for field in &fields {
+            if !sections.contains(&field.section.as_str()) {
+                sections.push(&field.section);
+            }
+        }
+        sections.truncate(5);
+        let group = web::escape(group);
+        if sections.len() == 1 && sections[0].is_empty() {
+            plugin_cards.push_str(&format!(
+                r#"<section class="card plugin-fields"><p class="eyebrow">PLUGIN</p><h2>{group}</h2>{}</section>"#,
+                render_inputs(&fields)
+            ));
+            continue;
+        }
+        let radio = format!("plugin-tabs-{card_index}");
+        let mut radios = String::new();
+        let mut bar = String::new();
+        let mut panels = String::new();
+        for (i, section) in sections.iter().enumerate() {
+            let tab = if section.is_empty() {
+                "General"
+            } else {
+                section
+            };
+            radios.push_str(&format!(
+                r#"<input class="sr-only" type="radio" name="{radio}" id="{radio}-{i}"{}>"#,
+                if i == 0 { " checked" } else { "" }
+            ));
+            bar.push_str(&format!(
+                r#"<label for="{radio}-{i}" role="tab">{}</label>"#,
+                web::escape(tab)
+            ));
+            let section_fields: Vec<&Field> = fields
+                .iter()
+                .filter(|field| field.section == *section)
+                .copied()
+                .collect();
+            panels.push_str(&format!(
+                r#"<section class="plugin-tab-panel">{}</section>"#,
+                render_inputs(&section_fields)
+            ));
+        }
+        plugin_cards.push_str(&format!(
+            r#"<section class="card plugin-fields"><p class="eyebrow">PLUGIN</p><h2>{group}</h2><div class="plugin-tabs">{radios}<div class="plugin-tab-bar" role="tablist">{bar}</div>{panels}</div></section>"#
         ));
     }
     let is_published = value(values, "status") == "published";
     let published = if is_published { " checked" } else { "" };
     let draft = if is_published { "" } else { " checked" };
     let mut html = format!(
-        r#"<section class="entry-editor w-full"><nav class="entry-breadcrumbs" aria-label="Breadcrumb"><ol><li><a href="/ord-manage/">Dashboard</a></li><li><a href="/ord-manage/content-types/{id}/entries">{name}</a></li><li aria-current="page">{heading}</li></ol></nav>{message}<form class="entry-editor-layout" method="post" action="{action}">{hidden}<div class="entry-editor-main"><section class="card"><p class="eyebrow">{name}</p><h1>{heading}</h1><label for="entry-title">Entry title</label><input id="entry-title" name="title" value="{title}" maxlength="120" required><div class="entry-permalink"><span class="field-hint">Permalink</span>{path}<details id="permalink-editor" class="entry-permalink-editor"{expanded}><summary aria-label="Edit permalink" title="Edit permalink"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg></summary><label class="sr-only" for="entry-slug">Entry slug</label><div class="entry-permalink-input"><span>{prefix}</span><input id="entry-slug" name="slug" value="{slug}" maxlength="120" pattern="[a-z0-9]+(-[a-z0-9]+)*" placeholder="generated-from-title" title="Changing a saved slug changes its public URL."></div></details></div>{inputs}</section></div><aside class="entry-publish card" aria-labelledby="publishing-heading"><h2 id="publishing-heading">Publishing</h2><fieldset class="entry-status"><legend>Status</legend><div class="entry-status-options"><label class="entry-status-choice" data-status="draft"><input class="sr-only" type="radio" name="status" value="draft"{draft}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></svg><span>Draft</span></label><label class="entry-status-choice" data-status="published"><input class="sr-only" type="radio" name="status" value="published"{published}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg><span>Published</span></label></div></fieldset><p class="field-hint">Published entries are public only when the collection has a permalink pattern enabled.</p><button class="primary" type="submit">Save</button>{links}{delete_link}</aside></form></section>"#
+        r#"<section class="entry-editor w-full"><nav class="entry-breadcrumbs" aria-label="Breadcrumb"><ol><li><a href="/ord-manage/">Dashboard</a></li><li><a href="/ord-manage/content-types/{id}/entries">{name}</a></li><li aria-current="page">{heading}</li></ol></nav>{message}<form class="entry-editor-layout" method="post" action="{action}">{hidden}<div class="entry-editor-main"><section class="card"><p class="eyebrow">{name}</p><h1>{heading}</h1><label for="entry-title">Entry title</label><input id="entry-title" name="title" value="{title}" maxlength="120" required><div class="entry-permalink"><span class="field-hint">Permalink</span>{path}<details id="permalink-editor" class="entry-permalink-editor"{expanded}><summary aria-label="Edit permalink" title="Edit permalink"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg></summary><label class="sr-only" for="entry-slug">Entry slug</label><div class="entry-permalink-input"><span>{prefix}</span><input id="entry-slug" name="slug" value="{slug}" maxlength="120" pattern="[a-z0-9]+(-[a-z0-9]+)*" placeholder="generated-from-title" title="Changing a saved slug changes its public URL."></div></details></div>{inputs}</section>{plugin_cards}</div><aside class="entry-publish card" aria-labelledby="publishing-heading"><h2 id="publishing-heading">Publishing</h2><fieldset class="entry-status"><legend>Status</legend><div class="entry-status-options"><label class="entry-status-choice" data-status="draft"><input class="sr-only" type="radio" name="status" value="draft"{draft}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></svg><span>Draft</span></label><label class="entry-status-choice" data-status="published"><input class="sr-only" type="radio" name="status" value="published"{published}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg><span>Published</span></label></div></fieldset><p class="field-hint">Published entries are public only when the collection has a permalink pattern enabled.</p><button class="primary" type="submit">Save</button>{links}{delete_link}</aside></form></section>"#
     );
     if definitions.iter().any(|field| field.kind == "media") {
         html.push_str(media_picker_dialog());
@@ -1680,6 +1761,9 @@ mod tests {
             key: "custom".into(),
             kind: kind.into(),
             required: false,
+            group: String::new(),
+            section: String::new(),
+            hint: String::new(),
         }
     }
 

@@ -90,6 +90,25 @@ pub extern "C" fn content_after_save(ptr: i32, len: i32) -> i64 {
     0
 }
 
+/// content.before_render — the meta title overrides the rendered title,
+/// so `<title>` and the page heading reflect the SEO title.
+#[no_mangle]
+pub extern "C" fn content_before_render(ptr: i32, len: i32) -> i64 {
+    let input = input(ptr, len);
+    let Value::Object(mut data) = input["data"].clone() else {
+        return 0;
+    };
+    let seo_title = data["data"]["plugin_ord_seo_seo_title"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    if !seo_title.is_empty() {
+        data.insert("title".into(), Value::String(seo_title));
+    }
+    respond(&Value::Object(data))
+}
+
 /// theme.head — meta description, keywords, Open Graph and Twitter tags.
 #[no_mangle]
 pub extern "C" fn theme_head(ptr: i32, len: i32) -> i64 {
@@ -97,6 +116,8 @@ pub extern "C" fn theme_head(ptr: i32, len: i32) -> i64 {
     let data = &input["data"];
     let title = data["title"].as_str().unwrap_or("");
     let url = data["url"].as_str().unwrap_or("");
+    let base_url = data["base_url"].as_str().unwrap_or("");
+    let domain = data["domain"].as_str().unwrap_or("");
     let fields = &data["fields"];
 
     // Per-entry override fields win over the workspace defaults.
@@ -108,6 +129,10 @@ pub extern "C" fn theme_head(ptr: i32, len: i32) -> i64 {
         .as_str()
         .filter(|s| !s.is_empty())
         .unwrap_or(title);
+    let image = fields["plugin_ord_seo_og_image"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| setting(&input, "default_image"));
     let keywords = setting(&input, "keywords");
     let twitter = setting(&input, "twitter").trim_start_matches('@');
 
@@ -115,10 +140,6 @@ pub extern "C" fn theme_head(ptr: i32, len: i32) -> i64 {
     if !description.is_empty() {
         html.push_str(&format!(
             "<meta name=\"description\" content=\"{}\">",
-            attr(description)
-        ));
-        html.push_str(&format!(
-            "<meta property=\"og:description\" content=\"{}\">",
             attr(description)
         ));
     }
@@ -133,13 +154,40 @@ pub extern "C" fn theme_head(ptr: i32, len: i32) -> i64 {
             "<meta property=\"og:title\" content=\"{}\">",
             attr(og_title)
         ));
+        html.push_str(&format!(
+            "<meta name=\"twitter:title\" content=\"{}\">",
+            attr(og_title)
+        ));
+    }
+    if !description.is_empty() {
+        html.push_str(&format!(
+            "<meta property=\"og:description\" content=\"{}\">",
+            attr(description)
+        ));
+        html.push_str(&format!(
+            "<meta name=\"twitter:description\" content=\"{}\">",
+            attr(description)
+        ));
     }
     if !url.is_empty() {
         html.push_str(&format!(
             "<meta property=\"og:url\" content=\"{}\">",
-            attr(url)
+            attr(&absolute(base_url, domain, url))
         ));
     }
+    if !image.is_empty() {
+        html.push_str("<meta name=\"twitter:card\" content=\"summary_large_image\">");
+        let image_url = absolute(base_url, domain, image);
+        html.push_str(&format!(
+            "<meta property=\"og:image\" content=\"{}\">",
+            attr(&image_url)
+        ));
+        html.push_str(&format!(
+            "<meta name=\"twitter:image\" content=\"{}\">",
+            attr(&image_url)
+        ));
+    }
+    html.push_str("<meta property=\"og:type\" content=\"website\">");
     if !twitter.is_empty() {
         html.push_str(&format!(
             "<meta name=\"twitter:creator\" content=\"@{}\">",
@@ -149,11 +197,26 @@ pub extern "C" fn theme_head(ptr: i32, len: i32) -> i64 {
     respond(&json!({"html": html}))
 }
 
+/// Social scrapers need absolute URLs. Prefer the host actually serving the
+/// page so previews work; fall back to the workspace domain, then the raw path.
+fn absolute(base_url: &str, domain: &str, path: &str) -> String {
+    if path.starts_with("http://") || path.starts_with("https://") {
+        return path.to_owned();
+    }
+    if !base_url.is_empty() {
+        return format!("{}{}", base_url.trim_end_matches('/'), path);
+    }
+    if !domain.is_empty() {
+        return format!("https://{}{}", domain.trim_end_matches('/'), path);
+    }
+    path.to_owned()
+}
+
 /// admin.navigation — adds a link to the plugin's settings page.
 #[no_mangle]
 pub extern "C" fn admin_navigation(_ptr: i32, _len: i32) -> i64 {
     respond(&json!([{
-        "label": "SEO tips",
+        "label": "Ord SEO",
         "url": "/ord-manage/plugins/ord-seo/settings"
     }]))
 }

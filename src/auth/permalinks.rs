@@ -287,7 +287,14 @@ pub(super) async fn public_by_domain(
     if sites.len() != 1 {
         return not_found();
     }
-    public_entry(&state.pool, sites[0].get("id"), uri.path(), &headers).await
+    public_entry(
+        &state.pool,
+        sites[0].get("id"),
+        uri.path(),
+        &headers,
+        &base_url(&state, &headers),
+    )
+    .await
 }
 
 pub(super) async fn public_home(
@@ -304,7 +311,16 @@ pub(super) async fn public_home(
     .await
     .ok()?;
     Some(match sites.as_slice() {
-        [site] => public_entry(&state.pool, site.get("id"), "/", headers).await,
+        [site] => {
+            public_entry(
+                &state.pool,
+                site.get("id"),
+                "/",
+                headers,
+                &base_url(&state, headers),
+            )
+            .await
+        }
         [] => return None,
         _ => not_found(),
     })
@@ -315,7 +331,14 @@ async fn preview_home(
     headers: HeaderMap,
     Path(workspace_id): Path<u64>,
 ) -> Response {
-    public_entry(&state.pool, workspace_id, "/", &headers).await
+    public_entry(
+        &state.pool,
+        workspace_id,
+        "/",
+        &headers,
+        &base_url(&state, &headers),
+    )
+    .await
 }
 
 async fn public_preview(
@@ -327,7 +350,14 @@ async fn public_preview(
     if uri.path().contains('%') {
         return not_found();
     }
-    public_entry(&state.pool, workspace_id, &format!("/{path}"), &headers).await
+    public_entry(
+        &state.pool,
+        workspace_id,
+        &format!("/{path}"),
+        &headers,
+        &base_url(&state, &headers),
+    )
+    .await
 }
 
 fn split_path(path: &str) -> Option<(String, &str)> {
@@ -336,11 +366,35 @@ fn split_path(path: &str) -> Option<(String, &str)> {
     (valid_pattern(&pattern) && valid_slug(slug)).then_some((pattern, slug))
 }
 
+fn base_url(state: &AppState, headers: &HeaderMap) -> String {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|host| {
+            !host.is_empty()
+                && host.len() <= 300
+                && host
+                    .bytes()
+                    .all(|c| !c.is_ascii_whitespace() && !c.is_ascii_control())
+        });
+    let Some(host) = host else {
+        return String::new();
+    };
+    let scheme = if state.secure_cookies {
+        "https"
+    } else {
+        "http"
+    };
+    format!("{scheme}://{host}")
+}
+
 async fn public_entry(
     pool: &MySqlPool,
     workspace_id: u64,
     path: &str,
     headers: &HeaderMap,
+    base_url: &str,
 ) -> Response {
     let (row, pattern) = if path == "/" {
         let homepage: Option<u64> = match sqlx::query_scalar(&crate::db::sql(
@@ -531,6 +585,8 @@ async fn public_entry(
             "title": title_raw,
             "slug": row.get::<&str, _>("slug"),
             "url": path,
+            "domain": row.get::<&str, _>("domain"),
+            "base_url": base_url,
             "fields": values,
         });
         let head = super::plugins::hook_html(pool, workspace_id, "theme.head", &meta).await;
