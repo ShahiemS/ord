@@ -50,7 +50,11 @@ fn local_business(input: &Value, base: &str, graph: &mut Vec<Value>) -> Option<V
     let kind = text(input, "local_type");
     business.insert(
         "@type".into(),
-        json!(if kind.is_empty() { "LocalBusiness" } else { kind }),
+        json!(if kind.is_empty() {
+            "LocalBusiness"
+        } else {
+            kind
+        }),
     );
     business.insert("@id".into(), json!(format!("{base}/#organization")));
     let name = text(input, "local_name");
@@ -127,7 +131,11 @@ pub(super) fn graph(input: &Value, description: &str, image: &str) -> Option<Val
         return None;
     }
     let data = &input["data"];
-    let domain = data["domain"].as_str().unwrap_or("").trim().trim_end_matches('/');
+    let domain = data["domain"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .trim_end_matches('/');
     let base = if domain.is_empty() {
         data["base_url"]
             .as_str()
@@ -145,7 +153,10 @@ pub(super) fn graph(input: &Value, description: &str, image: &str) -> Option<Val
     let mut business = local_business(input, &base, &mut graph);
     if schemas_enabled {
         let is_person = text(input, "schema_publisher_type") == "Person";
-        let publisher_id = format!("{home}#{}", if is_person { "person" } else { "organization" });
+        let publisher_id = format!(
+            "{home}#{}",
+            if is_person { "person" } else { "organization" }
+        );
         let configured_name = text(input, "schema_publisher_name");
         let name = if !configured_name.is_empty() {
             configured_name
@@ -162,7 +173,10 @@ pub(super) fn graph(input: &Value, description: &str, image: &str) -> Option<Val
             let mut publisher = if is_person {
                 json!({"@type": "Person"})
             } else if let Some(mut local) = business.take() {
-                let kind = local["@type"].as_str().unwrap_or("LocalBusiness").to_owned();
+                let kind = local["@type"]
+                    .as_str()
+                    .unwrap_or("LocalBusiness")
+                    .to_owned();
                 local["@type"] = json!(["Organization", kind]);
                 local
             } else {
@@ -171,7 +185,8 @@ pub(super) fn graph(input: &Value, description: &str, image: &str) -> Option<Val
             publisher["@id"] = json!(publisher_id);
             publisher["name"] = json!(name);
             publisher["url"] = json!(home);
-            if let Some(image) = image_ref(&mut graph, &base, text(input, "schema_publisher_image")) {
+            if let Some(image) = image_ref(&mut graph, &base, text(input, "schema_publisher_image"))
+            {
                 publisher[if is_person { "image" } else { "logo" }] = image;
             }
             graph.push(publisher);
@@ -211,10 +226,7 @@ pub(super) fn graph(input: &Value, description: &str, image: &str) -> Option<Val
             if !language.is_empty() {
                 page["inLanguage"] = json!(language);
             }
-            for (key, property) in [
-                ("created", "datePublished"),
-                ("updated", "dateModified"),
-            ] {
+            for (key, property) in [("created", "dateCreated"), ("updated", "dateModified")] {
                 if let Some(date) = data[key].as_str().filter(|date| !date.is_empty()) {
                     page[property] = json!(date);
                 }

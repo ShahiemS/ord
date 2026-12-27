@@ -482,22 +482,15 @@ fn dashboard_sidebar(
         });
     let site_name = escape(site_name);
     let dashboard_icon = sidebar_icon("M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z");
-    let settings_icon =
-        sidebar_icon("M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2");
+    let cog_path = "M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2zM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z";
+    let settings_icon = sidebar_icon(cog_path);
     let mut upcoming = String::new();
     for (label, path) in [
         (
             "Users",
             "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M17 3a4 4 0 0 1 0 8M22 21v-2a4 4 0 0 0-3-4",
         ),
-        (
-            "Tools & integrations",
-            "M14 6h7M17 3v6M3 4h6v6H3zM3 15h6v6H3zM15 15h6v6h-6z",
-        ),
-        (
-            "Settings",
-            "M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2",
-        ),
+        ("Settings", cog_path),
     ] {
         upcoming.push_str(&format!(r#"<button class="workspace-nav-item" type="button" disabled title="Coming soon">{}<span>{label}</span><span class="nav-soon">Soon</span></button>"#, sidebar_icon(path)));
     }
@@ -547,8 +540,7 @@ fn dashboard_sidebar(
     } else {
         ""
     };
-    let plugins_icon =
-        sidebar_icon("M12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M5 19l3-3M16 8l3-3");
+    let plugins_icon = sidebar_icon("M12 22v-5M9 8V2M15 8V2M18 8v5a6 6 0 0 1-6 6 6 6 0 0 1-6-6V8Z");
     let plugins_active = if section == "Plugins" { " active" } else { "" };
     let plugins_current = if section == "Plugins" {
         " aria-current=\"page\""
@@ -562,12 +554,14 @@ fn dashboard_sidebar(
             escape(&item.url),
             escape(&item.label)
         ));
-        for (label, url) in &item.children {
-            plugin_links.push_str(&format!(
-                r#"<a class="workspace-nav-item nav-plugin-child" href="{}"><span class="collection-nav-name">{}</span></a>"#,
-                escape(url),
-                escape(label)
-            ));
+        if section == "Plugins" {
+            for (label, url) in &item.children {
+                plugin_links.push_str(&format!(
+                    r#"<a class="workspace-nav-item nav-plugin-child" href="{}"><span class="collection-nav-name">{}</span></a>"#,
+                    escape(url),
+                    escape(label)
+                ));
+            }
         }
     }
     let mut collection_links = String::new();
@@ -1043,11 +1037,12 @@ mod tests {
             "Menus",
             "Users",
             "Content types",
-            "Tools & integrations",
             "Settings",
         ] {
             assert!(html.contains(item));
         }
+        assert!(!html.contains("Tools &amp; integrations"));
+        assert!(!html.contains("Tools & integrations"));
     }
 
     #[test]

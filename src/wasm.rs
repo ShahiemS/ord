@@ -5,7 +5,7 @@ use std::{
 };
 use wasmi::{Caller, Config, Engine, Linker, Module, Store};
 
-const FUEL: u64 = 2_000_000;
+const FUEL: u64 = 10_000_000;
 const MAX_INPUT: usize = 256 * 1024;
 const MAX_OUTPUT: usize = 256 * 1024;
 
@@ -108,6 +108,10 @@ impl WasmPlugin {
             .copy_from_slice(input.as_bytes());
         let packed = function
             .call(&mut store, (in_ptr as i32, input.len() as i32))
+            .map_err(|error| {
+                eprintln!("[wasm] {export} trap: {error}");
+                error
+            })
             .ok()?;
         if packed == 0 {
             return Some(String::new());
@@ -233,7 +237,9 @@ mod tests {
     fn example_head(input: &Value) -> String {
         let plugin = load(Path::new("plugins/ord-seo/plugin.wasm"))
             .expect("the installed example plugin should compile");
-        let output = plugin.call("theme.head", &input.to_string()).expect("theme.head");
+        let output = plugin
+            .call("theme.head", &input.to_string())
+            .expect("theme.head");
         serde_json::from_str::<Value>(&output).unwrap()["html"]
             .as_str()
             .unwrap()
@@ -265,34 +271,62 @@ mod tests {
         let graph = graph_from_head(&html);
         assert_eq!(graph["@context"], "https://schema.org");
         let nodes = graph["@graph"].as_array().unwrap();
-        let ids = nodes.iter().map(|node| node["@id"].as_str().unwrap()).collect::<HashSet<_>>();
+        let ids = nodes
+            .iter()
+            .map(|node| node["@id"].as_str().unwrap())
+            .collect::<HashSet<_>>();
         assert_eq!(ids.len(), nodes.len(), "node identifiers must be unique");
-        assert_eq!(nodes.iter().filter(|n| n["@type"] == "ImageObject").count(), 1);
-        let organization = nodes.iter().find(|n| n["@id"] == "https://example.test/#organization").unwrap();
+        assert_eq!(
+            nodes.iter().filter(|n| n["@type"] == "ImageObject").count(),
+            1
+        );
+        let organization = nodes
+            .iter()
+            .find(|n| n["@id"] == "https://example.test/#organization")
+            .unwrap();
         assert_eq!(organization["@type"], json!(["Organization", "Restaurant"]));
         let site = nodes.iter().find(|n| n["@type"] == "WebSite").unwrap();
         assert_eq!(site["name"], "Example website");
         assert_eq!(site["publisher"]["@id"], organization["@id"]);
         let page = nodes.iter().find(|n| n["@type"] == "WebPage").unwrap();
         assert_eq!(page["url"], "https://example.test/news/hello");
+        assert_eq!(page["dateCreated"], input["data"]["created"]);
         assert_eq!(page["dateModified"], input["data"]["updated"]);
+        assert!(
+            page["datePublished"].is_null(),
+            "creation is not publication"
+        );
         assert_eq!(page["inLanguage"], "nl");
         assert_eq!(page["primaryImageOfPage"], organization["logo"]);
         assert_eq!(page["name"], input["data"]["title"]);
         assert!(!html.contains("<script>alert(1)"));
         assert!(html.contains(r"\u003c/script\u003e"));
-        let breadcrumbs = nodes.iter().find(|n| n["@type"] == "BreadcrumbList").unwrap();
+        let breadcrumbs = nodes
+            .iter()
+            .find(|n| n["@type"] == "BreadcrumbList")
+            .unwrap();
         assert_eq!(breadcrumbs["itemListElement"][1]["position"], 2);
-        assert_eq!(breadcrumbs["itemListElement"][0]["item"], "https://example.test/");
+        assert_eq!(
+            breadcrumbs["itemListElement"][0]["item"],
+            "https://example.test/"
+        );
         fn check_refs(value: &Value, ids: &HashSet<&str>) {
             match value {
                 Value::Object(map) => {
-                    if map.len() == 1 && let Some(id) = map.get("@id").and_then(Value::as_str) {
+                    if map.len() == 1
+                        && let Some(id) = map.get("@id").and_then(Value::as_str)
+                    {
                         assert!(ids.contains(id), "unresolved reference: {id}");
                     }
-                    for value in map.values() { check_refs(value, ids); }
+                    for value in map.values() {
+                        check_refs(value, ids);
+                    }
                 }
-                Value::Array(values) => for value in values { check_refs(value, ids); },
+                Value::Array(values) => {
+                    for value in values {
+                        check_refs(value, ids);
+                    }
+                }
                 _ => {}
             }
         }
