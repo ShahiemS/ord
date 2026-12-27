@@ -7,6 +7,7 @@ mod not_found;
 mod permalinks;
 mod plugins;
 mod themes;
+mod updates;
 mod web;
 mod workspaces;
 
@@ -220,6 +221,7 @@ pub async fn router(
         .merge(plugins::routes())
         .merge(themes::routes())
         .merge(menus::routes())
+        .merge(updates::routes())
         .fallback_service(get(permalinks::public_by_domain).with_state(state.clone()))
         .layer(middleware::from_fn_with_state(state.clone(), not_found::monitor))
         .layer(DefaultBodyLimit::max(4096))

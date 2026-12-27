@@ -583,11 +583,20 @@ fn dashboard_sidebar(
         collection_links =
             format!(r#"<p class="workspace-nav-label mt-7">Collections</p>{collection_links}"#);
     }
+    let updates_active = if section == "Updates" { " active" } else { "" };
+    let updates_current = if section == "Updates" {
+        " aria-current=\"page\""
+    } else {
+        ""
+    };
+    let updates_link = format!(
+        r#"<p class="workspace-nav-label mt-7">System</p><a class="workspace-nav-item{updates_active}" href="/ord-manage/updates"{updates_current}>{settings_icon}<span>Updates</span></a>"#
+    );
     format!(
         r##"<aside id="dashboard-sidebar" class="workspace-sidebar" aria-label="Workspace sidebar">
 <div class="workspace-brand"><a href="/ord-manage/" aria-label="ORD dashboard"><img src="/assets/ord-logo.webp" width="124" height="42" alt="ORD"></a><button class="sidebar-close" type="button" data-sidebar-close aria-label="Close navigation">{}</button></div>
 <a class="workspace-switcher" href="/ord-manage/workspaces" title="Switch workspace"><span class="workspace-avatar">O</span><div><strong class="block text-white">{site_name}</strong><span>{site_subtext}</span></div></a>
-<nav aria-label="Main navigation"><p class="workspace-nav-label">Workspace</p><a class="workspace-nav-item{dashboard_active}" href="/ord-manage/"{dashboard_current}>{dashboard_icon}<span>Dashboard</span></a><a class="workspace-nav-item{sites_active}" href="/ord-manage/workspaces"{sites_current}>{dashboard_icon}<span>Workspaces</span></a><a class="workspace-nav-item{types_active}" href="/ord-manage/content-types"{types_current}>{content_icon}<span>Content types</span></a>{collection_links}<p class="workspace-nav-label mt-7">Manage website</p><a class="workspace-nav-item{media_active}" href="/ord-manage/media"{media_current}>{media_icon}<span>Media</span></a><a class="workspace-nav-item{themes_active}" href="/ord-manage/themes"{themes_current}>{themes_icon}<span>Themes</span></a><a class="workspace-nav-item{customizer_active}" href="/ord-manage/customizer"{customizer_current}>{customizer_icon}<span>Customizer</span></a><a class="workspace-nav-item{menus_active}" href="/ord-manage/menus"{menus_current}>{menus_icon}<span>Menus</span></a><a class="workspace-nav-item{plugins_active}" href="/ord-manage/plugins"{plugins_current}>{plugins_icon}<span>Plugins</span></a>{plugin_links}{upcoming}</nav>
+<nav aria-label="Main navigation"><p class="workspace-nav-label">Workspace</p><a class="workspace-nav-item{dashboard_active}" href="/ord-manage/"{dashboard_current}>{dashboard_icon}<span>Dashboard</span></a><a class="workspace-nav-item{sites_active}" href="/ord-manage/workspaces"{sites_current}>{dashboard_icon}<span>Workspaces</span></a><a class="workspace-nav-item{types_active}" href="/ord-manage/content-types"{types_current}>{content_icon}<span>Content types</span></a>{collection_links}<p class="workspace-nav-label mt-7">Manage website</p><a class="workspace-nav-item{media_active}" href="/ord-manage/media"{media_current}>{media_icon}<span>Media</span></a><a class="workspace-nav-item{themes_active}" href="/ord-manage/themes"{themes_current}>{themes_icon}<span>Themes</span></a><a class="workspace-nav-item{customizer_active}" href="/ord-manage/customizer"{customizer_current}>{customizer_icon}<span>Customizer</span></a><a class="workspace-nav-item{menus_active}" href="/ord-manage/menus"{menus_current}>{menus_icon}<span>Menus</span></a><a class="workspace-nav-item{plugins_active}" href="/ord-manage/plugins"{plugins_current}>{plugins_icon}<span>Plugins</span></a>{plugin_links}{upcoming}{updates_link}</nav>
 <div class="workspace-sidebar-bottom"><a class="workspace-user" href="/ord-manage/account" title="Account settings"><span class="workspace-avatar">{initial}</span><span><strong>{username}</strong><small>{email}</small></span>{settings_icon}</a>
 <form method="post" action="/ord-manage/logout" hx-post="/ord-manage/logout" hx-target="#logout-message" hx-disabled-elt="find button"><input type="hidden" name="csrf" value="{token}"><button class="workspace-nav-item sidebar-signout" type="submit">{}<span>Sign out</span></button><div id="logout-message" role="status"></div></form>
 </div>
@@ -1046,6 +1055,21 @@ mod tests {
     }
 
     #[test]
+    fn updates_navigation_is_available_to_every_user() {
+        for id in [1, 42, u64::MAX] {
+            let user = User {
+                id,
+                username: "member".into(),
+                email: "member@example.com".into(),
+                registered_at: String::new(),
+                last_login_at: None,
+            };
+            let html = dashboard_sidebar(&user, "test-csrf", "Updates", None, &[], None, &[]);
+            assert!(html.contains("class=\"workspace-nav-item active\" href=\"/ord-manage/updates\" aria-current=\"page\""));
+        }
+    }
+
+    #[test]
     fn admin_blocks_use_full_width() {
         let user = User {
             id: 1,
@@ -1408,9 +1432,7 @@ mod tests {
         assert!(body.contains("name=\"current_password\""));
         assert!(body.contains("name=\"new_password\""));
         assert!(body.contains("class=\"workspace-user\" href=\"/ord-manage/account\""));
-        assert!(
-            !body.contains("class=\"workspace-nav-item active\" href=\"/ord-manage/account\"")
-        );
+        assert!(!body.contains("class=\"workspace-nav-item active\" href=\"/ord-manage/account\""));
         assert!(
             !dashboard_sidebar(
                 &User {

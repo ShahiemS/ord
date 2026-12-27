@@ -11,6 +11,10 @@
 @source "../js/content.js";
 @source "../../auth/plugins.rs";
 @source "../../auth/not_found.rs";
+@source "../../auth/updates.rs";
+
+.update-release-notes { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+
 
 @theme {
   --font-sans: "Open Sans", Arial, sans-serif;

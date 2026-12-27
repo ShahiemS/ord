@@ -1,0 +1,94 @@
+name: Signed Ord release
+on:
+  push:
+    tags: ['v[0-9]*.[0-9]*.[0-9]*']
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+          - os: macos-15
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    environment: ord-release
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install Rust target
+        run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1 && rustup target add '${{ matrix.target }}'
+      - name: Install Linux linker
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Validate release version
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess
+          metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--no-deps', '--format-version', '1']))
+          version = metadata['packages'][0]['version']
+          assert re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version), 'Only stable semantic versions may be released'
+          assert os.environ['GITHUB_REF_NAME'] == 'v' + version, 'Tag must match Cargo.toml'
+          PY
+      - name: Test
+        run: cargo test --locked --target '${{ matrix.target }}'
+      - name: Build
+        run: cargo build --locked --release --target '${{ matrix.target }}'
+      - name: Package and sign manifest
+        shell: bash
+        env:
+          ORD_RELEASE_PRIVATE_KEY: ${{ secrets.ORD_RELEASE_PRIVATE_KEY }}
+          ORD_RELEASE_FROM: ${{ vars.ORD_RELEASE_FROM }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          test -n "$ORD_RELEASE_PRIVATE_KEY"
+          test -n "$ORD_RELEASE_FROM"
+          umask 077
+          key="$(mktemp)"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$ORD_RELEASE_PRIVATE_KEY" > "$key"
+          mkdir -p dist
+          cp "target/$TARGET/release/ord-hosting-test" "dist/ord-$TARGET"
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib
+          target = os.environ['TARGET']
+          binary = pathlib.Path('dist') / ('ord-' + target)
+          manifest = {'protocol': 1, 'version': os.environ['GITHUB_REF_NAME'][1:], 'target': target,
+                      'from': os.environ['ORD_RELEASE_FROM'], 'min_mysql_major': 8,
+                      'min_os_major': 13 if 'apple' in target else 5,
+                      'binary_sha256': hashlib.sha256(binary.read_bytes()).hexdigest()}
+          binary.with_suffix('.json').write_text(json.dumps(manifest, sort_keys=True) + '\n')
+          PY
+          openssl dgst -sha256 -sign "$key" -out "dist/ord-$TARGET.sig" "dist/ord-$TARGET.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ord-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+  draft-release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create draft release for operator review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --generate-notes --title "Ord $GITHUB_REF_NAME"
