@@ -39,14 +39,29 @@ def next_version(version, tags, bump):
     return ".".join(map(str, parts))
 
 
-def plan(bump, preview):
+def targets_for(profile):
+    if profile == "fast":
+        return ["x86_64-unknown-linux-musl"]
+    if profile == "full":
+        return list(TARGETS)
+    raise ValueError(f"Unknown release profile: {profile}")
+
+
+def dependency_key(lock):
+    # A release only bumps Ord's own version. Keep dependency versions and checksums.
+    normalized, count = re.subn(LOCK, r'\g<1>workspace\g<3>', lock)
+    if count != 1:
+        raise ValueError("Expected one Ord package in Cargo.lock")
+    return hashlib.sha256(normalized.encode()).hexdigest()
+
+
+def plan(bump, profile):
     tags = subprocess.check_output(["git", "tag", "--list"], text=True).splitlines()
     version = next_version(current(), tags, bump)
-    jobs = [{"target": t, "os": runner} for t, runner in TARGETS.items()]
-    if preview:
-        jobs = jobs[:1]
+    jobs = [{"target": t, "os": TARGETS[t]} for t in targets_for(profile)]
     print(f"version={version}")
     print("matrix=" + json.dumps({"include": jobs}))
+    print("dependencies=" + dependency_key(Path("Cargo.lock").read_text()))
 
 
 def prepare(version):
@@ -65,11 +80,11 @@ def prepare(version):
         path.write_text(text)
 
 
-def package(version, preview):
+def package(version, profile):
     if version != current():
         raise ValueError("Wrong source version")
     dist = Path("dist")
-    targets = list(TARGETS)[:1] if preview else list(TARGETS)
+    targets = targets_for(profile)
     if {p.name for p in dist.iterdir()} != {"ord-" + t for t in targets}:
         raise ValueError("Missing or unexpected platform binaries")
     key = os.environ.pop("ORD_RELEASE_PRIVATE_KEY")
@@ -100,11 +115,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=["plan", "prepare", "package"])
     parser.add_argument("value")
-    parser.add_argument("--preview", action="store_true")
+    parser.add_argument("--profile", choices=["fast", "full"], default="full")
     args = parser.parse_args()
     if args.command == "plan":
-        plan(args.value, args.preview)
+        plan(args.value, args.profile)
     elif args.command == "prepare":
         prepare(args.value)
     else:
-        package(args.value, args.preview)
+        package(args.value, args.profile)

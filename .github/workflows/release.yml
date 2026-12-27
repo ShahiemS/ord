@@ -1,5 +1,5 @@
 name: Publish ORD Release
-run-name: ORD ${{ inputs.bump }} ${{ inputs.preview && 'preview (Linux only)' || 'release' }}
+run-name: ORD ${{ inputs.profile }} ${{ inputs.bump }} ${{ inputs.preview && 'preview' || 'release' }}
 
 on:
   workflow_dispatch:
@@ -10,8 +10,14 @@ on:
         type: choice
         default: patch
         options: [patch, minor, major]
+      profile:
+        description: Fast builds Linux x86_64 only. Full builds Linux and macOS on Intel and ARM.
+        required: true
+        type: choice
+        default: fast
+        options: [fast, full]
       preview:
-        description: Test Linux x86_64 only without publishing
+        description: Test the selected platforms without publishing
         type: boolean
         default: false
 
@@ -22,12 +28,16 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  PROFILE: ${{ inputs.profile }}
+
 jobs:
   plan:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.next.outputs.version }}
       matrix: ${{ steps.next.outputs.matrix }}
+      dependencies: ${{ steps.next.outputs.dependencies }}
     steps:
       - name: Require master
         run: test "$GITHUB_REF" = refs/heads/master
@@ -41,14 +51,11 @@ jobs:
         id: next
         env:
           BUMP: ${{ inputs.bump }}
-          PREVIEW: ${{ inputs.preview }}
         run: |
           set -euo pipefail
-          args=()
-          if [[ "$PREVIEW" == true ]]; then args+=(--preview); fi
-          python3 .github/release.py plan "$BUMP" "${args[@]}" | tee -a "$GITHUB_OUTPUT"
+          python3 .github/release.py plan "$BUMP" --profile "$PROFILE" | tee -a "$GITHUB_OUTPUT"
       - name: Record version
-        run: echo "### ORD ${{ steps.next.outputs.version }}" >> "$GITHUB_STEP_SUMMARY"
+        run: echo "### ORD ${{ steps.next.outputs.version }} ($PROFILE)" >> "$GITHUB_STEP_SUMMARY"
 
   build:
     needs: plan
@@ -58,6 +65,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
+      RUST_VERSION: '1.100.1'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
       VERSION: ${{ needs.plan.outputs.version }}
       TARGET: ${{ matrix.target }}
       ORD_RELEASE_FROM: ${{ vars.ORD_RELEASE_FROM }}
@@ -71,12 +81,22 @@ jobs:
       - name: Set version and install Rust
         run: |
           python3 .github/release.py prepare "$VERSION"
-          rustup toolchain install 1.100.1 --profile minimal
-          rustup default 1.100.1
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
           rustup target add "$TARGET"
       - name: Install Linux linker
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Reuse Rust dependencies
+        id: rust-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ord-deps-v1-${{ matrix.os }}-${{ matrix.target }}-${{ env.RUST_VERSION }}-${{ needs.plan.outputs.dependencies }}
       - name: Test core, updater and bundled extensions
         run: cargo test --locked --target "$TARGET"
       - name: Build and verify executable identity
@@ -98,6 +118,11 @@ jobs:
           path: dist/ord-${{ matrix.target }}
           if-no-files-found: error
           retention-days: 2
+      - name: Remove Ord outputs before saving the dependency cache
+        if: steps.rust-cache.outputs.cache-hit != 'true'
+        run: |
+          cargo clean --locked -p ord-hosting-test --target "$TARGET"
+          cargo clean --locked -p ord-hosting-test --target "$TARGET" --release
 
   release:
     needs: [plan, build]
@@ -119,17 +144,14 @@ jobs:
         env:
           BUMP: ${{ inputs.bump }}
         run: |
-          test "$(python3 .github/release.py plan "$BUMP" | head -n1)" = "version=$VERSION"
+          test "$(python3 .github/release.py plan "$BUMP" --profile "$PROFILE" | head -n1)" = "version=$VERSION"
           python3 .github/release.py prepare "$VERSION"
       - name: Sign and verify all manifests
         env:
           ORD_RELEASE_PRIVATE_KEY: ${{ secrets.ORD_RELEASE_PRIVATE_KEY }}
           ORD_RELEASE_FROM: ${{ vars.ORD_RELEASE_FROM }}
-          PREVIEW: ${{ inputs.preview }}
         run: |
-          args=()
-          if [[ "$PREVIEW" == true ]]; then args+=(--preview); fi
-          python3 .github/release.py package "$VERSION" "${args[@]}"
+          python3 .github/release.py package "$VERSION" --profile "$PROFILE"
       - name: Publish only a complete release from the tested commit
         if: inputs.preview == false
         env:
@@ -145,7 +167,9 @@ jobs:
           git commit -m "Release ORD $VERSION"
           git tag "$VERSION"
           git push --atomic origin HEAD:refs/heads/master "refs/tags/$VERSION"
-          gh release create "$VERSION" --draft --verify-tag --generate-notes --title "ORD $VERSION" dist/*
+          title="ORD $VERSION"
+          if [[ "$PROFILE" == fast ]]; then title="$title (Linux x86_64 only)"; fi
+          gh release create "$VERSION" --draft --verify-tag --generate-notes --title "$title" dist/*
           gh release download "$VERSION" --dir "$RUNNER_TEMP/verify"
           diff -qr dist "$RUNNER_TEMP/verify"
           gh release edit "$VERSION" --draft=false --latest

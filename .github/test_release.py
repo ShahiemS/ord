@@ -7,6 +7,22 @@ import release
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_release_profiles(self):
+        self.assertEqual(release.targets_for("fast"), ["x86_64-unknown-linux-musl"])
+        self.assertCountEqual(release.targets_for("full"), [
+            "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl",
+            "x86_64-apple-darwin", "aarch64-apple-darwin",
+        ])
+        with self.assertRaises(ValueError):
+            release.targets_for("typo")
+
+    def test_dependency_changes_invalidate_cache(self):
+        lock = Path("Cargo.lock").read_text()
+        self.assertNotEqual(release.dependency_key(lock),
+                            release.dependency_key(lock + '\n[[package]]\nname = "new-dependency"\n'))
+        with self.assertRaises(ValueError):
+            release.dependency_key("")
+
     def test_selects_highest_stable_version(self):
         tags = ["v0.1.5", "0.1.6", "0.2.0-rc.1", "1.0.0+build", "v2", "test"]
         for bump, expected in [("patch", "0.1.7"), ("minor", "0.2.0"), ("major", "1.0.0")]:
@@ -28,6 +44,8 @@ class ReleaseTests(unittest.TestCase):
                 lock.write_text(lock_text)
                 release.prepare(new)
                 self.assertEqual(release.current(), new)
+                self.assertEqual(release.dependency_key(lock_text),
+                                 release.dependency_key(lock.read_text()))
                 self.assertEqual(lock.read_text(), lock_text.replace(
                     f'name = "ord-hosting-test"\nversion = "{old}"',
                     f'name = "ord-hosting-test"\nversion = "{new}"', 1))
