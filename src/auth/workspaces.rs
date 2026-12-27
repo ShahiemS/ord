@@ -826,14 +826,23 @@ async fn list(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let mut cards = String::new();
     for row in rows {
         let id: u64 = row.get("id");
-        let title = web::escape(row.get::<&str, _>("site_title"));
+        let site_title: &str = row.get("site_title");
+        let title = web::escape(site_title);
         let domain = web::escape(row.get::<&str, _>("domain"));
         let icon = if row.get::<i32, _>("has_icon") != 0 {
             format!(
-                r#"<img src="/ord-manage/workspaces/{id}/favicon" width="32" height="32" alt="">"#
+                r#"<img src="/ord-manage/workspaces/{id}/favicon" width="36" height="36" alt="">"#
             )
         } else {
-            "<span class=\"workspace-avatar\">O</span>".into()
+            let initial = web::escape(
+                &site_title
+                    .chars()
+                    .next()
+                    .unwrap_or('S')
+                    .to_uppercase()
+                    .to_string(),
+            );
+            format!("<span class=\"workspace-avatar\">{initial}</span>")
         };
         let active = Some(id) == active_id;
         let marker = if active {
@@ -842,7 +851,7 @@ async fn list(State(state): State<AppState>, headers: HeaderMap) -> Response {
             ""
         };
         let current = if active { " aria-current=\"page\"" } else { "" };
-        cards.push_str(&format!(r#"<a class="card site-card" href="/ord-manage/workspaces/{id}"{current}>{icon}<div class="min-w-0"><h2>{title}</h2><p>{domain}</p></div>{marker}<span class="site-open">Open →</span></a>"#));
+        cards.push_str(&format!(r#"<article class="card site-card workspace-site-card"><a class="workspace-site-main" href="/ord-manage/workspaces/{id}"{current}>{icon}<div class="min-w-0"><div class="workspace-site-title"><h2>{title}</h2>{marker}</div><p>{domain}</p></div></a><div class="workspace-site-actions"><a class="workspace-edit" href="/ord-manage/workspaces/{id}/edit" aria-label="Edit {title}" title="Edit workspace"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m16 3 5 5M4 20l4-1L21 6a2.1 2.1 0 0 0-3-3L5 16l-1 4Z"/></svg></a><a class="workspace-open" href="/ord-manage/workspaces/{id}">Open<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></a></div></article>"#));
     }
     if cards.is_empty() {
         cards = "<section class=\"card\"><h2>No workspaces yet</h2><p>Add your first site to get started.</p></section>".into();
