@@ -1067,7 +1067,11 @@ fn social_preview(
     };
     let title = {
         let found = pick(&[&title_input, &title_fallback, "title"]);
-        web::escape(if found.is_empty() { "Page title" } else { found })
+        web::escape(if found.is_empty() {
+            "Page title"
+        } else {
+            found
+        })
     };
     let (desc, empty) = {
         let found = pick(&[&desc_input, &desc_fallback]);
@@ -1228,9 +1232,7 @@ fn entry_form(
         };
         let mut social_done = false;
         let mut social = |section_fields: &[&Field]| -> String {
-            if social_done
-                || !has_preview("social")
-                || !section_fields.iter().any(is_social_field)
+            if social_done || !has_preview("social") || !section_fields.iter().any(is_social_field)
             {
                 return String::new();
             }
@@ -1274,12 +1276,7 @@ fn entry_form(
             )
         };
         let preview = if has_preview("serp") {
-            serp_preview(
-                &fields,
-                values,
-                site,
-                item.permalink_pattern.as_deref(),
-            )
+            serp_preview(&fields, values, site, item.permalink_pattern.as_deref())
         } else {
             String::new()
         };
@@ -2188,7 +2185,17 @@ mod tests {
         input.insert("slug".into(), "entry-1".into());
         input.insert("status".into(), "published".into());
         let links = permalink_links(&item, &input, true);
-        let html = entry_form(&item, &[], &input, "", Some(1), None, &links, &[], ("", "", ""));
+        let html = entry_form(
+            &item,
+            &[],
+            &input,
+            "",
+            Some(1),
+            None,
+            &links,
+            &[],
+            ("", "", ""),
+        );
         assert!(html.contains(">Save</button>"));
         assert!(!html.contains(">Save entry</button>"));
         assert!(html.contains("class=\"entry-permalink-input\""));
@@ -2272,8 +2279,18 @@ mod tests {
         assert!(html.contains("role=\"status\">Entry saved."));
         assert!(html.contains("href=\"/ord-manage/content-types/1/entries/2/delete\""));
         assert!(
-            !entry_form(&item, &[], &Values::new(), "", None, None, "", &[], ("", "", ""))
-                .contains("Delete entry</a>")
+            !entry_form(
+                &item,
+                &[],
+                &Values::new(),
+                "",
+                None,
+                None,
+                "",
+                &[],
+                ("", "", "")
+            )
+            .contains("Delete entry</a>")
         );
         let confirm = delete_confirmation(&item, 2, "<script>alert(1)</script>", "test-token");
         assert!(!confirm.contains("<script>"));

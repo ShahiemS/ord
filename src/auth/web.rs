@@ -1111,7 +1111,7 @@ mod tests {
         assert!(styles.contains(".dashboard { width: 100%; margin: 0; }"));
         assert!(
             styles.contains(
-                ".dashboard-grid { display: grid; grid-template-columns: minmax(0, 1fr);"
+                ".dashboard-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));"
             )
         );
     }

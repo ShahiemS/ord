@@ -182,12 +182,12 @@ fn load_plugin(path: &std::path::Path) -> Option<Plugin> {
                                         && !option.chars().any(char::is_control)
                                 })
                         }
-                        "collections" | "opening_hours" | "not_found_log" => settings && field.options.is_empty(),
+                        "collections" | "opening_hours" | "not_found_log" => {
+                            settings && field.options.is_empty()
+                        }
                         _ => {
                             field.options.is_empty()
-                                && content::KINDS
-                                    .iter()
-                                    .any(|(kind, _)| *kind == field.kind)
+                                && content::KINDS.iter().any(|(kind, _)| *kind == field.kind)
                         }
                     }
             })
@@ -428,9 +428,9 @@ pub(super) async fn not_found_monitors(
 ) -> Vec<String> {
     let mut monitors = Vec::new();
     for (plugin, settings) in active(pool, workspace_id).await {
-        if invoke(&plugin, &settings, "request.not_found", data)
-            .is_some_and(|output| output.get("record").and_then(|value| value.as_bool()) == Some(true))
-        {
+        if invoke(&plugin, &settings, "request.not_found", data).is_some_and(|output| {
+            output.get("record").and_then(|value| value.as_bool()) == Some(true)
+        }) {
             monitors.push(plugin.id);
         }
     }
@@ -510,9 +510,16 @@ fn invoke_named(
 /// Items may carry `children` for nested sidebar links.
 pub(super) async fn navigation_items(pool: &MySqlPool, workspace_id: u64) -> Vec<PluginNav> {
     let mut items: Vec<PluginNav> = Vec::new();
-    let push = |items: &mut Vec<PluginNav>, label: String, url: String, children: Vec<(String, String)>| {
+    let push = |items: &mut Vec<PluginNav>,
+                label: String,
+                url: String,
+                children: Vec<(String, String)>| {
         if !items.iter().any(|existing| existing.url == url) {
-            items.push(PluginNav { label, url, children });
+            items.push(PluginNav {
+                label,
+                url,
+                children,
+            });
         }
     };
     for (plugin, settings) in active(pool, workspace_id).await {
@@ -959,7 +966,12 @@ async fn clear_not_found(
     };
     super::not_found::clear(&state.pool, ctx.workspace_id, &id)
         .await
-        .map_err(|_| failure(StatusCode::INTERNAL_SERVER_ERROR, "Could not clear the 404 log."))?;
+        .map_err(|_| {
+            failure(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not clear the 404 log.",
+            )
+        })?;
     let tab = if field.section.is_empty() {
         String::new()
     } else {
@@ -1125,7 +1137,11 @@ async fn settings(
     } else {
         Vec::new()
     };
-    let monitor = if plugin.settings_fields.iter().any(|field| field.kind == "not_found_log") {
+    let monitor = if plugin
+        .settings_fields
+        .iter()
+        .any(|field| field.kind == "not_found_log")
+    {
         let notice = if query.get("cleared").map_or("", String::as_str) == "1" {
             "404 log cleared."
         } else {
@@ -1136,7 +1152,10 @@ async fn settings(
         );
         super::not_found::overview(&state.pool, ctx.workspace_id, &id, notice, &actions)
             .await
-            .unwrap_or_else(|_| r#"<p class="message error" role="alert">Could not load the 404 monitor.</p>"#.into())
+            .unwrap_or_else(|_| {
+                r#"<p class="message error" role="alert">Could not load the 404 monitor.</p>"#
+                    .into()
+            })
     } else {
         String::new()
     };
@@ -1228,7 +1247,11 @@ async fn settings(
     }
     sections.truncate(12);
     let mut view_links = String::new();
-    for (hook, path) in [("sitemap", "/sitemap.xml"), ("robots", "/robots.txt"), ("llms", "/llms.txt")] {
+    for (hook, path) in [
+        ("sitemap", "/sitemap.xml"),
+        ("robots", "/robots.txt"),
+        ("llms", "/llms.txt"),
+    ] {
         if plugin.hooks.contains(&hook) {
             view_links.push_str(&format!(
                 r#"<a class="settings-sitemap-link" href="{path}" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3h7v7M21 3 10 14M21 14v6H3V3h6"/></svg>View {path}</a>"#
@@ -1236,9 +1259,7 @@ async fn settings(
         }
     }
     let mut tab_rail = String::new();
-    let fields = if sections.is_empty()
-        || (sections.len() == 1 && sections[0].is_empty())
-    {
+    let fields = if sections.is_empty() || (sections.len() == 1 && sections[0].is_empty()) {
         format!(
             "{}{view_links}",
             settings_field_groups(
@@ -1262,9 +1283,7 @@ async fn settings(
             let category = plugin
                 .settings_fields
                 .iter()
-                .find(|field| {
-                    section_of(field) == *section && !field.category.is_empty()
-                })
+                .find(|field| section_of(field) == *section && !field.category.is_empty())
                 .map_or("", |field| field.category.as_str());
             if !category.is_empty() && category != last_category {
                 bar.push_str(&format!(
@@ -1289,17 +1308,14 @@ async fn settings(
                 web::escape(section),
                 if i == selected { " checked" } else { "" }
             ));
-            let on = plugin
-                .settings_fields
-                .iter()
-                .any(|field| {
-                    section_of(field) == *section
-                        && field.kind == "boolean"
-                        && matches!(
-                            saved.get(&field.key).map_or("", String::as_str),
-                            "true" | "1" | "on" | "yes"
-                        )
-                });
+            let on = plugin.settings_fields.iter().any(|field| {
+                section_of(field) == *section
+                    && field.kind == "boolean"
+                    && matches!(
+                        saved.get(&field.key).map_or("", String::as_str),
+                        "true" | "1" | "on" | "yes"
+                    )
+            });
             let dot = if on {
                 r#"<span class="settings-tab-dot" title="Enabled"></span>"#
             } else {
@@ -1315,12 +1331,12 @@ async fn settings(
                 .filter(|field| section_of(field) == *section)
                 .collect::<Vec<_>>();
             let section_fields = settings_field_groups(&section_fields, &render_field);
-            panels.push_str(&format!(r#"<section class="settings-tab-panel">{section_fields}</section>"#));
+            panels.push_str(&format!(
+                r#"<section class="settings-tab-panel">{section_fields}</section>"#
+            ));
         }
         if !view_links.is_empty() {
-            view_links = format!(
-                r#"<p class="settings-tab-category">View files</p>{view_links}"#
-            );
+            view_links = format!(r#"<p class="settings-tab-category">View files</p>{view_links}"#);
         }
         tab_rail = format!(
             r#"{radios}<nav class="settings-tab-bar" aria-label="{} settings"><div class="settings-tab-heading"><span class="settings-plugin-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v4m0 10v4M3 12h4m10 0h4M5.6 5.6l2.8 2.8m7.2 7.2 2.8 2.8M5.6 18.4l2.8-2.8m7.2-7.2 2.8-2.8"/><circle cx="12" cy="12" r="3"/></svg></span><div><strong>{}</strong><span>Plugin settings</span></div></div>{bar}{view_links}</nav>"#,
@@ -1340,7 +1356,11 @@ async fn settings(
     } else {
         format!(r#"<div class="settings-layout">{tab_rail}{card}</div>"#)
     };
-    if plugin.settings_fields.iter().any(|field| field.kind == "not_found_log") {
+    if plugin
+        .settings_fields
+        .iter()
+        .any(|field| field.kind == "not_found_log")
+    {
         body.push_str(&format!(
             r#"<form id="{id}-nf-clear" method="post" action="/ord-manage/plugins/{id}/not-found/clear" hidden><input type="hidden" name="csrf" value="{}"></form>"#,
             ctx.csrf
@@ -1504,7 +1524,10 @@ pub(super) fn routes() -> Router<AppState> {
             post(install).layer(DefaultBodyLimit::max(MAX_UPLOAD)),
         )
         .route("/ord-manage/plugins/{id}/activate", post(activate))
-        .route("/ord-manage/plugins/{id}/not-found/clear", post(clear_not_found))
+        .route(
+            "/ord-manage/plugins/{id}/not-found/clear",
+            post(clear_not_found),
+        )
         .route("/ord-manage/plugins/{id}/deactivate", post(deactivate))
         .route("/ord-manage/plugins/{id}/uninstall", post(uninstall))
         .route(

@@ -6,7 +6,28 @@ mod wasm;
 
 use axum::{Router, routing::get};
 use sqlx::mysql::MySqlPoolOptions;
-use std::{env, net::SocketAddr, time::Duration};
+use std::{env, net::SocketAddr, path::PathBuf, time::Duration};
+
+fn load_environment() {
+    if let Some(path) = env::var_os("ORD_ENV_FILE") {
+        dotenvy::from_path(PathBuf::from(path)).ok();
+    }
+    dotenvy::dotenv().ok();
+    if env::var_os("DATABASE_URL").is_none() {
+        let home = env::var_os("HOME").map(PathBuf::from);
+        for candidate in [
+            Some(PathBuf::from("../ord-private/.env")),
+            home.map(|h| h.join("ord-private/.env")),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if dotenvy::from_path(&candidate).is_ok() {
+                break;
+            }
+        }
+    }
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -18,7 +39,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         return Ok(());
     }
-    dotenvy::dotenv().ok();
+    load_environment();
     if argument.as_deref() == Some("--ord-update-recover") {
         return updates::recover().map_err(|error| std::io::Error::other(error.to_string()).into());
     }
@@ -41,7 +62,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .with_graceful_shutdown(installed)
         .await?;
-        dotenvy::dotenv().ok();
+        load_environment();
     }
     db::set_prefix(env::var("TABLE_PREFIX").unwrap_or_default());
     let database_url = env::var("DATABASE_URL")
@@ -79,7 +100,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             format!(
                                 "{}:{}",
                                 updates::VERSION,
-                                env::var("ORD_UPDATE_CHILD").unwrap_or_default()
+                                updates::probe_token().unwrap_or_default()
                             ),
                         )
                             .into_response();

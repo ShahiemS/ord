@@ -807,7 +807,10 @@ mod tests {
                 .into(),
             footer: "<footer>f</footer>".into(),
             has_css: true,
-            not_found: Some("<html>{{stylesheet}}<body>{{header}}<h1>{{title}}</h1>{{footer}}</body></html>".into()),
+            not_found: Some(
+                "<html>{{stylesheet}}<body>{{header}}<h1>{{title}}</h1>{{footer}}</body></html>"
+                    .into(),
+            ),
         };
         let vars = Values::from([
             ("title".into(), web::escape("A <b>post</b>")),

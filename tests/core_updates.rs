@@ -85,7 +85,7 @@ impl Fixture {
             "#!/bin/sh\nif [ \"$1\" = '--ord-release-info' ]; then\n  printf '%s' '{{\"protocol\":1,\"version\":\"{next}\",\"target\":\"{target}\"}}'\n  exit 0\nfi\n{body}\n"
         );
         fs::write(root.join(format!("assets/ord-{target}")), &binary).unwrap();
-        let manifest = json!({"protocol":1, "version":next, "target":target, "from":format!("={installed}"), "binary_sha256":format!("{:x}", Sha256::digest(binary.as_bytes())), "min_mysql_major":8, "min_os_major":1});
+        let manifest = json!({"protocol":1, "version":next, "target":target, "from":format!("={installed}"), "binary_sha256":format!("{:x}", Sha256::digest(binary.as_bytes())), "min_mysql_major":8, "min_mariadb":"10.6.0", "min_os_major":1});
         fs::write(
             root.join(format!("assets/ord-{target}.json")),
             serde_json::to_vec(&manifest).unwrap(),
@@ -147,7 +147,7 @@ if '--version' in args:
     print('mysql fixture')
 elif '--execute' in args:
     query = args[args.index('--execute') + 1]
-    print('8.0.40' if query == 'SELECT VERSION()' else '1024\n0\n0')
+    print('8.0.40' if query == 'SELECT VERSION()' else 'ord_users\tBASE TABLE\tInnoDB\t1024')
 else:
     root = pathlib.Path(os.environ['FIXTURE'])
     if os.environ.get('FAIL_RESTORE') == 'yes': sys.exit(1)
@@ -196,7 +196,7 @@ else:
             )
             .env("FIXTURE", &self.root)
             .env_remove("ORD_UPDATE_MODE")
-            .env("ORD_UPDATE_DEDICATED_DATABASE", "true")
+            .env("TABLE_PREFIX", "ord_")
             .env("ORD_UPDATE_REPOSITORY", "test/ord")
             .env("ORD_UPDATE_PUBLIC_KEY", self.root.join("public.pem"))
             .env("ORD_UPDATES_DIR", self.root.join("state"))
@@ -208,6 +208,7 @@ else:
                 "mysql://fixture:unused@127.0.0.1:1/ord_fixture",
             )
             .env("BIND_ADDRESS", "127.0.0.1:18765")
+            .env("ORD_UPDATE_HEALTH_SECONDS", "10")
             .env_remove("ORD_UPDATE_CHILD");
         command
     }

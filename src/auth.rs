@@ -223,7 +223,10 @@ pub async fn router(
         .merge(menus::routes())
         .merge(updates::routes())
         .fallback_service(get(permalinks::public_by_domain).with_state(state.clone()))
-        .layer(middleware::from_fn_with_state(state.clone(), not_found::monitor))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            not_found::monitor,
+        ))
         .layer(DefaultBodyLimit::max(4096))
         .layer(middleware::from_fn(no_store))
         .layer(middleware::from_fn(web::security_headers))

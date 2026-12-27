@@ -235,9 +235,18 @@ async fn themed_not_found(
     .unwrap_or_else(|| "Page not found".to_owned());
     let vars = HashMap::from([
         ("title".into(), web::escape(&title)),
-        ("site_title".into(), web::escape(site.get::<&str, _>("site_title"))),
-        ("language".into(), web::escape(site.get::<&str, _>("site_language"))),
-        ("robots".into(), r#"<meta name="robots" content="noindex">"#.into()),
+        (
+            "site_title".into(),
+            web::escape(site.get::<&str, _>("site_title")),
+        ),
+        (
+            "language".into(),
+            web::escape(site.get::<&str, _>("site_language")),
+        ),
+        (
+            "robots".into(),
+            r#"<meta name="robots" content="noindex">"#.into(),
+        ),
         ("slug".into(), String::new()),
         ("url".into(), web::escape(path)),
         ("domain".into(), web::escape(site.get::<&str, _>("domain"))),
@@ -385,9 +394,7 @@ pub(super) async fn public_by_domain(
                 {
                     Ok(ids) if ids.len() == 1 => ids.into_iter().next(),
                     Ok(_) => None,
-                    Err(_) => {
-                        return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response()
-                    }
+                    Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
                 }
             }
             _ => None,
@@ -506,11 +513,7 @@ async fn robots(pool: &MySqlPool, workspace_id: u64, request_base: &str) -> Resp
     };
     let data = serde_json::json!({ "domain": base });
     match super::plugins::robots_txt(pool, workspace_id, &data).await {
-        Some(text) => (
-            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-            text,
-        )
-            .into_response(),
+        Some(text) => ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response(),
         None => themed_not_found(pool, workspace_id, "/robots.txt", request_base).await,
     }
 }
@@ -543,19 +546,24 @@ async fn llms(pool: &MySqlPool, workspace_id: u64, request_base: &str) -> Respon
         Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
     let homepage = site.get::<Option<u64>, _>("homepage_entry_id");
-    let entries = rows.iter().filter_map(|row| {
-        let path = if Some(row.get::<u64, _>("id")) == homepage {
-            "/".to_owned()
-        } else {
-            row.get::<Option<String>, _>("permalink_pattern")?
-                .replace("{slug}", row.get::<&str, _>("slug"))
-        };
-        if path.is_empty() { return None; }
-        Some(serde_json::json!({
-            "title": row.get::<&str, _>("title"),
-            "url": format!("{base}{path}"),
-        }))
-    }).collect::<Vec<_>>();
+    let entries = rows
+        .iter()
+        .filter_map(|row| {
+            let path = if Some(row.get::<u64, _>("id")) == homepage {
+                "/".to_owned()
+            } else {
+                row.get::<Option<String>, _>("permalink_pattern")?
+                    .replace("{slug}", row.get::<&str, _>("slug"))
+            };
+            if path.is_empty() {
+                return None;
+            }
+            Some(serde_json::json!({
+                "title": row.get::<&str, _>("title"),
+                "url": format!("{base}{path}"),
+            }))
+        })
+        .collect::<Vec<_>>();
     let data = serde_json::json!({
         "domain": base,
         "site_title": site.get::<&str, _>("site_title"),
@@ -618,7 +626,13 @@ async fn public_preview(
     uri: Uri,
 ) -> Response {
     if uri.path().contains('%') {
-        return themed_not_found(&state.pool, workspace_id, &format!("/{path}"), &base_url(&state, &headers)).await;
+        return themed_not_found(
+            &state.pool,
+            workspace_id,
+            &format!("/{path}"),
+            &base_url(&state, &headers),
+        )
+        .await;
     }
     if path == "sitemap.xml" {
         return sitemap(&state.pool, workspace_id, &base_url(&state, &headers)).await;
@@ -686,8 +700,8 @@ async fn schema_breadcrumbs(
     let mut ancestors = rows
         .into_iter()
         .filter_map(|row| {
-            let is_home = row.get::<Option<u64>, _>("homepage_entry_id")
-                == Some(row.get::<u64, _>("id"));
+            let is_home =
+                row.get::<Option<u64>, _>("homepage_entry_id") == Some(row.get::<u64, _>("id"));
             let url = if is_home {
                 "/".to_owned()
             } else {

@@ -15,6 +15,7 @@ use std::{
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const TARGET: &str = env!("ORD_BUILD_TARGET");
 const DEFAULT_REPOSITORY: &str = "ShahiemS/ord";
+const RELEASE_KEYS: &[&str] = &[include_str!("../release-public.pem")];
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 pub static SHUTDOWN: OnceLock<tokio::sync::Notify> = OnceLock::new();
 
@@ -82,17 +83,29 @@ pub fn maintenance() -> bool {
     directory().join("maintenance").exists()
 }
 
+pub fn probe_token() -> Option<String> {
+    if let Ok(token) = env::var("ORD_UPDATE_CHILD")
+        && !token.is_empty()
+    {
+        return Some(token);
+    }
+    fs::read_to_string(directory().join("probe"))
+        .ok()
+        .filter(|t| !t.is_empty())
+}
+
 pub fn startup_lock() -> Result<Option<File>> {
+    let runtime = lock("runtime.lock")?;
     if maintenance() {
-        let expected = fs::read_to_string(directory().join("probe"))?;
-        if env::var("ORD_UPDATE_CHILD").ok().as_deref() != Some(expected.as_str()) {
-            return Err(
-                "An update requires recovery; inspect .ord-updates/status.json before restarting"
-                    .into(),
-            );
+        let expected = fs::read_to_string(directory().join("probe")).map_err(
+            |_| "An update requires recovery; inspect .ord-updates/status.json before restarting",
+        )?;
+        if let Ok(token) = env::var("ORD_UPDATE_CHILD")
+            && token != expected
+        {
+            return Err("Stale update credentials; remove ORD_UPDATE_CHILD or run recovery".into());
         }
     }
-    let runtime = lock("runtime.lock")?;
     if !maintenance()
         && let Ok(_update) = lock("update.lock")
     {
@@ -109,7 +122,7 @@ pub fn startup_lock() -> Result<Option<File>> {
 }
 
 pub fn health_probe(headers: &axum::http::HeaderMap) -> bool {
-    env::var("ORD_UPDATE_CHILD").ok().is_some_and(|token| {
+    probe_token().is_some_and(|token| {
         headers
             .get("x-ord-update-probe")
             .and_then(|h| h.to_str().ok())
@@ -363,6 +376,7 @@ struct Manifest {
     from: String,
     binary_sha256: String,
     min_mysql_major: u32,
+    min_mariadb: String,
     min_os_major: u32,
 }
 
@@ -378,6 +392,7 @@ fn validate_manifest(manifest: &Manifest, release: &Release) -> Result<()> {
             .bytes()
             .all(|b| b.is_ascii_hexdigit())
         || !(8..=9).contains(&manifest.min_mysql_major)
+        || Version::parse(&manifest.min_mariadb).is_err()
     {
         return Err("Release manifest is incompatible with this installation".into());
     }
@@ -461,30 +476,25 @@ pub fn configuration() -> Result<()> {
     if env::var("ORD_UPDATE_MODE").as_deref() == Ok("disabled") {
         return Err("In-app updates are disabled on this installation (ORD_UPDATE_MODE=disabled). Update Ord through your hosting provider or deployment tools instead.".into());
     }
-    if env::var("ORD_UPDATE_DEDICATED_DATABASE").as_deref() != Ok("true") {
-        return Err("For safe backups and rollback, updates need a database used only by this Ord site. If this database is dedicated to Ord, add ORD_UPDATE_DEDICATED_DATABASE=true to your .env file.".into());
-    }
+    table_prefix()?;
     repository()?;
     probe_address()?;
-    let key = env::var_os("ORD_UPDATE_PUBLIC_KEY")
-        .ok_or("Set ORD_UPDATE_PUBLIC_KEY in .env to the file that holds the trusted release signing key supplied with Ord")?;
-    File::open(key)?;
+    if let Some(key) = env::var_os("ORD_UPDATE_PUBLIC_KEY") {
+        File::open(key)
+            .map_err(|_| "ORD_UPDATE_PUBLIC_KEY points to a file that cannot be read")?;
+    }
     database_command("mysql")?;
     Ok(())
 }
 
 pub fn requirements() -> Result<()> {
     configuration()?;
-    for (tool, argument) in [
-        ("curl", "--version"),
-        ("openssl", "version"),
-        ("mysqldump", "--version"),
-        ("mysql", "--version"),
-    ] {
+    for (tool, argument) in [("curl", "--version"), ("openssl", "version")] {
         let mut command = Command::new(tool);
         command.arg(argument);
         output(command)?;
     }
+    database_tools()?;
     let executable = env::current_exe()?;
     if fs::symlink_metadata(&executable)?.file_type().is_symlink()
         || !fs::metadata(&executable)?.is_file()
@@ -661,6 +671,100 @@ fn database_connection(tool: &str, select_database: bool) -> Result<Command> {
     Ok(command)
 }
 
+fn table_prefix() -> Result<String> {
+    let prefix = env::var("TABLE_PREFIX").unwrap_or_default();
+    if prefix.is_empty() && env::var("ORD_UPDATE_DEDICATED_DATABASE").as_deref() != Ok("true") {
+        return Err("Updates protect shared databases by only touching tables that match TABLE_PREFIX, but no TABLE_PREFIX is configured. Set TABLE_PREFIX in .env to match this installation, or add ORD_UPDATE_DEDICATED_DATABASE=true if this database is used by Ord alone".into());
+    }
+    Ok(prefix)
+}
+
+fn database_tools() -> Result<(&'static str, &'static str)> {
+    for (client, dump) in [("mysql", "mysqldump"), ("mariadb", "mariadb-dump")] {
+        if Command::new(client)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+            && Command::new(dump)
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| o.status.success())
+        {
+            return Ok((client, dump));
+        }
+    }
+    Err("Updates need the MySQL or MariaDB command line tools (client and dump) on PATH".into())
+}
+
+#[derive(Clone, Copy)]
+enum Engine {
+    Mysql,
+    Mariadb,
+}
+
+fn database_engine(client: &str) -> Result<(Engine, Version)> {
+    let mut command = database_command(client)?;
+    command.args([
+        "--batch",
+        "--skip-column-names",
+        "--execute",
+        "SELECT VERSION()",
+    ]);
+    let text = String::from_utf8(output(command)?)?;
+    let text = text.trim().strip_prefix("5.5.5-").unwrap_or(text.trim());
+    let number: String = text
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    let version = Version::parse(number.trim_end_matches('.'))
+        .map_err(|_| "Unrecognized database server version")?;
+    Ok((
+        if text.to_ascii_lowercase().contains("mariadb") {
+            Engine::Mariadb
+        } else {
+            Engine::Mysql
+        },
+        version,
+    ))
+}
+
+struct OrdObject {
+    name: String,
+    view: bool,
+    bytes: u64,
+    innodb: bool,
+}
+
+fn ord_objects(client: &str, prefix: &str) -> Result<Vec<OrdObject>> {
+    let mut command = database_command(client)?;
+    command.args([
+        "--batch",
+        "--skip-column-names",
+        "--execute",
+        "SELECT TABLE_NAME, TABLE_TYPE, COALESCE(ENGINE, ''), COALESCE(DATA_LENGTH, 0) + COALESCE(INDEX_LENGTH, 0) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE IN ('BASE TABLE', 'VIEW') ORDER BY TABLE_NAME",
+    ]);
+    let text = String::from_utf8(output(command)?)?;
+    let mut objects = Vec::new();
+    for line in text.lines() {
+        let mut parts = line.split('\t');
+        let (Some(name), Some(kind), Some(engine), Some(bytes)) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return Err("Could not list database tables for a scoped backup".into());
+        };
+        if !name.starts_with(prefix) {
+            continue;
+        }
+        objects.push(OrdObject {
+            name: name.into(),
+            view: kind == "VIEW",
+            bytes: bytes.parse().unwrap_or(0),
+            innodb: engine == "InnoDB",
+        });
+    }
+    Ok(objects)
+}
+
 fn available_space(path: &Path) -> Result<u64> {
     let mut command = Command::new("df");
     command.arg("-Pk").arg(path);
@@ -674,16 +778,13 @@ fn available_space(path: &Path) -> Result<u64> {
 }
 
 fn storage_requirements(job: &Path) -> Result<()> {
-    let mut mysql = database_command("mysql")?;
-    mysql.args(["--batch", "--skip-column-names", "--execute", "SELECT COALESCE(SUM(data_length + index_length), 0) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE(); SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE' AND ENGINE <> 'InnoDB'; SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA = DATABASE() AND STATUS = 'ENABLED'"]);
-    let values = String::from_utf8(output(mysql)?)?;
-    let mut values = values.lines();
-    let bytes: u64 = values.next().ok_or("Missing database size")?.parse()?;
-    if values.next() != Some("0") || values.next() != Some("0") {
-        return Err(
-            "Safe backups require InnoDB tables and no enabled MySQL scheduled events".into(),
-        );
+    let prefix = table_prefix()?;
+    let (client, _) = database_tools()?;
+    let objects = ord_objects(client, &prefix)?;
+    if objects.iter().any(|o| !o.view && !o.innodb) {
+        return Err("Safe backups require all Ord tables to use the InnoDB engine".into());
     }
+    let bytes: u64 = objects.iter().map(|o| o.bytes).sum();
     let required = bytes.saturating_mul(4).saturating_add(1024 * 1024 * 1024);
     let executable = env::var_os("ORD_RUNNING_EXECUTABLE")
         .map(PathBuf::from)
@@ -695,6 +796,35 @@ fn storage_requirements(job: &Path) -> Result<()> {
         return Err(
             "Insufficient free space for staged binary, database dump, and recovery copies".into(),
         );
+    }
+    Ok(())
+}
+
+fn verify_signature(job: &Path) -> Result<()> {
+    let keys: Vec<PathBuf> = match env::var_os("ORD_UPDATE_PUBLIC_KEY") {
+        Some(path) => vec![PathBuf::from(path)],
+        None => RELEASE_KEYS
+            .iter()
+            .enumerate()
+            .map(|(index, pem)| {
+                let path = job.join(format!("verify-{index}.pem"));
+                durable_write(&path, pem.as_bytes())?;
+                Ok(path)
+            })
+            .collect::<Result<_>>()?,
+    };
+    let verified = keys.iter().any(|key| {
+        Command::new("openssl")
+            .args(["dgst", "-sha256", "-verify"])
+            .arg(key)
+            .arg("-signature")
+            .arg(job.join("manifest.sig"))
+            .arg(job.join("manifest.json"))
+            .output()
+            .is_ok_and(|result| result.status.success())
+    });
+    if !verified {
+        return Err("Release signature verification failed".into());
     }
     Ok(())
 }
@@ -722,14 +852,7 @@ fn verify_and_stage(status: &mut Status, job: &Path) -> Result<()> {
         &job.join("manifest.sig"),
         16384,
     )?;
-    let mut command = Command::new("openssl");
-    command
-        .args(["dgst", "-sha256", "-verify"])
-        .arg(env::var_os("ORD_UPDATE_PUBLIC_KEY").ok_or("Missing signing key")?)
-        .arg("-signature")
-        .arg(job.join("manifest.sig"))
-        .arg(job.join("manifest.json"));
-    output(command).map_err(|_| "Release signature verification failed")?;
+    verify_signature(job)?;
     let manifest: Manifest = serde_json::from_slice(&fs::read(job.join("manifest.json"))?)?;
     validate_manifest(&manifest, &release)?;
     let mut os = Command::new(if cfg!(target_os = "macos") {
@@ -752,24 +875,15 @@ fn verify_and_stage(status: &mut Status, job: &Path) -> Result<()> {
     {
         return Err("Operating system version is older than the release requires".into());
     }
-    let mut mysql = database_command("mysql")?;
-    mysql.args([
-        "--batch",
-        "--skip-column-names",
-        "--execute",
-        "SELECT VERSION()",
-    ]);
-    let version = String::from_utf8(output(mysql)?)?;
-    if version.to_ascii_lowercase().contains("mariadb")
-        || version
-            .split('.')
-            .next()
-            .and_then(|v| v.parse::<u32>().ok())
-            .is_none_or(|v| v < manifest.min_mysql_major)
-    {
+    let (client, _) = database_tools()?;
+    let (engine, version) = database_engine(client)?;
+    let supported = match engine {
+        Engine::Mysql => version.major >= u64::from(manifest.min_mysql_major),
+        Engine::Mariadb => version >= Version::parse(&manifest.min_mariadb)?,
+    };
+    if !supported {
         return Err(
-            "Release MySQL version requirement is not met (MariaDB is not supported by this MVP)"
-                .into(),
+            "Release database version requirement is not met (MySQL 8+ or MariaDB 10.6+)".into(),
         );
     }
     download(&release, &name, &job.join("candidate"), 268435456)?;
@@ -885,11 +999,16 @@ fn probe_address() -> Result<std::net::SocketAddr> {
 
 fn healthy(child: &mut Child, version: &str, token: &str) -> Result<()> {
     let address = probe_address()?;
-    let deadline = Instant::now() + Duration::from_secs(90);
+    let seconds = env::var("ORD_UPDATE_HEALTH_SECONDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(150);
+    let deadline = Instant::now() + Duration::from_secs(seconds);
     let mut consecutive = 0;
+    let mut exited = false;
     while Instant::now() < deadline {
-        if child.try_wait()?.is_some() {
-            return Err("Ord exited during startup; see server.log".into());
+        if !exited {
+            exited = child.try_wait()?.is_some();
         }
         let mut command = Command::new("curl");
         command.args([
@@ -919,13 +1038,48 @@ fn healthy(child: &mut Child, version: &str, token: &str) -> Result<()> {
         }
         std::thread::sleep(Duration::from_millis(500));
     }
+    if exited {
+        return Err("Ord exited during startup and no restart answered; see server.log".into());
+    }
     Err("Ord did not become healthy within the startup deadline".into())
 }
 
 fn clear_maintenance() -> Result<()> {
-    if maintenance() {
+    if maintenance() || directory().join("probe").exists() {
+        let _ = fs::remove_file(directory().join("probe"));
         fs::remove_file(directory().join("maintenance"))?;
         File::open(directory())?.sync_all()?;
+    }
+    Ok(())
+}
+
+fn restore_database(job: &Path, prefix: &str) -> Result<()> {
+    let (client, _) = database_tools()?;
+    let objects = ord_objects(client, prefix)?;
+    let mut drop = String::from("SET FOREIGN_KEY_CHECKS=0;\n");
+    for object in &objects {
+        let kind = if object.view { "VIEW" } else { "TABLE" };
+        drop += &format!(
+            "DROP {kind} IF EXISTS `{}`;\n",
+            object.name.replace('`', "``")
+        );
+    }
+    drop += "SET FOREIGN_KEY_CHECKS=1;\n";
+    durable_write(&job.join("restore.sql"), drop.as_bytes())?;
+    for file in ["restore.sql", "database.sql"] {
+        let mut command = database_command(client)?;
+        command
+            .stdin(File::open(job.join(file))?)
+            .stdout(Stdio::null())
+            .stderr(
+                OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(job.join("restore.log"))?,
+            );
+        if !wait(&mut command.spawn()?, Duration::from_secs(1800))?.success() {
+            return Err("Database recovery failed; maintenance retained. Restore database.sql manually before restarting".into());
+        }
     }
     Ok(())
 }
@@ -937,14 +1091,7 @@ fn rollback(status: &mut Status, job: &Path, recovery: &Recovery, token: &str) -
         "Restoring the previous binary and database; maintenance remains enabled.",
     )?;
     if recovery.database_dirty {
-        let mut command = database_connection("mysql", false)?;
-        command
-            .stdin(File::open(job.join("database.sql"))?)
-            .stdout(Stdio::null())
-            .stderr(File::create(job.join("restore.log"))?);
-        if !wait(&mut command.spawn()?, Duration::from_secs(1800))?.success() {
-            return Err("Database recovery failed; maintenance retained. Restore database.sql manually before restarting".into());
-        }
+        restore_database(job, &recovery.table_prefix)?;
     }
     if recovery.binary_replaced {
         install_binary(&job.join("previous-binary"), &recovery.executable)?;
@@ -1024,32 +1171,51 @@ pub fn worker() -> Result<()> {
         phase(
             &mut status,
             "backing_up",
-            "Backing up the executable and dedicated MySQL database.",
+            "Backing up the executable and the Ord database tables.",
         )?;
         fs::copy(&recovery.executable, job.join("previous-binary"))?;
         File::open(job.join("previous-binary"))?.sync_all()?;
-        let mut command = database_command("mysqldump")?;
-        command
-            .args([
+        let (client, dump) = database_tools()?;
+        let (engine, _) = database_engine(client)?;
+        let objects = ord_objects(client, &recovery.table_prefix)?;
+        if objects.is_empty() {
+            let mut file = File::create(job.join("database.sql"))?;
+            file.write_all(b"-- Ord update backup: no tables matched the table prefix\n")?;
+            file.sync_all()?;
+        } else {
+            let mut command = database_command(dump)?;
+            command.args([
                 "--single-transaction",
                 "--quick",
-                "--routines",
-                "--events",
                 "--triggers",
                 "--hex-blob",
-                "--set-gtid-purged=OFF",
                 "--no-tablespaces",
-                "--add-drop-database",
-                "--databases",
-            ])
-            .stdout(File::create(job.join("database.sql"))?)
-            .stderr(File::create(job.join("backup.log"))?);
-        if !wait(&mut command.spawn()?, Duration::from_secs(1800))?.success()
-            || fs::metadata(job.join("database.sql"))?.len() == 0
-        {
-            return Err("Database backup failed; original binary has not been replaced".into());
+            ]);
+            let tool_output = Command::new(dump).arg("--version").output()?;
+            let tool = String::from_utf8_lossy(&tool_output.stdout);
+            if !tool.to_ascii_lowercase().contains("mariadb") {
+                command.arg("--column-statistics=0");
+                if matches!(engine, Engine::Mysql) {
+                    command.arg("--set-gtid-purged=OFF");
+                }
+            }
+            command.args(
+                objects
+                    .iter()
+                    .filter(|o| !o.view)
+                    .chain(objects.iter().filter(|o| o.view))
+                    .map(|o| o.name.as_str()),
+            );
+            command
+                .stdout(File::create(job.join("database.sql"))?)
+                .stderr(File::create(job.join("backup.log"))?);
+            if !wait(&mut command.spawn()?, Duration::from_secs(1800))?.success()
+                || fs::metadata(job.join("database.sql"))?.len() == 0
+            {
+                return Err("Database backup failed; original binary has not been replaced".into());
+            }
+            File::open(job.join("database.sql"))?.sync_all()?;
         }
-        File::open(job.join("database.sql"))?.sync_all()?;
         phase(
             &mut status,
             "installing",
@@ -1116,13 +1282,8 @@ pub fn worker() -> Result<()> {
 }
 
 pub fn recover() -> Result<()> {
-    if env::var("ORD_UPDATE_MODE").as_deref() == Ok("disabled")
-        || env::var("ORD_UPDATE_DEDICATED_DATABASE").as_deref() != Ok("true")
-    {
-        return Err(
-            "Recovery requires the original installation with dedicated database configuration"
-                .into(),
-        );
+    if env::var("ORD_UPDATE_MODE").as_deref() == Ok("disabled") {
+        return Err("Recovery requires the original installation".into());
     }
     let _update = lock("update.lock")?;
     let runtime = lock("runtime.lock")?;
@@ -1209,6 +1370,7 @@ mod tests {
             from: format!("={VERSION}"),
             binary_sha256: "a".repeat(64),
             min_mysql_major: 8,
+            min_mariadb: "10.6.0".into(),
             min_os_major: 5,
         };
         assert!(validate_manifest(&manifest, &release).is_ok());

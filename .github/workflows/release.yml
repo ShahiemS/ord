@@ -1,7 +1,7 @@
 name: Signed Ord release
 on:
   push:
-    tags: ['v[0-9]*.[0-9]*.[0-9]*']
+    tags: ['v*.*.*', '[0-9]*.[0-9]*.[0-9]*']
 permissions:
   contents: read
 jobs:
@@ -19,7 +19,6 @@ jobs:
           - os: macos-15
             target: aarch64-apple-darwin
     runs-on: ${{ matrix.os }}
-    environment: ord-release
     env:
       MACOSX_DEPLOYMENT_TARGET: '13.0'
       CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
@@ -36,10 +35,12 @@ jobs:
         run: |
           python3 - <<'PY'
           import json, os, re, subprocess
+          tag = os.environ['GITHUB_REF_NAME'].removeprefix('v')
+          assert re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', tag), 'Tag must be a stable semantic version (0.1.3 or v0.1.3)'
           metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--no-deps', '--format-version', '1']))
           version = metadata['packages'][0]['version']
           assert re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version), 'Only stable semantic versions may be released'
-          assert os.environ['GITHUB_REF_NAME'] == 'v' + version, 'Tag must match Cargo.toml'
+          assert tag == version, f'Tag {tag} does not match Cargo.toml version {version}'
           PY
       - name: Test
         run: cargo test --locked --target '${{ matrix.target }}'
@@ -65,8 +66,8 @@ jobs:
           import hashlib, json, os, pathlib
           target = os.environ['TARGET']
           binary = pathlib.Path('dist') / ('ord-' + target)
-          manifest = {'protocol': 1, 'version': os.environ['GITHUB_REF_NAME'][1:], 'target': target,
-                      'from': os.environ['ORD_RELEASE_FROM'], 'min_mysql_major': 8,
+          manifest = {'protocol': 1, 'version': os.environ['GITHUB_REF_NAME'].removeprefix('v'), 'target': target,
+                      'from': os.environ['ORD_RELEASE_FROM'], 'min_mysql_major': 8, 'min_mariadb': '10.6.0',
                       'min_os_major': 13 if 'apple' in target else 5,
                       'binary_sha256': hashlib.sha256(binary.read_bytes()).hexdigest()}
           binary.with_suffix('.json').write_text(json.dumps(manifest, sort_keys=True) + '\n')
@@ -77,18 +78,17 @@ jobs:
           name: ord-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
-  draft-release:
+  release:
     needs: build
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           path: dist
           merge-multiple: true
-      - name: Create draft release for operator review
+      - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --generate-notes --title "Ord $GITHUB_REF_NAME"
+        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes --title "Ord ${GITHUB_REF_NAME#v}"

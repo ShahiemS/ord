@@ -43,25 +43,26 @@ fn target(method: &Method, uri: &Uri) -> Option<(Option<u64>, String)> {
         let (id, rest) = preview.split_once('/').unwrap_or((preview, ""));
         let prefix_len = 7 + id.len();
         let id = id.parse::<u64>().ok().filter(|id| *id > 0)?;
-        path = if rest.is_empty() { "/" } else { &path[prefix_len..] };
+        path = if rest.is_empty() {
+            "/"
+        } else {
+            &path[prefix_len..]
+        };
         Some(id)
     } else {
         None
     };
-    if path.starts_with("//") || ["/ord-manage", "/assets", "/plugins", "/health"]
-        .iter()
-        .any(|prefix| path == *prefix || path.starts_with(&format!("{prefix}/")))
+    if path.starts_with("//")
+        || ["/ord-manage", "/assets", "/plugins", "/health"]
+            .iter()
+            .any(|prefix| path == *prefix || path.starts_with(&format!("{prefix}/")))
     {
         return None;
     }
     Some((workspace, path.to_owned()))
 }
 
-async fn workspace(
-    pool: &MySqlPool,
-    preview: Option<u64>,
-    host: Option<&str>,
-) -> Option<u64> {
+async fn workspace(pool: &MySqlPool, preview: Option<u64>, host: Option<&str>) -> Option<u64> {
     if let Some(id) = preview {
         return sqlx::query_scalar(&crate::db::sql("SELECT id FROM workspaces WHERE id = ?"))
             .bind(id)
@@ -81,12 +82,11 @@ async fn workspace(
     match ids.as_slice() {
         [id] => Some(*id),
         [] if matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]") => {
-            let ids = sqlx::query_scalar::<_, u64>(&crate::db::sql(
-                "SELECT id FROM workspaces LIMIT 2",
-            ))
-            .fetch_all(pool)
-            .await
-            .ok()?;
+            let ids =
+                sqlx::query_scalar::<_, u64>(&crate::db::sql("SELECT id FROM workspaces LIMIT 2"))
+                    .fetch_all(pool)
+                    .await
+                    .ok()?;
             (ids.len() == 1).then(|| ids[0])
         }
         _ => None,
@@ -256,12 +256,15 @@ pub(super) async fn overview(
     .bind(plugin_id)
     .fetch_all(pool)
     .await?;
-    let entries = rows.iter().map(|row| Entry {
-        path: row.get("path"),
-        hits: row.get("hits"),
-        first_seen: row.get("first_seen"),
-        last_seen: row.get("last_seen"),
-    }).collect::<Vec<_>>();
+    let entries = rows
+        .iter()
+        .map(|row| Entry {
+            path: row.get("path"),
+            hits: row.get("hits"),
+            first_seen: row.get("first_seen"),
+            last_seen: row.get("last_seen"),
+        })
+        .collect::<Vec<_>>();
     Ok(render(
         &entries,
         totals.get("paths"),
@@ -282,7 +285,10 @@ mod tests {
             Some((None, "/missing".into()))
         );
         assert_eq!(
-            target(&Method::HEAD, &"/sites/42/missing.png?key=secret".parse().unwrap()),
+            target(
+                &Method::HEAD,
+                &"/sites/42/missing.png?key=secret".parse().unwrap()
+            ),
             Some((Some(42), "/missing.png".into()))
         );
         assert_eq!(
@@ -293,7 +299,15 @@ mod tests {
             target(&Method::GET, &"/sites/0042/missing".parse().unwrap()),
             Some((Some(42), "/missing".into()))
         );
-        for path in ["/ord-manage/missing", "/assets/missing.js", "/plugins/missing", "/sites/no/page", "/sites/0/page", "/sites/42/ord-manage/missing", "/sites/42//outside"] {
+        for path in [
+            "/ord-manage/missing",
+            "/assets/missing.js",
+            "/plugins/missing",
+            "/sites/no/page",
+            "/sites/0/page",
+            "/sites/42/ord-manage/missing",
+            "/sites/42//outside",
+        ] {
             assert_eq!(target(&Method::GET, &path.parse().unwrap()), None);
         }
         assert_eq!(target(&Method::POST, &"/missing".parse().unwrap()), None);
@@ -309,7 +323,13 @@ mod tests {
             first_seen: "2026-01-01T10:00:00Z".into(),
             last_seen: "2026-01-02T11:00:00Z".into(),
         }];
-        let html = render(&entries, MAX_PATHS, 1002, "Log cleared", r#"<form>Clear log</form>"#);
+        let html = render(
+            &entries,
+            MAX_PATHS,
+            1002,
+            "Log cleared",
+            r#"<form>Clear log</form>"#,
+        );
         assert!(!html.contains("<script>"));
         assert!(html.contains("&lt;script&gt;"));
         assert!(html.contains("Storage limit reached"));

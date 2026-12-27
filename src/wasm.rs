@@ -388,7 +388,10 @@ mod tests {
         let graph = graph_from_head(&example_head(&input));
         let nodes = graph["@graph"].as_array().unwrap();
         assert!(nodes.iter().all(|node| node["@type"] != "BreadcrumbList"));
-        let page = nodes.iter().find(|node| node["@type"] == "WebPage").unwrap();
+        let page = nodes
+            .iter()
+            .find(|node| node["@type"] == "WebPage")
+            .unwrap();
         assert!(page["breadcrumb"].is_null());
         input["settings"] = json!({
             "schema_breadcrumbs_enabled": "true",
@@ -396,7 +399,11 @@ mod tests {
         });
         let graph = graph_from_head(&example_head(&input));
         let nodes = graph["@graph"].as_array().unwrap();
-        assert_eq!(nodes.len(), 1, "breadcrumbs work without website/page schemas");
+        assert_eq!(
+            nodes.len(),
+            1,
+            "breadcrumbs work without website/page schemas"
+        );
         assert_eq!(nodes[0]["@type"], "BreadcrumbList");
         assert_eq!(nodes[0]["itemListElement"][0]["name"], "Start");
         assert_eq!(nodes[0]["itemListElement"][1]["position"], 2);
@@ -437,13 +444,26 @@ mod tests {
         assert!(text.starts_with("# Example\n"));
         assert!(text.contains(r"[A \[page\]](https://example.test/page)"));
         assert!(text.contains("https://example.test/sitemap.xml"));
-        input["data"]["entries"] = json!((0..100).map(|i| json!({
-            "title": format!("Published page {i}"),
-            "url": format!("https://example.test/page-{i}"),
-        })).collect::<Vec<_>>());
-        let output = plugin.call("llms", &input.to_string()).expect("100-page guide fits production limits");
+        input["data"]["entries"] = json!(
+            (0..100)
+                .map(|i| json!({
+                    "title": format!("Published page {i}"),
+                    "url": format!("https://example.test/page-{i}"),
+                }))
+                .collect::<Vec<_>>()
+        );
+        let output = plugin
+            .call("llms", &input.to_string())
+            .expect("100-page guide fits production limits");
         let value: Value = serde_json::from_str(&output).unwrap();
-        assert_eq!(value["text"].as_str().unwrap().matches("https://example.test/page-").count(), 100);
+        assert_eq!(
+            value["text"]
+                .as_str()
+                .unwrap()
+                .matches("https://example.test/page-")
+                .count(),
+            100
+        );
         input["settings"]["llms_content"] = json!("# Custom\n\nMy guide");
         let output = plugin.call("llms", &input.to_string()).unwrap();
         let value: Value = serde_json::from_str(&output).unwrap();
@@ -454,22 +474,39 @@ mod tests {
     fn not_found_title_is_optional() {
         let plugin = load(Path::new("plugins/ord-seo/plugin.wasm")).unwrap();
         let input = json!({"settings": {}, "data": {"title": "Page not found", "url": "/missing"}});
-        assert_eq!(plugin.call("not_found", &input.to_string()), Some(String::new()));
+        assert_eq!(
+            plugin.call("not_found", &input.to_string()),
+            Some(String::new())
+        );
         let mut input = input;
         input["settings"]["not_found_title"] = json!("Lost in space");
         let output = plugin.call("not_found", &input.to_string()).unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&output).unwrap(), json!({"title": "Lost in space"}));
+        assert_eq!(
+            serde_json::from_str::<Value>(&output).unwrap(),
+            json!({"title": "Lost in space"})
+        );
     }
 
     #[test]
     fn missing_page_recording_requires_explicit_opt_in() {
         let plugin = load(Path::new("plugins/ord-seo/plugin.wasm")).unwrap();
         let mut input = json!({"settings": {}, "data": {"path": "/missing"}});
-        assert_eq!(plugin.call("request.not_found", &input.to_string()), Some(String::new()));
+        assert_eq!(
+            plugin.call("request.not_found", &input.to_string()),
+            Some(String::new())
+        );
         input["settings"] = json!({"monitor_404_enabled": "true"});
-        let output = plugin.call("request.not_found", &input.to_string()).unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&output).unwrap(), json!({"record": true}));
+        let output = plugin
+            .call("request.not_found", &input.to_string())
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&output).unwrap(),
+            json!({"record": true})
+        );
         input["settings"]["monitor_404_enabled"] = json!("false");
-        assert_eq!(plugin.call("request.not_found", &input.to_string()), Some(String::new()));
+        assert_eq!(
+            plugin.call("request.not_found", &input.to_string()),
+            Some(String::new())
+        );
     }
 }
