@@ -6,6 +6,7 @@ version = "1.0.0"
 author = "Ord"
 min_ord_version = "0.1.0"
 entrypoint = "plugin.wasm"
+preview = "serp social"
 
 [[nav]]
 label = "Ord SEO"
@@ -48,8 +49,22 @@ kind = "long_text"
 section = "Meta"
 
 [[fields]]
+key = "og_title"
+label = "Social title"
+kind = "text"
+section = "Social"
+hint = "Shown on Facebook, WhatsApp and X. Falls back to the meta title, then the entry title."
+
+[[fields]]
+key = "og_description"
+label = "Social description"
+kind = "long_text"
+section = "Social"
+hint = "Falls back to the meta description, then the entry excerpt."
+
+[[fields]]
 key = "og_image"
-label = "OG image"
+label = "Social image"
 kind = "media"
 section = "Social"
-hint = "Image shown when this page is shared on social media."
+hint = "Falls back to the entry's featured image, then the default OG image."

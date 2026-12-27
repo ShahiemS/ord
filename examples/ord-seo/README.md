@@ -66,7 +66,11 @@ cannot take Ord down, they just skip the plugin output for that call.
 ## Manifest fields
 
 - `[plugin]` — `id`, `name`, `description`, `version`, `author`,
-  `min_ord_version` (semver), `entrypoint` (default `plugin.wasm`)
+  `min_ord_version` (semver), `entrypoint` (default `plugin.wasm`),
+  `preview` (optional, space- or comma-separated — `"serp"` adds a Google
+  search-result preview bound to the plugin's `seo_title`/`seo_description`
+  fields; `"social"` adds Facebook/WhatsApp and X card previews bound to its
+  `og_title`/`og_description`/`og_image` fields)
 - `[[nav]]` — sidebar links, must point under `/ord-manage/`
 - `[[settings.fields]]` — shown on the plugin's settings page, stored per
   workspace (`key`, `label`, `kind`, `hint`)

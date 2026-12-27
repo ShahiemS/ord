@@ -109,7 +109,16 @@ pub extern "C" fn content_before_render(ptr: i32, len: i32) -> i64 {
     respond(&Value::Object(data))
 }
 
-/// theme.head — meta description, keywords, Open Graph and Twitter tags.
+/// theme.head — meta description, keywords, canonical URL, Open Graph and
+/// Twitter tags.
+///
+/// Fallback order:
+/// - title:       social title → meta title → page title
+/// - description: social description → meta description → page excerpt →
+///   workspace default description
+/// - image:       social image → entry featured image → workspace default
+///   image
+/// - url:         canonical URL (public domain when configured)
 #[no_mangle]
 pub extern "C" fn theme_head(ptr: i32, len: i32) -> i64 {
     let input = input(ptr, len);
@@ -120,19 +129,48 @@ pub extern "C" fn theme_head(ptr: i32, len: i32) -> i64 {
     let domain = data["domain"].as_str().unwrap_or("");
     let fields = &data["fields"];
 
-    // Per-entry override fields win over the workspace defaults.
-    let description = fields["plugin_ord_seo_seo_description"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| setting(&input, "default_description"));
-    let og_title = fields["plugin_ord_seo_seo_title"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .unwrap_or(title);
-    let image = fields["plugin_ord_seo_og_image"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| setting(&input, "default_image"));
+    let field = |key: &str| -> &str {
+        fields[key].as_str().unwrap_or("").trim()
+    };
+
+    // Meta description: meta description → excerpt → workspace default.
+    let excerpt = excerpt_of(fields);
+    let description = {
+        let own = field("plugin_ord_seo_seo_description");
+        if !own.is_empty() {
+            own
+        } else if !excerpt.is_empty() {
+            &excerpt
+        } else {
+            setting(&input, "default_description")
+        }
+    };
+
+    // Social tags: dedicated social fields first, then the meta chain.
+    let og_title = {
+        let own = field("plugin_ord_seo_og_title");
+        if !own.is_empty() {
+            own
+        } else {
+            let meta = field("plugin_ord_seo_seo_title");
+            if !meta.is_empty() { meta } else { title }
+        }
+    };
+    let og_description = {
+        let own = field("plugin_ord_seo_og_description");
+        if !own.is_empty() { own } else { description }
+    };
+    let featured = featured_image(fields);
+    let image = {
+        let own = field("plugin_ord_seo_og_image");
+        if !own.is_empty() {
+            own
+        } else if !featured.is_empty() {
+            &featured
+        } else {
+            setting(&input, "default_image")
+        }
+    };
     let keywords = setting(&input, "keywords");
     let twitter = setting(&input, "twitter").trim_start_matches('@');
 
@@ -149,6 +187,21 @@ pub extern "C" fn theme_head(ptr: i32, len: i32) -> i64 {
             attr(keywords)
         ));
     }
+    if !url.is_empty() {
+        let canonical = if !domain.is_empty() {
+            format!("https://{}{}", domain.trim_end_matches('/'), url)
+        } else {
+            absolute(base_url, domain, url)
+        };
+        html.push_str(&format!(
+            "<link rel=\"canonical\" href=\"{}\">",
+            attr(&canonical)
+        ));
+        html.push_str(&format!(
+            "<meta property=\"og:url\" content=\"{}\">",
+            attr(&canonical)
+        ));
+    }
     if !og_title.is_empty() {
         html.push_str(&format!(
             "<meta property=\"og:title\" content=\"{}\">",
@@ -159,20 +212,14 @@ pub extern "C" fn theme_head(ptr: i32, len: i32) -> i64 {
             attr(og_title)
         ));
     }
-    if !description.is_empty() {
+    if !og_description.is_empty() {
         html.push_str(&format!(
             "<meta property=\"og:description\" content=\"{}\">",
-            attr(description)
+            attr(og_description)
         ));
         html.push_str(&format!(
             "<meta name=\"twitter:description\" content=\"{}\">",
-            attr(description)
-        ));
-    }
-    if !url.is_empty() {
-        html.push_str(&format!(
-            "<meta property=\"og:url\" content=\"{}\">",
-            attr(&absolute(base_url, domain, url))
+            attr(og_description)
         ));
     }
     if !image.is_empty() {
@@ -186,6 +233,8 @@ pub extern "C" fn theme_head(ptr: i32, len: i32) -> i64 {
             "<meta name=\"twitter:image\" content=\"{}\">",
             attr(&image_url)
         ));
+    } else {
+        html.push_str("<meta name=\"twitter:card\" content=\"summary\">");
     }
     html.push_str("<meta property=\"og:type\" content=\"website\">");
     if !twitter.is_empty() {
@@ -195,6 +244,74 @@ pub extern "C" fn theme_head(ptr: i32, len: i32) -> i64 {
         ));
     }
     respond(&json!({"html": html}))
+}
+
+/// Short plain-text excerpt from the entry's `excerpt` or `content` field,
+/// used as a description fallback.
+fn excerpt_of(fields: &Value) -> String {
+    for key in ["excerpt", "content"] {
+        if let Some(text) = fields[key].as_str() {
+            let text = plain_text(text, 160);
+            if !text.is_empty() {
+                return text;
+            }
+        }
+    }
+    String::new()
+}
+
+/// Strips HTML tags and collapses whitespace, truncating at a word boundary.
+fn plain_text(html: &str, max: usize) -> String {
+    let mut text = String::new();
+    let mut in_tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => text.push(c),
+            _ => {}
+        }
+    }
+    let text = text
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'");
+    let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.chars().count() <= max {
+        return text;
+    }
+    let clipped: String = text.chars().take(max).collect();
+    match clipped.rfind(' ') {
+        Some(end) => format!("{}…", clipped[..end].trim_end()),
+        None => clipped,
+    }
+}
+
+/// The entry's featured image: the first non-plugin field value pointing at
+/// an uploaded asset, preferring keys that name an image.
+fn featured_image(fields: &Value) -> String {
+    let is_upload = |key: &str, value: &Value| {
+        !key.starts_with("plugin_")
+            && value.as_str().is_some_and(|s| s.starts_with("/uploads/"))
+    };
+    if let Some(map) = fields.as_object() {
+        for (key, value) in map {
+            if (key.contains("image") || key.contains("cover") || key.contains("featured"))
+                && is_upload(key, value)
+            {
+                return value.as_str().unwrap_or_default().to_owned();
+            }
+        }
+        for (key, value) in map {
+            if is_upload(key, value) {
+                return value.as_str().unwrap_or_default().to_owned();
+            }
+        }
+    }
+    String::new()
 }
 
 /// Social scrapers need absolute URLs. Prefer the host actually serving the

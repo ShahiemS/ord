@@ -117,10 +117,11 @@ pub(super) struct WorkspaceSummary {
     pub(super) id: u64,
     pub(super) title: String,
     pub(super) domain: String,
+    pub(super) has_icon: bool,
 }
 
 pub(super) async fn current_workspace(state: &AppState, user_id: u64) -> Option<WorkspaceSummary> {
-    sqlx::query(&crate::db::sql("SELECT w.id, w.site_title, w.domain FROM workspaces w JOIN users u ON u.current_workspace_id = w.id WHERE u.id = ? AND w.owner_id = ?"))
+    sqlx::query(&crate::db::sql("SELECT w.id, w.site_title, w.domain, w.favicon IS NOT NULL AS has_icon FROM workspaces w JOIN users u ON u.current_workspace_id = w.id WHERE u.id = ? AND w.owner_id = ?"))
         .bind(user_id)
         .bind(user_id)
         .fetch_optional(&state.pool)
@@ -131,6 +132,7 @@ pub(super) async fn current_workspace(state: &AppState, user_id: u64) -> Option<
             id: row.get("id"),
             title: row.get("site_title"),
             domain: row.get("domain"),
+            has_icon: row.get::<i32, _>("has_icon") != 0,
         })
 }
 

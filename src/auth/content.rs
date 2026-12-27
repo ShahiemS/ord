@@ -114,6 +114,9 @@ pub(super) async fn navigation(
 struct Context {
     user: User,
     workspace_id: u64,
+    site_title: String,
+    domain: String,
+    has_favicon: bool,
 }
 
 async fn context(state: &AppState, headers: &HeaderMap) -> Result<Context, Response> {
@@ -130,6 +133,9 @@ async fn context(state: &AppState, headers: &HeaderMap) -> Result<Context, Respo
     Ok(Context {
         user,
         workspace_id: site.id,
+        site_title: site.title,
+        domain: site.domain,
+        has_favicon: site.has_icon,
     })
 }
 
@@ -440,6 +446,8 @@ pub(super) struct Field {
     /// Tab name within the plugin's field section; empty for collection fields.
     pub(super) section: String,
     pub(super) hint: String,
+    /// Editor preview kind declared by the plugin ("serp"); empty otherwise.
+    pub(super) preview: String,
 }
 
 async fn fields<'a>(
@@ -449,7 +457,7 @@ async fn fields<'a>(
     Ok(database(sqlx::query(&crate::db::sql("SELECT label, field_key, kind, is_required FROM content_fields WHERE content_type_id = ? ORDER BY id"))
         .bind(id).fetch_all(executor).await)?.into_iter().map(|row| Field {
             label: row.get("label"), key: row.get("field_key"), kind: row.get("kind"), required: row.get::<i8, _>("is_required") != 0,
-            group: String::new(), section: String::new(), hint: String::new(),
+            group: String::new(), section: String::new(), hint: String::new(), preview: String::new(),
         }).collect())
 }
 
@@ -941,6 +949,162 @@ enum EntryFeedback<'a> {
     Error(&'a str),
 }
 
+fn favicon_url(ctx: &Context) -> String {
+    if ctx.has_favicon {
+        format!("/ord-manage/workspaces/{}/favicon", ctx.workspace_id)
+    } else {
+        String::new()
+    }
+}
+
+/// Google-style search result preview for plugins declaring `preview = "serp"`.
+/// Binds to the plugin's `seo_title` and `seo_description` fields by convention.
+fn serp_preview(
+    fields: &[&Field],
+    values: &Values,
+    site: (&str, &str, &str),
+    pattern: Option<&str>,
+) -> String {
+    let input_id = |suffix: &str| -> String {
+        fields
+            .iter()
+            .find(|field| field.key.ends_with(suffix))
+            .map(|field| format!("f_{}", field.key))
+            .unwrap_or_default()
+    };
+    let title_input = input_id("_seo_title");
+    let desc_input = input_id("_seo_description");
+    if title_input.is_empty() && desc_input.is_empty() {
+        return String::new();
+    }
+    let title = {
+        let meta = value(values, &title_input).trim();
+        let entry = value(values, "title").trim();
+        web::escape(if !meta.is_empty() {
+            meta
+        } else if !entry.is_empty() {
+            entry
+        } else {
+            "Page title"
+        })
+    };
+    let (desc, empty) = {
+        let meta = value(values, &desc_input).trim();
+        if meta.is_empty() {
+            (
+                "Add a meta description to control how this page appears in search results.".into(),
+                true,
+            )
+        } else {
+            (web::escape(meta), false)
+        }
+    };
+    let empty = if empty { " serp-empty" } else { "" };
+    let path = pattern
+        .map(|pattern| {
+            permalinks::entry_path(pattern, value(values, "slug"))
+                .unwrap_or_else(|| pattern.to_owned())
+        })
+        .unwrap_or_else(|| "/".into());
+    let crumbs: Vec<String> = path
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .map(|part| format!(" &rsaquo; {}", web::escape(part)))
+        .collect();
+    let site_title = if site.0.trim().is_empty() {
+        "Your site".into()
+    } else {
+        web::escape(site.0)
+    };
+    let icon = if site.2.is_empty() {
+        r#"<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.9 5.7 3.9 9s-1.4 6.4-3.9 9c-2.5-2.6-3.9-5.7-3.9-9s1.4-6.4 3.9-9Z"/></svg>"#.to_owned()
+    } else {
+        format!(r#"<img src="{}" alt="">"#, web::escape(site.2))
+    };
+    format!(
+        r#"<div class="serp-preview" data-serp-preview data-title-input="{title_input}" data-desc-input="{desc_input}" data-url-pattern="{}" data-domain="{}"><p class="eyebrow">SEARCH RESULT PREVIEW</p><div class="serp-result"><div class="serp-site"><span class="serp-favicon">{icon}</span><span class="serp-site-meta"><span class="serp-site-name">{site_title}</span><span class="serp-url"><span data-serp-domain>https://{}</span><span data-serp-path>{}</span></span></span><span class="serp-more"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg></span></div><p class="serp-title" data-serp-title>{title}</p><p class="serp-desc{empty}" data-serp-desc>{desc}</p></div></div>"#,
+        web::escape(pattern.unwrap_or_default()),
+        web::escape(site.1),
+        web::escape(site.1),
+        crumbs.join(""),
+    )
+}
+
+fn media_thumbnail(url: &str) -> String {
+    url.strip_prefix("/uploads/")
+        .and_then(|path| path.split_once('/'))
+        .filter(|(key, _)| key.len() == 64)
+        .map(|(key, _)| format!("/uploads/{key}/thumbnail"))
+        .unwrap_or_default()
+}
+
+/// Facebook/WhatsApp and X link-card preview for plugins declaring
+/// `preview = "social"`. Binds to the plugin's `og_title`, `og_description`
+/// and `og_image` fields by convention, falling back to `seo_title` and
+/// `seo_description`, then the entry's first media field.
+fn social_preview(
+    fields: &[&Field],
+    values: &Values,
+    site: (&str, &str, &str),
+    featured_input: &str,
+) -> String {
+    let input_id = |suffix: &str| -> String {
+        fields
+            .iter()
+            .find(|field| field.key.ends_with(suffix))
+            .map(|field| format!("f_{}", field.key))
+            .unwrap_or_default()
+    };
+    let title_input = input_id("_og_title");
+    let desc_input = input_id("_og_description");
+    let image_input = input_id("_og_image");
+    if title_input.is_empty() && desc_input.is_empty() && image_input.is_empty() {
+        return String::new();
+    }
+    let title_fallback = input_id("_seo_title");
+    let desc_fallback = input_id("_seo_description");
+    let pick = |ids: &[&str]| -> &str {
+        ids.iter()
+            .map(|id| value(values, id).trim())
+            .find(|text| !text.is_empty())
+            .unwrap_or_default()
+    };
+    let title = {
+        let found = pick(&[&title_input, &title_fallback, "title"]);
+        web::escape(if found.is_empty() { "Page title" } else { found })
+    };
+    let (desc, empty) = {
+        let found = pick(&[&desc_input, &desc_fallback]);
+        if found.is_empty() {
+            ("Add a social or meta description.".into(), true)
+        } else {
+            (web::escape(found), false)
+        }
+    };
+    let empty = if empty { " serp-empty" } else { "" };
+    let image = pick(&[&image_input, featured_input]);
+    let image = {
+        let thumbnail = media_thumbnail(image);
+        if thumbnail.is_empty() {
+            String::new()
+        } else {
+            format!(r#"<img src="{thumbnail}" alt="">"#)
+        }
+    };
+    let card = |class: &str, label: &str| -> String {
+        format!(
+            r#"<figure class="social-card {class}"><figcaption>{label}</figcaption><div class="social-card-frame"><div class="social-card-img" data-social-img>{image}</div><div class="social-card-text"><span class="social-card-domain" data-social-domain>{}</span><span class="social-card-title" data-social-title>{title}</span><span class="social-card-desc{empty}" data-social-desc>{desc}</span></div></div></figure>"#,
+            web::escape(site.1)
+        )
+    };
+    format!(
+        r#"<div class="social-preview" data-social-preview data-title-input="{title_input}" data-title-fallback="{title_fallback}" data-desc-input="{desc_input}" data-desc-fallback="{desc_fallback}" data-image-input="{image_input}" data-image-fallback="{featured_input}" data-domain="{}"><p class="eyebrow">SOCIAL SHARE PREVIEW</p><div class="social-preview-grid">{}{}</div></div>"#,
+        web::escape(site.1),
+        card("social-fb", "Facebook / WhatsApp"),
+        card("social-x", "X (Twitter)"),
+    )
+}
+
 fn entry_form(
     item: &Collection,
     definitions: &[Field],
@@ -950,6 +1114,7 @@ fn entry_form(
     feedback: Option<EntryFeedback<'_>>,
     links: &str,
     media: &[(String, String)],
+    site: (&str, &str, &str),
 ) -> String {
     let error = match feedback {
         Some(EntryFeedback::Error(error)) => Some(error),
@@ -1034,6 +1199,11 @@ fn entry_form(
         .collect();
     inputs.push_str(&render_inputs(&main_fields));
     // Plugin-contributed fields: one card per plugin, tabbed by manifest section.
+    let featured_input = main_fields
+        .iter()
+        .find(|field| field.kind == "media")
+        .map(|field| format!("f_{}", field.key))
+        .unwrap_or_default();
     let mut plugin_cards = String::new();
     let mut groups: Vec<&str> = Vec::new();
     for field in definitions.iter().filter(|field| !field.group.is_empty()) {
@@ -1053,44 +1223,76 @@ fn entry_form(
             }
         }
         sections.truncate(5);
-        let group = web::escape(group);
-        if sections.len() == 1 && sections[0].is_empty() {
-            plugin_cards.push_str(&format!(
-                r#"<section class="card plugin-fields"><p class="eyebrow">PLUGIN</p><h2>{group}</h2>{}</section>"#,
-                render_inputs(&fields)
-            ));
-            continue;
-        }
-        let radio = format!("plugin-tabs-{card_index}");
-        let mut radios = String::new();
-        let mut bar = String::new();
-        let mut panels = String::new();
-        for (i, section) in sections.iter().enumerate() {
-            let tab = if section.is_empty() {
-                "General"
-            } else {
-                section
-            };
-            radios.push_str(&format!(
-                r#"<input class="sr-only" type="radio" name="{radio}" id="{radio}-{i}"{}>"#,
-                if i == 0 { " checked" } else { "" }
-            ));
-            bar.push_str(&format!(
-                r#"<label for="{radio}-{i}" role="tab">{}</label>"#,
-                web::escape(tab)
-            ));
-            let section_fields: Vec<&Field> = fields
+        let has_preview = |kind: &str| {
+            fields
                 .iter()
-                .filter(|field| field.section == *section)
-                .copied()
-                .collect();
-            panels.push_str(&format!(
-                r#"<section class="plugin-tab-panel">{}</section>"#,
-                render_inputs(&section_fields)
-            ));
-        }
+                .any(|field| field.preview.split_whitespace().any(|k| k == kind))
+        };
+        let is_social_field = |field: &&Field| {
+            ["_og_title", "_og_description", "_og_image"]
+                .iter()
+                .any(|suffix| field.key.ends_with(suffix))
+        };
+        let mut social_done = false;
+        let mut social = |section_fields: &[&Field]| -> String {
+            if social_done
+                || !has_preview("social")
+                || !section_fields.iter().any(is_social_field)
+            {
+                return String::new();
+            }
+            social_done = true;
+            social_preview(&fields, values, site, &featured_input)
+        };
+        let body = if sections.len() == 1 && sections[0].is_empty() {
+            format!("{}{}", social(&fields), render_inputs(&fields))
+        } else {
+            let radio = format!("plugin-tabs-{card_index}");
+            let mut radios = String::new();
+            let mut bar = String::new();
+            let mut panels = String::new();
+            for (i, section) in sections.iter().enumerate() {
+                let tab = if section.is_empty() {
+                    "General"
+                } else {
+                    section
+                };
+                radios.push_str(&format!(
+                    r#"<input class="sr-only" type="radio" name="{radio}" id="{radio}-{i}"{}>"#,
+                    if i == 0 { " checked" } else { "" }
+                ));
+                bar.push_str(&format!(
+                    r#"<label for="{radio}-{i}" role="tab">{}</label>"#,
+                    web::escape(tab)
+                ));
+                let section_fields: Vec<&Field> = fields
+                    .iter()
+                    .filter(|field| field.section == *section)
+                    .copied()
+                    .collect();
+                panels.push_str(&format!(
+                    r#"<section class="plugin-tab-panel">{}{}</section>"#,
+                    social(&section_fields),
+                    render_inputs(&section_fields)
+                ));
+            }
+            format!(
+                r#"<div class="plugin-tabs">{radios}<div class="plugin-tab-bar" role="tablist">{bar}</div>{panels}</div>"#
+            )
+        };
+        let preview = if has_preview("serp") {
+            serp_preview(
+                &fields,
+                values,
+                site,
+                item.permalink_pattern.as_deref(),
+            )
+        } else {
+            String::new()
+        };
+        let group = web::escape(group);
         plugin_cards.push_str(&format!(
-            r#"<section class="card plugin-fields"><p class="eyebrow">PLUGIN</p><h2>{group}</h2><div class="plugin-tabs">{radios}<div class="plugin-tab-bar" role="tablist">{bar}</div>{panels}</div></section>"#
+            r#"<details class="card plugin-fields" open><summary class="plugin-fields-summary"><span class="plugin-fields-heading"><span class="eyebrow">PLUGIN</span><h2>{group}</h2></span><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary><div class="plugin-fields-body">{preview}{body}</div></details>"#
         ));
     }
     let is_published = value(values, "status") == "published";
@@ -1102,10 +1304,9 @@ fn entry_form(
     if definitions.iter().any(|field| field.kind == "media") {
         html.push_str(media_picker_dialog());
     }
-    if definitions
-        .iter()
-        .any(|field| matches!(field.kind.as_str(), "media" | "rich_text"))
-    {
+    if definitions.iter().any(|field| {
+        matches!(field.kind.as_str(), "media" | "rich_text") || !field.preview.is_empty()
+    }) {
         html.push_str(r#"<script src="/assets/content.js" defer></script>"#);
     }
     html
@@ -1355,6 +1556,7 @@ async fn entry_page(
         feedback,
         &links,
         &media,
+        (&ctx.site_title, &ctx.domain, &favicon_url(&ctx)),
     );
     page(
         state,
@@ -1764,6 +1966,7 @@ mod tests {
             group: String::new(),
             section: String::new(),
             hint: String::new(),
+            preview: String::new(),
         }
     }
 
@@ -1972,7 +2175,7 @@ mod tests {
         input.insert("slug".into(), "entry-1".into());
         input.insert("status".into(), "published".into());
         let links = permalink_links(&item, &input, true);
-        let html = entry_form(&item, &[], &input, "", Some(1), None, &links, &[]);
+        let html = entry_form(&item, &[], &input, "", Some(1), None, &links, &[], ("", "", ""));
         assert!(html.contains(">Save</button>"));
         assert!(!html.contains(">Save entry</button>"));
         assert!(html.contains("class=\"entry-permalink-input\""));
@@ -2014,11 +2217,12 @@ mod tests {
             Some(EntryFeedback::Saved),
             "",
             &[],
+            ("", "", ""),
         );
         assert!(html.contains("role=\"status\">Entry saved."));
         assert!(html.contains("href=\"/ord-manage/content-types/1/entries/2/delete\""));
         assert!(
-            !entry_form(&item, &[], &Values::new(), "", None, None, "", &[])
+            !entry_form(&item, &[], &Values::new(), "", None, None, "", &[], ("", "", ""))
                 .contains("Delete entry</a>")
         );
         let confirm = delete_confirmation(&item, 2, "<script>alert(1)</script>", "test-token");
@@ -2051,6 +2255,7 @@ mod tests {
             Some(EntryFeedback::Error(malicious)),
             "",
             &[],
+            ("", "", ""),
         );
         assert!(html.contains("aria-label=\"Breadcrumb\""));
         assert!(html.contains("class=\"entry-publish card\""));
@@ -2069,7 +2274,8 @@ mod tests {
                 Some(1),
                 None,
                 "",
-                &[]
+                &[],
+                ("", "", "")
             )
             .contains("value=\"false\"")
         );

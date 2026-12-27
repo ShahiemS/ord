@@ -58,6 +58,8 @@ struct PluginMeta {
     min_ord_version: String,
     #[serde(default = "default_entrypoint")]
     entrypoint: String,
+    #[serde(default)]
+    preview: String,
 }
 
 fn default_entrypoint() -> String {
@@ -105,6 +107,7 @@ pub(super) struct Plugin {
     settings_fields: Vec<FieldDecl>,
     content_fields: Vec<FieldDecl>,
     hooks: Vec<&'static str>,
+    preview: String,
 }
 
 fn valid_id(id: &str) -> bool {
@@ -177,6 +180,13 @@ fn load_plugin(path: &std::path::Path) -> Option<Plugin> {
         settings_fields: manifest.settings.fields,
         content_fields: manifest.fields,
         hooks,
+        preview: manifest
+            .plugin
+            .preview
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|kind| matches!(*kind, "serp" | "social"))
+            .collect::<Vec<_>>()
+            .join(" "),
     })
 }
 
@@ -403,6 +413,7 @@ pub(super) async fn content_fields(pool: &MySqlPool, workspace_id: u64) -> Vec<c
                 group: plugin.name.clone(),
                 section: field.section.clone(),
                 hint: field.hint.clone(),
+                preview: plugin.preview.clone(),
             });
         }
     }
