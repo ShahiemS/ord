@@ -13,8 +13,9 @@ pub(super) type Values = HashMap<String, String>;
 pub(super) type PageResult = Result<Response, Response>;
 
 const MAX_PART: usize = 65536;
-const PARTS: [(&str, &str); 5] = [
+const PARTS: [(&str, &str); 6] = [
     ("page", "page.html"),
+    ("not_found", "404.html"),
     ("post", "post.html"),
     ("header", "header.html"),
     ("footer", "footer.html"),
@@ -77,6 +78,7 @@ fn load_theme(slug: &str) -> Option<Theme> {
         slug: slug.to_owned(),
         name: theme_name(&css, slug),
         page: read_part(slug, "page.html")?,
+        not_found: read_part(slug, "404.html"),
         post: read_part(slug, "post.html")?,
         header: read_part(slug, "header.html").unwrap_or_default(),
         footer: read_part(slug, "footer.html").unwrap_or_default(),
@@ -111,6 +113,29 @@ const STARTER_PAGE: &str = r#"<!doctype html>
 <body>
 {{header}}
 <main class="site-main">{{content}}</main>
+{{footer}}
+</body>
+</html>
+"#;
+
+const STARTER_404: &str = r#"<!doctype html>
+<html lang="{{language}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{{title}} · {{site_title}}</title>
+{{stylesheet}}</head>
+<body>
+{{header}}
+<main class="site-main">
+<article class="not-found">
+<p class="eyebrow">404</p>
+<h1>{{title}}</h1>
+<p>The page you are looking for does not exist.</p>
+<p><a class="more-link" href="/">Back to {{site_title}}</a></p>
+</article>
+</main>
 {{footer}}
 </body>
 </html>
@@ -154,6 +179,7 @@ a { color: #5955da; }
 pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
     for (slug, file, contents) in [
         ("classic", "page.html", STARTER_PAGE),
+        ("classic", "404.html", STARTER_404),
         ("classic", "post.html", STARTER_POST),
         ("classic", "header.html", STARTER_HEADER),
         ("classic", "footer.html", STARTER_FOOTER),
@@ -210,6 +236,7 @@ pub(super) struct Theme {
     pub(super) slug: String,
     name: String,
     pub(super) page: String,
+    pub(super) not_found: Option<String>,
     pub(super) post: String,
     pub(super) header: String,
     pub(super) footer: String,
@@ -323,6 +350,68 @@ fn fill(
     }
     output.push_str(rest);
     output
+}
+
+/// Renders the optional `404.html` part like a page, without entry fields.
+pub(super) fn render_not_found(
+    theme: &Theme,
+    vars: &Values,
+    menus: &Values,
+    site: &Values,
+    site_html: &std::collections::HashSet<String>,
+    plugins: &Values,
+) -> Option<String> {
+    let template = theme.not_found.as_deref()?;
+    let fields = Values::new();
+    let html_fields = std::collections::HashSet::new();
+    let header = fill(
+        &theme.header,
+        vars,
+        &fields,
+        &html_fields,
+        &[],
+        menus,
+        site,
+        site_html,
+        plugins,
+    );
+    let footer = fill(
+        &theme.footer,
+        vars,
+        &fields,
+        &html_fields,
+        &[],
+        menus,
+        site,
+        site_html,
+        plugins,
+    );
+    let mut page_vars = vars.clone();
+    page_vars.insert("content".into(), String::new());
+    page_vars.insert("header".into(), header);
+    page_vars.insert("footer".into(), footer);
+    page_vars.insert(
+        "stylesheet".into(),
+        if theme.has_css {
+            format!(
+                r#"<link rel="stylesheet" href="/themes/{}/style.css">"#,
+                web::escape(&theme.slug)
+            )
+        } else {
+            String::new()
+        },
+    );
+    Some(fill(
+        template,
+        &page_vars,
+        &fields,
+        &html_fields,
+        &[],
+        menus,
+        site,
+        site_html,
+        plugins,
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -718,6 +807,7 @@ mod tests {
                 .into(),
             footer: "<footer>f</footer>".into(),
             has_css: true,
+            not_found: Some("<html>{{stylesheet}}<body>{{header}}<h1>{{title}}</h1>{{footer}}</body></html>".into()),
         };
         let vars = Values::from([
             ("title".into(), web::escape("A <b>post</b>")),
@@ -775,6 +865,7 @@ mod tests {
             header: String::new(),
             footer: String::new(),
             has_css: false,
+            not_found: None,
         };
         let entries = vec![
             Entry {

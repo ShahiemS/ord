@@ -490,3 +490,24 @@ pub extern "C" fn llms(ptr: i32, len: i32) -> i64 {
     }
     respond(&json!({"text": text}))
 }
+
+/// `not_found` — overrides the 404 page title when configured.
+#[no_mangle]
+pub extern "C" fn not_found(ptr: i32, len: i32) -> i64 {
+    let input = input(ptr, len);
+    let title = setting(&input, "not_found_title").trim();
+    if title.is_empty() {
+        return 0;
+    }
+    respond(&json!({"title": title}))
+}
+
+/// The host persists opt-in public 404 events; the plugin cannot write the database.
+#[no_mangle]
+pub extern "C" fn request_not_found(ptr: i32, len: i32) -> i64 {
+    let input = input(ptr, len);
+    if !matches!(setting(&input, "monitor_404_enabled"), "true" | "1" | "on" | "yes") {
+        return 0;
+    }
+    respond(&json!({"record": true}))
+}

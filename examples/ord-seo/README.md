@@ -59,6 +59,25 @@ The `llms` plugin hook returns `{"text": "..."}`; the host serves it as
 crawler access or guarantee AI indexing. Plugin settings allow up to 64
 fields; entry fields retain their 32-field limit.
 
+## 404 Monitor
+
+Enable **404 monitoring** under Diagnostics to record missing public GET/HEAD
+requests. Requests are grouped by path with hit counts and first/last-seen UTC
+timestamps. Query strings, IP addresses, referrers, admin routes and admin
+assets are excluded. Workspace preview prefixes are removed from recorded
+paths. Localhost uses the single-workspace fallback; other unknown hosts are
+not attributed to a workspace.
+
+The read-only `not_found_log` settings field shows the latest 100 paths and
+totals. Storage is capped at 1,000 distinct paths per workspace/plugin;
+existing paths continue accumulating hits at the cap. Turning the monitor
+off preserves existing logs. Nothing is imported retroactively.
+
+Plugins opt in through `request.not_found`, returning `{"record": true}`.
+The host stores events in prefixed `plugin_not_found` records scoped to the
+workspace and plugin. Logging failures do not change the original response.
+This does not create redirects or alter the site's 404 page.
+
 ## Build the WASM module
 
 ```bash

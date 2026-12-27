@@ -200,7 +200,91 @@ fn not_found() -> Response {
     (axum::http::StatusCode::NOT_FOUND, Html("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Page not found</title></head><body><h1>Page not found</h1></body></html>")).into_response()
 }
 
-fn host(headers: &HeaderMap, uri: &Uri) -> Option<String> {
+/// Themed 404 using the workspace theme's `404.html`, when present.
+async fn themed_not_found(
+    pool: &MySqlPool,
+    workspace_id: u64,
+    path: &str,
+    base_url: &str,
+) -> Response {
+    let site = match sqlx::query(&crate::db::sql(
+        "SELECT site_title, site_language, domain FROM workspaces WHERE id = ?",
+    ))
+    .bind(workspace_id)
+    .fetch_optional(pool)
+    .await
+    {
+        Ok(Some(site)) => site,
+        Ok(None) => return not_found(),
+        Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let Some(theme) = super::themes::resolved_theme(pool, workspace_id, None).await else {
+        return not_found();
+    };
+    let title = super::plugins::not_found_title(
+        pool,
+        workspace_id,
+        &serde_json::json!({
+            "title": "Page not found",
+            "url": path,
+            "domain": site.get::<Option<String>, _>("domain").unwrap_or_default(),
+            "site_title": site.get::<&str, _>("site_title"),
+        }),
+    )
+    .await
+    .unwrap_or_else(|| "Page not found".to_owned());
+    let vars = HashMap::from([
+        ("title".into(), web::escape(&title)),
+        ("site_title".into(), web::escape(site.get::<&str, _>("site_title"))),
+        ("language".into(), web::escape(site.get::<&str, _>("site_language"))),
+        ("robots".into(), r#"<meta name="robots" content="noindex">"#.into()),
+        ("slug".into(), String::new()),
+        ("url".into(), web::escape(path)),
+        ("domain".into(), web::escape(site.get::<&str, _>("domain"))),
+    ]);
+    let menus = super::menus::rendered_menus(pool, workspace_id).await;
+    let (site_values, site_html_fields) = super::customizer::site_values(pool, workspace_id).await;
+    let plugin_vars = super::plugins::template_vars(
+        pool,
+        workspace_id,
+        &serde_json::json!({"title": title, "url": path}),
+    )
+    .await;
+    let Some(mut page) = super::themes::render_not_found(
+        &theme,
+        &vars,
+        &menus,
+        &site_values,
+        &site_html_fields,
+        &plugin_vars,
+    ) else {
+        return not_found();
+    };
+    let meta = serde_json::json!({
+        "title": title,
+        "url": path,
+        "domain": site.get::<&str, _>("domain"),
+        "base_url": base_url,
+        "site_title": site.get::<&str, _>("site_title"),
+        "language": site.get::<&str, _>("site_language"),
+        "fields": {},
+    });
+    let head = super::plugins::hook_html(pool, workspace_id, "theme.head", &meta).await;
+    let footer = super::plugins::hook_html(pool, workspace_id, "theme.footer", &meta).await;
+    if !head.is_empty()
+        && let Some(index) = page.find("</head>")
+    {
+        page.insert_str(index, &head);
+    }
+    if !footer.is_empty()
+        && let Some(index) = page.rfind("</body>")
+    {
+        page.insert_str(index, &footer);
+    }
+    (axum::http::StatusCode::NOT_FOUND, Html(page)).into_response()
+}
+
+pub(super) fn host(headers: &HeaderMap, uri: &Uri) -> Option<String> {
     if headers.get_all(header::HOST).iter().count() > 1 {
         return None;
     }
@@ -399,7 +483,7 @@ async fn sitemap(pool: &MySqlPool, workspace_id: u64, request_base: &str) -> Res
             xml,
         )
             .into_response(),
-        None => not_found(),
+        None => themed_not_found(pool, workspace_id, "/sitemap.xml", request_base).await,
     }
 }
 
@@ -427,7 +511,7 @@ async fn robots(pool: &MySqlPool, workspace_id: u64, request_base: &str) -> Resp
             text,
         )
             .into_response(),
-        None => not_found(),
+        None => themed_not_found(pool, workspace_id, "/robots.txt", request_base).await,
     }
 }
 
@@ -479,7 +563,7 @@ async fn llms(pool: &MySqlPool, workspace_id: u64, request_base: &str) -> Respon
     });
     match super::plugins::llms_txt(pool, workspace_id, &data).await {
         Some(text) => ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response(),
-        None => not_found(),
+        None => themed_not_found(pool, workspace_id, "/llms.txt", request_base).await,
     }
 }
 
@@ -534,7 +618,7 @@ async fn public_preview(
     uri: Uri,
 ) -> Response {
     if uri.path().contains('%') {
-        return not_found();
+        return themed_not_found(&state.pool, workspace_id, &format!("/{path}"), &base_url(&state, &headers)).await;
     }
     if path == "sitemap.xml" {
         return sitemap(&state.pool, workspace_id, &base_url(&state, &headers)).await;
@@ -644,12 +728,12 @@ async fn public_entry(
             Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         };
         let Some(entry_id) = homepage else {
-            return not_found();
+            return themed_not_found(pool, workspace_id, path, base_url).await;
         };
         let row = match sqlx::query(&crate::db::sql("SELECT e.id AS entry_id, e.title, CAST(e.data AS CHAR) AS data, e.slug, DATE_FORMAT(e.created_at, '%Y-%m-%dT%H:%i:%sZ') AS created, DATE_FORMAT(e.updated_at, '%Y-%m-%dT%H:%i:%sZ') AS updated, t.id AS collection_id, t.theme AS collection_theme, t.permalink_pattern, w.site_title, w.site_language, w.noindex, w.domain FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE e.id = ? AND t.workspace_id = ? AND e.status = 'published'"))
             .bind(entry_id).bind(workspace_id).fetch_optional(pool).await {
             Ok(Some(row)) => row,
-            Ok(None) => return not_found(),
+            Ok(None) => return themed_not_found(pool, workspace_id, path, base_url).await,
             Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         };
         let pattern: String = row
@@ -658,12 +742,12 @@ async fn public_entry(
         (row, pattern)
     } else {
         let Some((pattern, slug)) = split_path(path) else {
-            return not_found();
+            return themed_not_found(pool, workspace_id, path, base_url).await;
         };
         let row = match sqlx::query(&crate::db::sql("SELECT e.id AS entry_id, e.title, CAST(e.data AS CHAR) AS data, e.slug, DATE_FORMAT(e.created_at, '%Y-%m-%dT%H:%i:%sZ') AS created, DATE_FORMAT(e.updated_at, '%Y-%m-%dT%H:%i:%sZ') AS updated, t.id AS collection_id, t.theme AS collection_theme, w.site_title, w.site_language, w.noindex, w.domain FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE w.id = ? AND t.permalink_pattern = ? AND e.slug = ? AND e.status = 'published'"))
             .bind(workspace_id).bind(&pattern).bind(slug).fetch_optional(pool).await {
             Ok(Some(row)) => row,
-            Ok(None) => return not_found(),
+            Ok(None) => return themed_not_found(pool, workspace_id, path, base_url).await,
             Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         };
         (row, pattern)

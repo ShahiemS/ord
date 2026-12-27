@@ -41,12 +41,24 @@ url = "/ord-manage/plugins/ord-seo/settings?tab=breadcrumbs"
 label = "LLMs"
 url = "/ord-manage/plugins/ord-seo/settings?tab=llms"
 
+[[nav.children]]
+label = "404 Monitor"
+url = "/ord-manage/plugins/ord-seo/settings?tab=404%20monitor"
+
 [[settings.fields]]
 key = "default_description"
 label = "Default description"
 kind = "long_text"
 category = "Search & sharing"
 hint = "Used when an entry does not set its own meta description."
+
+[[settings.fields]]
+key = "not_found_title"
+label = "404 page title"
+kind = "text"
+section = "General"
+group = "404 page"
+hint = "Title for the 404 page. Defaults to "Page not found". Style the page in your theme\'s 404.html."
 
 [[settings.fields]]
 key = "twitter"
@@ -344,3 +356,21 @@ kind = "long_text"
 section = "LLMs"
 group = "llms.txt"
 hint = "Leave empty to generate a guide from your site title, default description, up to 100 published pages and enabled sitemap."
+
+[[settings.fields]]
+key = "monitor_404_enabled"
+label = "Enable 404 monitoring"
+kind = "boolean"
+section = "404 Monitor"
+category = "Diagnostics"
+group = "404 Monitor"
+group_hint = "Find missing public URLs and see how often they are requested."
+hint = "Records public GET/HEAD requests returning 404, starting after you enable and save. Admin paths, query strings, IP addresses and referrers are not stored."
+
+[[settings.fields]]
+key = "monitor_404_log"
+label = "Recorded 404s"
+kind = "not_found_log"
+section = "404 Monitor"
+group = "Recorded requests"
+hint = "Latest 100 URLs, grouped by path. Up to 1,000 unique paths per workspace are stored; existing URLs continue counting at the limit. Disabling monitoring keeps existing records."

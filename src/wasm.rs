@@ -449,4 +449,27 @@ mod tests {
         let value: Value = serde_json::from_str(&output).unwrap();
         assert_eq!(value["text"], "# Custom\n\nMy guide\n");
     }
+
+    #[test]
+    fn not_found_title_is_optional() {
+        let plugin = load(Path::new("plugins/ord-seo/plugin.wasm")).unwrap();
+        let input = json!({"settings": {}, "data": {"title": "Page not found", "url": "/missing"}});
+        assert_eq!(plugin.call("not_found", &input.to_string()), Some(String::new()));
+        let mut input = input;
+        input["settings"]["not_found_title"] = json!("Lost in space");
+        let output = plugin.call("not_found", &input.to_string()).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&output).unwrap(), json!({"title": "Lost in space"}));
+    }
+
+    #[test]
+    fn missing_page_recording_requires_explicit_opt_in() {
+        let plugin = load(Path::new("plugins/ord-seo/plugin.wasm")).unwrap();
+        let mut input = json!({"settings": {}, "data": {"path": "/missing"}});
+        assert_eq!(plugin.call("request.not_found", &input.to_string()), Some(String::new()));
+        input["settings"] = json!({"monitor_404_enabled": "true"});
+        let output = plugin.call("request.not_found", &input.to_string()).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&output).unwrap(), json!({"record": true}));
+        input["settings"]["monitor_404_enabled"] = json!("false");
+        assert_eq!(plugin.call("request.not_found", &input.to_string()), Some(String::new()));
+    }
 }

@@ -12,6 +12,7 @@ const TABLES: &[&str] = &[
     "media_filenames",
     "site_fields",
     "workspace_plugins",
+    "plugin_not_found",
 ];
 
 const CONSTRAINTS: &[&str] = &["fk_current_workspace", "workspace_homepage_entry"];
@@ -89,6 +90,10 @@ mod tests {
                 "ALTER TABLE users ADD CONSTRAINT fk_current_workspace FOREIGN KEY (current_workspace_id) REFERENCES workspaces(id)"
             ),
             "ALTER TABLE ord_users ADD CONSTRAINT ord_fk_current_workspace FOREIGN KEY (current_workspace_id) REFERENCES ord_workspaces(id)"
+        );
+        assert_eq!(
+            sql("SELECT path FROM plugin_not_found WHERE workspace_id = ? AND plugin_id = ?"),
+            "SELECT path FROM ord_plugin_not_found WHERE workspace_id = ? AND plugin_id = ?"
         );
     }
 

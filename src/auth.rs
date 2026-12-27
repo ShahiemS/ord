@@ -3,6 +3,7 @@ mod content;
 mod customizer;
 mod media;
 mod menus;
+mod not_found;
 mod permalinks;
 mod plugins;
 mod themes;
@@ -220,6 +221,7 @@ pub async fn router(
         .merge(themes::routes())
         .merge(menus::routes())
         .fallback_service(get(permalinks::public_by_domain).with_state(state.clone()))
+        .layer(middleware::from_fn_with_state(state.clone(), not_found::monitor))
         .layer(DefaultBodyLimit::max(4096))
         .layer(middleware::from_fn(no_store))
         .layer(middleware::from_fn(web::security_headers))

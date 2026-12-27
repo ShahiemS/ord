@@ -31,6 +31,8 @@ const HOOKS: &[&str] = &[
     "sitemap",
     "robots",
     "llms",
+    "request.not_found",
+    "not_found",
 ];
 
 pub(super) fn dir() -> PathBuf {
@@ -180,7 +182,7 @@ fn load_plugin(path: &std::path::Path) -> Option<Plugin> {
                                         && !option.chars().any(char::is_control)
                                 })
                         }
-                        "collections" | "opening_hours" => settings && field.options.is_empty(),
+                        "collections" | "opening_hours" | "not_found_log" => settings && field.options.is_empty(),
                         _ => {
                             field.options.is_empty()
                                 && content::KINDS
@@ -274,6 +276,7 @@ pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
     ))
     .execute(pool)
     .await?;
+    super::not_found::initialize(pool).await?;
     Ok(())
 }
 
@@ -418,6 +421,22 @@ pub(super) async fn robots_txt(
     None
 }
 
+pub(super) async fn not_found_monitors(
+    pool: &MySqlPool,
+    workspace_id: u64,
+    data: &serde_json::Value,
+) -> Vec<String> {
+    let mut monitors = Vec::new();
+    for (plugin, settings) in active(pool, workspace_id).await {
+        if invoke(&plugin, &settings, "request.not_found", data)
+            .is_some_and(|output| output.get("record").and_then(|value| value.as_bool()) == Some(true))
+        {
+            monitors.push(plugin.id);
+        }
+    }
+    monitors
+}
+
 pub(super) async fn llms_txt(
     pool: &MySqlPool,
     workspace_id: u64,
@@ -429,6 +448,23 @@ pub(super) async fn llms_txt(
             && !text.trim().is_empty()
         {
             return Some(text.to_owned());
+        }
+    }
+    None
+}
+
+/// First `not_found` hook override — e.g. a custom 404 page title.
+pub(super) async fn not_found_title(
+    pool: &MySqlPool,
+    workspace_id: u64,
+    data: &serde_json::Value,
+) -> Option<String> {
+    for (plugin, settings) in active(pool, workspace_id).await {
+        if let Some(output) = invoke(&plugin, &settings, "not_found", data)
+            && let Some(title) = output.get("title").and_then(|v| v.as_str())
+            && !title.trim().is_empty()
+        {
+            return Some(title.to_owned());
         }
     }
     None
@@ -895,6 +931,48 @@ async fn toggle(
     Ok(web::redirect(headers, "/ord-manage/plugins"))
 }
 
+async fn clear_not_found(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Form(values): Form<Values>,
+) -> PageResult {
+    let ctx = context(&state, &headers).await?;
+    verify(&state, &headers, &ctx, &values)?;
+    let Some(plugin) = discover().into_iter().find(|p| p.id == id) else {
+        return Err(failure(StatusCode::NOT_FOUND, "Plugin not found."));
+    };
+    let Some(field) = plugin
+        .settings_fields
+        .iter()
+        .find(|field| field.kind == "not_found_log")
+    else {
+        return Err(failure(StatusCode::NOT_FOUND, "Page not found."));
+    };
+    super::not_found::clear(&state.pool, ctx.workspace_id, &id)
+        .await
+        .map_err(|_| failure(StatusCode::INTERNAL_SERVER_ERROR, "Could not clear the 404 log."))?;
+    let tab = if field.section.is_empty() {
+        String::new()
+    } else {
+        field
+            .section
+            .bytes()
+            .map(|b| {
+                if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_') {
+                    (b as char).to_string()
+                } else {
+                    format!("%{b:02X}")
+                }
+            })
+            .collect()
+    };
+    Ok(web::redirect(
+        &headers,
+        &format!("/ord-manage/plugins/{id}/settings?cleared=1&tab={tab}"),
+    ))
+}
+
 async fn activate(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1039,12 +1117,30 @@ async fn settings(
     } else {
         Vec::new()
     };
+    let monitor = if plugin.settings_fields.iter().any(|field| field.kind == "not_found_log") {
+        let notice = if query.get("cleared").map_or("", String::as_str) == "1" {
+            "404 log cleared."
+        } else {
+            ""
+        };
+        let actions = format!(
+            r#"<p class="monitor-actions"><button class="site-action" type="submit" form="{id}-nf-clear">Clear log</button></p>"#,
+        );
+        super::not_found::overview(&state.pool, ctx.workspace_id, &id, notice, &actions)
+            .await
+            .unwrap_or_else(|_| r#"<p class="message error" role="alert">Could not load the 404 monitor.</p>"#.into())
+    } else {
+        String::new()
+    };
     let render_field = |field: &FieldDecl| {
         let hint = if field.hint.is_empty() {
             String::new()
         } else {
             format!(r#"<p class="field-hint">{}</p>"#, web::escape(&field.hint))
         };
+        if field.kind == "not_found_log" {
+            return format!("{monitor}{hint}");
+        }
         if field.kind == "collections" {
             let selected = saved.get(&field.key);
             let items = collections
@@ -1117,7 +1213,7 @@ async fn settings(
             sections.push(&field.section);
         }
     }
-    sections.truncate(8);
+    sections.truncate(12);
     let mut view_links = String::new();
     for (hook, path) in [("sitemap", "/sitemap.xml"), ("robots", "/robots.txt"), ("llms", "/llms.txt")] {
         if plugin.hooks.contains(&hook) {
@@ -1168,6 +1264,8 @@ async fn settings(
                 r#"<path d="m7 6-6 6 6 6m10-12 6 6-6 6M14 4l-4 16"/>"#
             } else if tab.eq_ignore_ascii_case("breadcrumbs") {
                 r#"<path d="M3 5h6v6H3zM15 13h6v6h-6zM6 11v5h9m-3-3 3 3-3 3"/>"#
+            } else if tab.eq_ignore_ascii_case("404 monitor") {
+                r#"<path d="M3 3h18v14H3zM8 21h8m-4-4v4M6 10h3l2-4 3 8 2-4h2"/>"#
             } else {
                 r#"<path d="M4 7h9m4 0h3M4 17h3m4 0h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>"#
             };
@@ -1176,8 +1274,24 @@ async fn settings(
                 web::escape(section),
                 if i == selected { " checked" } else { "" }
             ));
+            let on = plugin
+                .settings_fields
+                .iter()
+                .any(|field| {
+                    field.section == *section
+                        && field.kind == "boolean"
+                        && matches!(
+                            saved.get(&field.key).map_or("", String::as_str),
+                            "true" | "1" | "on" | "yes"
+                        )
+                });
+            let dot = if on {
+                r#"<span class="settings-tab-dot" title="Enabled"></span>"#
+            } else {
+                ""
+            };
             bar.push_str(&format!(
-                r#"<label for="settings-tabs-{i}"><svg class="settings-tab-icon" viewBox="0 0 24 24" aria-hidden="true">{icon}</svg><span>{}</span><svg class="settings-tab-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></label>"#,
+                r#"<label for="settings-tabs-{i}"><svg class="settings-tab-icon" viewBox="0 0 24 24" aria-hidden="true">{icon}</svg><span>{}</span>{dot}<svg class="settings-tab-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></label>"#,
                 web::escape(tab)
             ));
             let section_fields = plugin
@@ -1211,6 +1325,12 @@ async fn settings(
     } else {
         format!(r#"<div class="settings-layout">{tab_rail}{card}</div>"#)
     };
+    if plugin.settings_fields.iter().any(|field| field.kind == "not_found_log") {
+        body.push_str(&format!(
+            r#"<form id="{id}-nf-clear" method="post" action="/ord-manage/plugins/{id}/not-found/clear" hidden><input type="hidden" name="csrf" value="{}"></form>"#,
+            ctx.csrf
+        ));
+    }
     if has_media {
         body.push_str(content::media_picker_dialog());
         body.push_str(r#"<script src="/assets/content.js" defer></script>"#);
@@ -1242,6 +1362,9 @@ async fn save_settings(
     };
     let mut settings = serde_json::Map::new();
     for field in &plugin.settings_fields {
+        if field.kind == "not_found_log" {
+            continue;
+        }
         if field.kind == "opening_hours" {
             let opens = values
                 .get(&format!("{}_opens", field.key))
@@ -1366,6 +1489,7 @@ pub(super) fn routes() -> Router<AppState> {
             post(install).layer(DefaultBodyLimit::max(MAX_UPLOAD)),
         )
         .route("/ord-manage/plugins/{id}/activate", post(activate))
+        .route("/ord-manage/plugins/{id}/not-found/clear", post(clear_not_found))
         .route("/ord-manage/plugins/{id}/deactivate", post(deactivate))
         .route("/ord-manage/plugins/{id}/uninstall", post(uninstall))
         .route(
