@@ -948,17 +948,22 @@ async fn public_entry(
         for collection in super::themes::referenced_collections(&theme) {
             let order = collection.order_by();
             let limit = collection.limit;
-            let filter = if collection.filter.is_some() {
-                "AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(e.data, ?)), 'false') NOT IN ('', 'false', '0', 'null')"
-            } else {
-                ""
+            let filter = match &collection.filter {
+                Some(filter) if filter.negated => {
+                    "AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(e.data, ?)), 'false') IN ('', 'false', '0', 'null')"
+                }
+                Some(_) => {
+                    "AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(e.data, ?)), 'false') NOT IN ('', 'false', '0', 'null')"
+                }
+                None => "",
             };
-            let sql = crate::db::sql(&format!("SELECT e.title, e.slug, CAST(e.data AS CHAR) AS data, DATE_FORMAT(e.created_at, '%Y-%m-%dT%H:%i:%sZ') AS created, t.permalink_pattern FROM content_entries e JOIN content_types t ON t.id = e.content_type_id WHERE t.workspace_id = ? AND t.slug = ? AND e.status = 'published' AND t.permalink_pattern IS NOT NULL {filter} ORDER BY {order} LIMIT {limit}"));
+            let skip = collection.skip;
+            let sql = crate::db::sql(&format!("SELECT e.title, e.slug, CAST(e.data AS CHAR) AS data, DATE_FORMAT(e.created_at, '%Y-%m-%dT%H:%i:%sZ') AS created, t.permalink_pattern FROM content_entries e JOIN content_types t ON t.id = e.content_type_id WHERE t.workspace_id = ? AND t.slug = ? AND e.status = 'published' AND t.permalink_pattern IS NOT NULL {filter} ORDER BY {order} LIMIT {limit} OFFSET {skip}"));
             let mut query = sqlx::query(&sql)
                 .bind(workspace_id)
                 .bind(&collection.slug);
-            if let Some(field) = &collection.filter {
-                query = query.bind(format!("$.{field}"));
+            if let Some(filter) = &collection.filter {
+                query = query.bind(format!("$.{}", filter.key));
             }
             let rows = match query.fetch_all(pool).await {
                 Ok(rows) => rows,

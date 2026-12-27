@@ -339,11 +339,18 @@ pub(super) struct Entry {
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) struct CollectionFilter {
+    pub(super) key: String,
+    pub(super) negated: bool,
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) struct CollectionQuery {
     pub(super) slug: String,
     pub(super) alphabetical: bool,
     pub(super) limit: u8,
-    pub(super) filter: Option<String>,
+    pub(super) skip: u16,
+    pub(super) filter: Option<CollectionFilter>,
 }
 
 impl CollectionQuery {
@@ -352,6 +359,7 @@ impl CollectionQuery {
         let slug = parts.next()?;
         let mut alphabetical = false;
         let mut limit = 50;
+        let mut skip = 0;
         let mut filter = None;
         for option in parts {
             if option == "sort:title" && !alphabetical {
@@ -362,18 +370,32 @@ impl CollectionQuery {
                     return None;
                 }
                 limit = parsed;
+            } else if let Some(value) = option.strip_prefix("skip:") {
+                let parsed = value.parse::<u16>().ok()?;
+                if skip != 0 {
+                    return None;
+                }
+                skip = parsed;
             } else {
                 let key = option.strip_prefix("where:")?;
+                let (negated, key) = match key.strip_prefix('!') {
+                    Some(rest) => (true, rest),
+                    None => (false, key),
+                };
                 if filter.is_some() || !content::valid_key(key, b'_') {
                     return None;
                 }
-                filter = Some(key.into());
+                filter = Some(CollectionFilter {
+                    key: key.into(),
+                    negated,
+                });
             }
         }
         Some(Self {
             slug: slug.into(),
             alphabetical,
             limit,
+            skip,
             filter,
         })
     }
@@ -1113,7 +1135,7 @@ async fn show(
     let body = format!(
         r#"<section class="dashboard menu-overview">
 <div class="menu-overview-heading"><div><p class="eyebrow">THEME</p><h1>{name}{badge}</h1><p class="menu-overview-description"><code>{path}</code></p></div><div class="menu-overview-actions"><a class="collection-secondary-action" href="/ord-manage/customizer">Customizer</a>{activate}</div></div>{notice}
-<div class="menu-overview-layout"><div class="menu-editor-main"><section class="card"><h2>Files</h2><ul class="content-fields">{files}</ul><p class="field-hint mt-4">Edit these files on disk to change the theme. Use <code>post-collection-slug.html</code> to give one collection its own entry template; <code>post.html</code> remains the fallback. Use <code>block-text.html</code>, <code>block-heading.html</code>, <code>block-image.html</code>, <code>block-quote.html</code>, <code>block-button.html</code>, or <code>block-divider.html</code> to style each Content blocks type; their values fill <code>{{{{type}}}}</code>, <code>{{{{text}}}}</code>, <code>{{{{html}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{alt}}}}</code>, <code>{{{{caption}}}}</code>, <code>{{{{cite}}}}</code>, <code>{{{{label}}}}</code>, and <code>{{{{level}}}}</code>. A field's custom block types render with <code>blocks/&lt;your-slug&gt;.html</code> (or the flat <code>block-&lt;slug&gt;.html</code>); its fields fill <code>{{{{key}}}}</code> tokens (<code>{{{{key:raw}}}}</code> renders a value unescaped, for sanitized rich text) and repeater fields loop with <code>{{{{#each key}}}}…{{{{/each}}}}</code>. Templates support <code>{{{{title}}}}</code>, <code>{{{{site_title}}}}</code>, <code>{{{{content}}}}</code>, <code>{{{{header}}}}</code>, <code>{{{{footer}}}}</code>, <code>{{{{stylesheet}}}}</code>, <code>{{{{language}}}}</code>, <code>{{{{slug}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{domain}}}}</code>, <code>{{{{robots}}}}</code>, <code>{{{{date}}}}</code> (the entry's creation date in the site's date format), and <code>{{{{field:key}}}}</code>. Render menus with <code>{{{{menu:slug}}}}</code>, loop sibling published entries with <code>{{{{#each entries}}}}…{{{{/each}}}}</code>, or a collection with <code>{{{{#each collection:slug}}}}…{{{{/each}}}}</code>. Add <code>sort:title</code>, <code>limit:3</code>, or <code>where:key</code> inside the opening tag to sort, shorten, or only list entries whose <code>key</code> field has a value (a checked checkbox counts; empty, <code>false</code>, and <code>0</code> do not). Show markup only when a field or value is truthy with <code>{{{{#if key}}}}…{{{{/if}}}}</code>, with an optional <code>{{{{else}}}}…{{{{/if}}}}</code> branch — for example a sponsored or external-URL card variant. Rich text fields render their saved HTML through <code>{{{{field:key}}}}</code>. Site values from the <a href="/ord-manage/customizer">Customizer</a> render with <code>{{{{site:key}}}}</code>, such as <code>{{{{site:logo}}}}</code>.</p>{used_by}</section></div>
+<div class="menu-overview-layout"><div class="menu-editor-main"><section class="card"><h2>Files</h2><ul class="content-fields">{files}</ul><p class="field-hint mt-4">Edit these files on disk to change the theme. Use <code>post-collection-slug.html</code> to give one collection its own entry template; <code>post.html</code> remains the fallback. Use <code>block-text.html</code>, <code>block-heading.html</code>, <code>block-image.html</code>, <code>block-quote.html</code>, <code>block-button.html</code>, or <code>block-divider.html</code> to style each Content blocks type; their values fill <code>{{{{type}}}}</code>, <code>{{{{text}}}}</code>, <code>{{{{html}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{alt}}}}</code>, <code>{{{{caption}}}}</code>, <code>{{{{cite}}}}</code>, <code>{{{{label}}}}</code>, and <code>{{{{level}}}}</code>. A field's custom block types render with <code>blocks/&lt;your-slug&gt;.html</code> (or the flat <code>block-&lt;slug&gt;.html</code>); its fields fill <code>{{{{key}}}}</code> tokens (<code>{{{{key:raw}}}}</code> renders a value unescaped, for sanitized rich text) and repeater fields loop with <code>{{{{#each key}}}}…{{{{/each}}}}</code>. Templates support <code>{{{{title}}}}</code>, <code>{{{{site_title}}}}</code>, <code>{{{{content}}}}</code>, <code>{{{{header}}}}</code>, <code>{{{{footer}}}}</code>, <code>{{{{stylesheet}}}}</code>, <code>{{{{language}}}}</code>, <code>{{{{slug}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{domain}}}}</code>, <code>{{{{robots}}}}</code>, <code>{{{{date}}}}</code> (the entry's creation date in the site's date format), and <code>{{{{field:key}}}}</code>. Render menus with <code>{{{{menu:slug}}}}</code>, loop sibling published entries with <code>{{{{#each entries}}}}…{{{{/each}}}}</code>, or a collection with <code>{{{{#each collection:slug}}}}…{{{{/each}}}}</code>. Add <code>sort:title</code>, <code>limit:3</code>, <code>skip:N</code>, or <code>where:key</code> inside the opening tag to sort, shorten, offset, or only list entries whose <code>key</code> field has a value (a checked checkbox counts; empty, <code>false</code>, and <code>0</code> do not). Use <code>where:!key</code> for the opposite — only entries where <code>key</code> is empty or unchecked. Show markup only when a field or value is truthy with <code>{{{{#if key}}}}…{{{{/if}}}}</code>, with an optional <code>{{{{else}}}}…{{{{/if}}}}</code> branch — for example a sponsored or external-URL card variant. Rich text fields render their saved HTML through <code>{{{{field:key}}}}</code>. Site values from the <a href="/ord-manage/customizer">Customizer</a> render with <code>{{{{site:key}}}}</code>, such as <code>{{{{site:logo}}}}</code>.</p>{used_by}</section></div>
 <aside class="card menu-overview-theme" aria-labelledby="theme-rename-heading"><span class="menu-overview-theme-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg></span><h2 id="theme-rename-heading">Rename theme</h2><p>Shown in the theme list. Saved as the “Theme Name” header in <code>style.css</code>.</p><form method="post" action="/ord-manage/themes/{slug_escaped}/rename">{hidden}<label for="theme-name">Name</label><input id="theme-name" name="name" value="{name}" maxlength="80" required><button class="site-action mt-4" type="submit">Rename theme</button></form></aside></div></section>"#
     );
     Ok(page(&state, &headers, &ctx, "Theme", &body, StatusCode::OK).await)
@@ -1579,6 +1601,7 @@ mod tests {
         let limited = CollectionQuery::parse("collection:city limit:3 sort:title").unwrap();
         let filtered = CollectionQuery::parse("collection:city where:show_homepage sort:title limit:3")
             .unwrap();
+        let negated = CollectionQuery::parse("collection:city where:!sponsored skip:1 limit:1").unwrap();
         assert_eq!(recent.slug, "city");
         assert_eq!(alphabetical.slug, "city");
         assert_eq!(limited.slug, "city");
@@ -1587,8 +1610,13 @@ mod tests {
         assert_eq!(alphabetical.limit, 50);
         assert_eq!(limited.limit, 3);
         assert_eq!(filtered.limit, 3);
+        assert_eq!(negated.limit, 1);
+        assert_eq!(negated.skip, 1);
         assert!(filtered.alphabetical);
-        assert_eq!(filtered.filter.as_deref(), Some("show_homepage"));
+        assert_eq!(filtered.filter.as_ref().map(|f| f.key.as_str()), Some("show_homepage"));
+        assert_eq!(filtered.filter.as_ref().map(|f| f.negated), Some(false));
+        assert_eq!(negated.filter.as_ref().map(|f| f.key.as_str()), Some("sponsored"));
+        assert_eq!(negated.filter.as_ref().map(|f| f.negated), Some(true));
         assert_eq!(recent.order_by(), "e.updated_at DESC, e.id DESC");
         assert_eq!(alphabetical.order_by(), "e.title ASC, e.id ASC");
         for invalid in [
@@ -1600,10 +1628,13 @@ mod tests {
             "collection:city limit:abc",
             "collection:city limit:3 limit:4",
             "collection:city where:",
+            "collection:city where:!",
             "collection:city where:Show",
             "collection:city where:a.b",
             "collection:city where:ke-y",
             "collection:city where:a where:b",
+            "collection:city skip:abc",
+            "collection:city skip:1 skip:2",
         ] {
             assert!(CollectionQuery::parse(invalid).is_none());
         }

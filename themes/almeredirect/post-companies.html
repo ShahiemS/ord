@@ -30,7 +30,7 @@
   <div class="grid gap-8 lg:grid-cols-[minmax(0,1fr)_340px] lg:gap-10">
     <div class="min-w-0">
       <div class="relative overflow-hidden rounded-lg">
-        <img src="{{field:afbeelding}}" class="h-64 w-full object-cover sm:h-80" alt="{{title}}">
+        {{#if afbeelding}}<img src="{{field:afbeelding}}" class="h-64 w-full object-cover sm:h-80" alt="{{title}}">{{/if}}
       </div>
 
       <section class="mt-8 rounded-lg border border-line p-5 sm:p-6">
@@ -77,7 +77,7 @@
   </div>
   <div class="grid gap-4 md:grid-cols-3 lg:gap-5">
     {{#each entries}}<a href="{{url}}" class="group overflow-hidden rounded-lg border border-line transition hover:border-teal hover:shadow-sm" data-entry="{{slug}}">
-      <div class="relative h-44 bg-mint/35 transition duration-300 group-hover:scale-[1.03]"><img src="{{field:afbeelding}}" class="absolute inset-0 size-full object-cover" alt="" aria-hidden="true"><span class="absolute bottom-3 left-3 flex size-9 items-center justify-center rounded-lg bg-white"><img src="/themes/almeredirect/assets/icons/GridViewIcon.svg" class="icon size-4" alt="" aria-hidden="true"></span></div>
+      <div class="relative h-44 bg-mint/35 transition duration-300 group-hover:scale-[1.03]">{{#if afbeelding}}<img src="{{field:afbeelding}}" class="absolute inset-0 size-full object-cover" alt="" aria-hidden="true">{{/if}}<span class="absolute bottom-3 left-3 flex size-9 items-center justify-center rounded-lg bg-white"><img src="/themes/almeredirect/assets/icons/GridViewIcon.svg" class="icon size-4" alt="" aria-hidden="true"></span></div>
       <div class="p-5"><h3 class="card-title">{{title}}</h3><p class="mt-1 text-sm text-muted">{{field:categorie}} · {{field:stadsdeel}}</p></div>
     </a>{{/each}}
   </div>
