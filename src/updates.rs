@@ -297,7 +297,7 @@ pub fn check() -> Result<Status> {
     status.error = None;
     let result = (|| -> Result<Release> {
         let url = format!(
-            "https://api.github.com/repos/{}/releases/latest",
+            "https://api.github.com/repos/{}/releases?per_page=25",
             repository()?
         );
         let mut command = curl(&url);
@@ -309,16 +309,32 @@ pub fn check() -> Result<Status> {
             "--header",
             "X-GitHub-Api-Version: 2022-11-28",
         ]);
-        let release: GithubRelease = serde_json::from_slice(&output(command)?)?;
+        let releases: Vec<GithubRelease> = serde_json::from_slice(&output(command)?)?;
+        let mut best: Option<(Version, GithubRelease)> = None;
+        for release in releases {
+            let version = release
+                .tag_name
+                .strip_prefix('v')
+                .unwrap_or(&release.tag_name);
+            let Ok(parsed) = Version::parse(version) else {
+                continue;
+            };
+            if release.draft
+                || release.prerelease
+                || !parsed.pre.is_empty()
+                || !parsed.build.is_empty()
+            {
+                continue;
+            }
+            if best.as_ref().is_none_or(|(v, _)| parsed > *v) {
+                best = Some((parsed, release));
+            }
+        }
+        let (_, release) = best.ok_or("No stable releases published yet — nothing to update to")?;
         let version = release
             .tag_name
             .strip_prefix('v')
             .unwrap_or(&release.tag_name);
-        let parsed = Version::parse(version)?;
-        if release.draft || release.prerelease || !parsed.pre.is_empty() || !parsed.build.is_empty()
-        {
-            return Err("GitHub did not return a stable semantic version".into());
-        }
         Ok(Release {
             version: version.into(),
             tag: release.tag_name,
