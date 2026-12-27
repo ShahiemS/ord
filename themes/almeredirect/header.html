@@ -28,19 +28,34 @@
     </div>
     <div class="border-y border-line">
       <div class="category-strip mx-auto flex min-h-14 w-full max-w-[1300px] items-center gap-4 sm:gap-6">
-        <button class="btn-plain shrink-0 text-[14px] font-bold text-teal sm:text-[15px]" type="button" aria-controls="header-menu" aria-expanded="false" data-menu="categories">
-          <img src="/ord-assets/almeredirect/icons/GridViewIcon.svg" class="icon" alt="" aria-hidden="true"> Alle categorieën <img src="/ord-assets/almeredirect/icons/ArrowDown01Icon.svg" class="icon" alt="" aria-hidden="true">
-        </button>
+        <details class="shrink-0">
+          <summary class="btn-plain cursor-pointer list-none text-[14px] font-bold text-teal sm:text-[15px]">
+            <img src="/ord-assets/almeredirect/icons/GridViewIcon.svg" class="icon" alt="" aria-hidden="true"> Alle categorieën <img src="/ord-assets/almeredirect/icons/ArrowDown01Icon.svg" class="icon" alt="" aria-hidden="true">
+          </summary>
+          <nav class="absolute left-0 right-0 top-full z-30 border-b border-line bg-white shadow-sm" aria-label="Alle categorieën">
+            <div class="mx-auto w-full max-w-[1300px] py-5">
+              <div class="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                {{#each collection:categories sort:title}}<a href="{{url}}" class="menu-item">{{title}}</a>{{/each}}
+              </div>
+            </div>
+          </nav>
+        </details>
         <nav class="hidden items-center gap-7 md:flex lg:gap-9" aria-label="Hoofdnavigatie">
-          <button class="nav-link" data-page="Eten &amp; drinken" type="button">Eten &amp; drinken</button>
-          <button class="nav-link" data-page="Winkelen" type="button">Winkelen</button>
-          <button class="nav-link" data-page="Gezondheid" type="button">Gezondheid</button>
-          <button class="nav-link hidden xl:inline-flex" data-page="Diensten" type="button">Diensten</button>
-          <button class="nav-link hidden xl:inline-flex" data-page="Vrije tijd" type="button">Vrije tijd</button>
+          {{#each collection:categories sort:title}}<a class="nav-link" href="{{url}}">{{title}}</a>{{/each}}
         </nav>
-        <button class="location-toggle btn-plain ml-auto shrink-0 gap-1.5 border-l border-line pl-3 text-[13px] text-muted sm:gap-2 sm:pl-5 sm:text-sm" type="button" aria-controls="header-menu" aria-expanded="false" data-menu="locations">
-          <img src="/ord-assets/almeredirect/icons/Location01Icon.svg" class="icon" alt="" aria-hidden="true"> <span id="selected-location">Heel Almere</span> <img src="/ord-assets/almeredirect/icons/ArrowDown01Icon.svg" class="icon" alt="" aria-hidden="true">
-        </button>
+        <details class="ml-auto shrink-0">
+          <summary class="location-toggle btn-plain cursor-pointer list-none gap-1.5 border-l border-line pl-3 text-[13px] text-muted sm:gap-2 sm:pl-5 sm:text-sm">
+            <img src="/ord-assets/almeredirect/icons/Location01Icon.svg" class="icon" alt="" aria-hidden="true"> <span id="selected-location">Heel Almere</span> <img src="/ord-assets/almeredirect/icons/ArrowDown01Icon.svg" class="icon" alt="" aria-hidden="true">
+          </summary>
+          <nav class="absolute left-0 right-0 top-full z-30 border-b border-line bg-white shadow-sm" aria-label="Stadsdelen">
+            <div class="mx-auto w-full max-w-[1300px] py-5">
+              <div class="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                <a href="/" class="menu-item">Heel Almere</a>
+                {{#each collection:city sort:title}}<a href="{{url}}" class="menu-item">{{title}}</a>{{/each}}
+              </div>
+            </div>
+          </nav>
+        </details>
       </div>
     </div>
     <div id="header-menu" class="hidden border-b border-line bg-white shadow-sm" aria-label="Uitklapmenu">

@@ -876,9 +876,10 @@ async fn public_entry(
             })
             .collect();
         for collection in super::themes::referenced_collections(&theme) {
-            let rows = match sqlx::query(&crate::db::sql("SELECT e.title, e.slug, CAST(e.data AS CHAR) AS data, t.permalink_pattern FROM content_entries e JOIN content_types t ON t.id = e.content_type_id WHERE t.workspace_id = ? AND t.slug = ? AND e.status = 'published' AND t.permalink_pattern IS NOT NULL ORDER BY e.updated_at DESC, e.id DESC LIMIT 50"))
+            let order = collection.order_by();
+            let rows = match sqlx::query(&crate::db::sql(&format!("SELECT e.title, e.slug, CAST(e.data AS CHAR) AS data, t.permalink_pattern FROM content_entries e JOIN content_types t ON t.id = e.content_type_id WHERE t.workspace_id = ? AND t.slug = ? AND e.status = 'published' AND t.permalink_pattern IS NOT NULL ORDER BY {order} LIMIT 50")))
                 .bind(workspace_id)
-                .bind(&collection)
+                .bind(&collection.slug)
                 .fetch_all(pool)
                 .await
             {

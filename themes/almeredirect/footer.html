@@ -21,12 +21,7 @@
         <div>
           <h2 class="footer-title">Stadsdelen</h2>
           <ul class="footer-links">
-            <li><button data-page="Bedrijven in Almere Stad" type="button">Almere Stad</button></li>
-            <li><button data-page="Bedrijven in Almere Buiten" type="button">Almere Buiten</button></li>
-            <li><button data-page="Bedrijven in Almere Poort" type="button">Almere Poort</button></li>
-            <li><button data-page="Bedrijven in Almere Haven" type="button">Almere Haven</button></li>
-            <li><button data-page="Bedrijven in Almere Hout" type="button">Almere Hout</button></li>
-            <li><button data-page="Bedrijven in Almere Pampus" type="button">Almere Pampus</button></li>
+            {{#each collection:city sort:title}}<li><a href="{{url}}">{{title}}</a></li>{{/each}}
           </ul>
         </div>
         <div>

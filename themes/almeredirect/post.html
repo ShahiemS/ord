@@ -12,7 +12,7 @@
             <button type="submit" class="btn-primary min-h-11">Zoeken</button>
           </form>
           <div class="mt-5 flex flex-wrap gap-2.5 text-sm font-bold">
-            {{#each collection:categories}}<a href="{{url}}" class="rounded-full bg-teal px-4 py-2 text-white transition hover:bg-petrol">{{title}}</a>{{/each}}
+            {{#each collection:categories sort:title}}<a href="{{url}}" class="rounded-full bg-teal px-4 py-2 text-white transition hover:bg-petrol">{{title}}</a>{{/each}}
           </div>
         </div>
       </div>
@@ -26,7 +26,7 @@
         </div>
       </div>
       <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {{#each collection:categories}}<a href="{{url}}" class="info-card transition hover:border-teal hover:shadow-sm"><div class="info-icon"><img src="/ord-assets/almeredirect/icons/GridViewIcon.svg" class="icon" alt="" aria-hidden="true"></div><h3 class="card-title">{{title}}</h3><p class="text-[15px] leading-[1.7] text-body">{{field:beschrijving}}</p></a>{{/each}}
+        {{#each collection:categories sort:title}}<a href="{{url}}" class="info-card transition hover:border-teal hover:shadow-sm"><div class="info-icon"><img src="/ord-assets/almeredirect/icons/GridViewIcon.svg" class="icon" alt="" aria-hidden="true"></div><h3 class="card-title">{{title}}</h3><p class="text-[15px] leading-[1.7] text-body">{{field:beschrijving}}</p></a>{{/each}}
       </div>
     </section>
 
@@ -114,7 +114,7 @@
           </div>
           <div class="flex flex-wrap gap-2.5">
             <button type="button" class="menu-item !border-teal !bg-mint">Heel Almere</button>
-            {{#each collection:city}}<a href="{{url}}" class="menu-item">{{title}}</a>{{/each}}
+            {{#each collection:city sort:title}}<a href="{{url}}" class="menu-item">{{title}}</a>{{/each}}
           </div>
         </div>
       </div>

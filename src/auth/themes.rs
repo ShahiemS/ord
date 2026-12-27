@@ -267,18 +267,49 @@ pub(super) async fn resolved_theme(
 pub(super) struct Entry {
     pub(super) vars: Values,
     pub(super) fields: Values,
-    pub(super) collection: Option<String>,
+    pub(super) collection: Option<CollectionQuery>,
 }
 
-pub(super) fn referenced_collections(theme: &Theme) -> std::collections::BTreeSet<String> {
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) struct CollectionQuery {
+    pub(super) slug: String,
+    pub(super) alphabetical: bool,
+}
+
+impl CollectionQuery {
+    fn parse(name: &str) -> Option<Self> {
+        let mut parts = name.strip_prefix("collection:")?.split_whitespace();
+        let slug = parts.next()?;
+        let alphabetical = match parts.next() {
+            None => false,
+            Some("sort:title") => true,
+            Some(_) => return None,
+        };
+        if parts.next().is_some() {
+            return None;
+        }
+        Some(Self {
+            slug: slug.into(),
+            alphabetical,
+        })
+    }
+
+    pub(super) fn order_by(&self) -> &'static str {
+        if self.alphabetical {
+            "e.title ASC, e.id ASC"
+        } else {
+            "e.updated_at DESC, e.id DESC"
+        }
+    }
+}
+
+pub(super) fn referenced_collections(theme: &Theme) -> std::collections::BTreeSet<CollectionQuery> {
     [&theme.post, &theme.header, &theme.footer, &theme.page]
         .into_iter()
         .flat_map(|template| template.split("{{").skip(1))
         .filter_map(|part| part.split_once("}}"))
-        .filter_map(|(token, _)| token.trim().strip_prefix("#each collection:"))
-        .map(str::trim)
-        .filter(|slug| !slug.is_empty())
-        .map(str::to_owned)
+        .filter_map(|(token, _)| token.trim().strip_prefix("#each "))
+        .filter_map(|name| CollectionQuery::parse(name.trim()))
         .collect()
 }
 
@@ -313,12 +344,12 @@ fn fill(
                 None => ("", &rest[start + 2 + end + 2..]),
             };
             let name = name.trim();
-            let collection = name.strip_prefix("collection:").map(str::trim);
+            let collection = CollectionQuery::parse(name);
             let plain_fields = std::collections::HashSet::new();
             if name == "entries" || collection.is_some() {
                 for entry in entries
                     .iter()
-                    .filter(|entry| entry.collection.as_deref() == collection)
+                    .filter(|entry| entry.collection.as_ref() == collection.as_ref())
                 {
                     output.push_str(&fill(
                         inner,
@@ -975,7 +1006,7 @@ mod tests {
                     ("url".into(), "/categories/food".into()),
                 ]),
                 fields: Values::from([("description".into(), "<script>".into())]),
-                collection: Some("categories".into()),
+                collection: CollectionQuery::parse("collection:categories"),
             },
         ];
         let html = fill(
@@ -1002,7 +1033,7 @@ mod tests {
             name: "T".into(),
             page: "{{#each collection:news}}{{title}}{{/each}}{{header}}{{content}}{{footer}}"
                 .into(),
-            post: "{{#each collection:categories}}{{title}}{{/each}}".into(),
+            post: "{{#each collection:categories}}{{title}}{{/each}}{{#each collection:categories sort:title}}{{title}}{{/each}}".into(),
             header: "{{ #each collection:categories }}{{title}}{{/each}}".into(),
             footer: "{{#each entries}}{{title}}{{/each}}".into(),
             has_css: false,
@@ -1010,12 +1041,16 @@ mod tests {
         };
         assert_eq!(
             referenced_collections(&theme),
-            std::collections::BTreeSet::from(["categories".into(), "news".into(),])
+            std::collections::BTreeSet::from([
+                CollectionQuery::parse("collection:categories").unwrap(),
+                CollectionQuery::parse("collection:news").unwrap(),
+                CollectionQuery::parse("collection:categories sort:title").unwrap(),
+            ])
         );
         let entries = vec![Entry {
             vars: Values::from([("title".into(), "Category".into())]),
             fields: Values::new(),
-            collection: Some("categories".into()),
+            collection: CollectionQuery::parse("collection:categories"),
         }];
         let html = render_entry(
             &theme,
@@ -1030,6 +1065,47 @@ mod tests {
             &Values::new(),
         );
         assert_eq!(html, "CategoryCategory");
+    }
+
+    #[test]
+    fn collection_sorting_is_optional_and_uses_fixed_sql() {
+        let recent = CollectionQuery::parse("collection:city").unwrap();
+        let alphabetical = CollectionQuery::parse("collection:city sort:title").unwrap();
+        assert_eq!(recent.slug, "city");
+        assert_eq!(alphabetical.slug, "city");
+        assert_eq!(recent.order_by(), "e.updated_at DESC, e.id DESC");
+        assert_eq!(alphabetical.order_by(), "e.title ASC, e.id ASC");
+        for invalid in [
+            "collection:",
+            "collection:city sort:invalid",
+            "collection:city sort:title extra",
+        ] {
+            assert!(CollectionQuery::parse(invalid).is_none());
+        }
+        let entries = vec![
+            Entry {
+                vars: Values::from([("title".into(), "Stad".into())]),
+                fields: Values::new(),
+                collection: Some(recent),
+            },
+            Entry {
+                vars: Values::from([("title".into(), "Buiten".into())]),
+                fields: Values::new(),
+                collection: Some(alphabetical),
+            },
+        ];
+        let html = fill(
+            "{{#each collection:city}}{{title}}{{/each}}|{{#each collection:city sort:title}}{{title}}{{/each}}",
+            &Values::new(),
+            &Values::new(),
+            &Default::default(),
+            &entries,
+            &Values::new(),
+            &Values::new(),
+            &Default::default(),
+            &Values::new(),
+        );
+        assert_eq!(html, "Stad|Buiten");
     }
 
     #[test]
