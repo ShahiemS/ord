@@ -460,6 +460,64 @@ fn fill(
             rest = &rest[start + 2 + end + 2..];
             continue;
         }
+        if let Some(key) = token.strip_prefix("#if ") {
+            let key = key.trim();
+            let after_open = &rest[start + 2 + end + 2..];
+            let mut depth = 1usize;
+            let mut else_span = None;
+            let mut end_span = None;
+            let mut scan = 0usize;
+            while end_span.is_none() {
+                let Some(open) = after_open[scan..].find("{{").map(|i| scan + i) else {
+                    break;
+                };
+                let Some(close) = after_open[open + 2..].find("}}") else {
+                    break;
+                };
+                let tag = after_open[open + 2..open + 2 + close].trim();
+                if tag.starts_with("#if ") {
+                    depth += 1;
+                } else if tag == "/if" {
+                    depth -= 1;
+                    if depth == 0 {
+                        end_span = Some((open, open + 2 + close + 2));
+                    }
+                } else if tag == "else" && depth == 1 && else_span.is_none() {
+                    else_span = Some((open, open + 2 + close + 2));
+                }
+                scan = open + 2 + close + 2;
+            }
+            if let Some((end_start, end_after)) = end_span {
+                let (then_html, else_html) = match else_span {
+                    Some((else_start, else_end)) => {
+                        (&after_open[..else_start], &after_open[else_end..end_start])
+                    }
+                    None => (&after_open[..end_start], ""),
+                };
+                let value = fields
+                    .get(key)
+                    .or_else(|| vars.get(key))
+                    .map(String::as_str)
+                    .unwrap_or_default()
+                    .trim();
+                let truthy = !value.is_empty() && !matches!(value, "false" | "0" | "null");
+                output.push_str(&fill(
+                    if truthy { then_html } else { else_html },
+                    vars,
+                    fields,
+                    html_fields,
+                    entries,
+                    menus,
+                    site,
+                    site_html,
+                    plugins,
+                ));
+                rest = &after_open[end_after..];
+            } else {
+                rest = after_open;
+            }
+            continue;
+        }
         if let Some(key) = token.strip_prefix("field:") {
             let value = fields.get(key).map_or("", String::as_str);
             if html_fields.contains(key) {
@@ -1055,7 +1113,7 @@ async fn show(
     let body = format!(
         r#"<section class="dashboard menu-overview">
 <div class="menu-overview-heading"><div><p class="eyebrow">THEME</p><h1>{name}{badge}</h1><p class="menu-overview-description"><code>{path}</code></p></div><div class="menu-overview-actions"><a class="collection-secondary-action" href="/ord-manage/customizer">Customizer</a>{activate}</div></div>{notice}
-<div class="menu-overview-layout"><div class="menu-editor-main"><section class="card"><h2>Files</h2><ul class="content-fields">{files}</ul><p class="field-hint mt-4">Edit these files on disk to change the theme. Use <code>post-collection-slug.html</code> to give one collection its own entry template; <code>post.html</code> remains the fallback. Use <code>block-text.html</code>, <code>block-heading.html</code>, <code>block-image.html</code>, <code>block-quote.html</code>, <code>block-button.html</code>, or <code>block-divider.html</code> to style each Content blocks type; their values fill <code>{{{{type}}}}</code>, <code>{{{{text}}}}</code>, <code>{{{{html}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{alt}}}}</code>, <code>{{{{caption}}}}</code>, <code>{{{{cite}}}}</code>, <code>{{{{label}}}}</code>, and <code>{{{{level}}}}</code>. A field's custom block types render with <code>blocks/&lt;your-slug&gt;.html</code> (or the flat <code>block-&lt;slug&gt;.html</code>); its fields fill <code>{{{{key}}}}</code> tokens (<code>{{{{key:raw}}}}</code> renders a value unescaped, for sanitized rich text) and repeater fields loop with <code>{{{{#each key}}}}…{{{{/each}}}}</code>. Templates support <code>{{{{title}}}}</code>, <code>{{{{site_title}}}}</code>, <code>{{{{content}}}}</code>, <code>{{{{header}}}}</code>, <code>{{{{footer}}}}</code>, <code>{{{{stylesheet}}}}</code>, <code>{{{{language}}}}</code>, <code>{{{{slug}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{domain}}}}</code>, <code>{{{{robots}}}}</code>, and <code>{{{{field:key}}}}</code>. Render menus with <code>{{{{menu:slug}}}}</code>, loop sibling published entries with <code>{{{{#each entries}}}}…{{{{/each}}}}</code>, or a collection with <code>{{{{#each collection:slug}}}}…{{{{/each}}}}</code>. Add <code>sort:title</code>, <code>limit:3</code>, or <code>where:key</code> inside the opening tag to sort, shorten, or only list entries whose <code>key</code> field has a value (a checked checkbox counts; empty, <code>false</code>, and <code>0</code> do not). Rich text fields render their saved HTML through <code>{{{{field:key}}}}</code>. Site values from the <a href="/ord-manage/customizer">Customizer</a> render with <code>{{{{site:key}}}}</code>, such as <code>{{{{site:logo}}}}</code>.</p>{used_by}</section></div>
+<div class="menu-overview-layout"><div class="menu-editor-main"><section class="card"><h2>Files</h2><ul class="content-fields">{files}</ul><p class="field-hint mt-4">Edit these files on disk to change the theme. Use <code>post-collection-slug.html</code> to give one collection its own entry template; <code>post.html</code> remains the fallback. Use <code>block-text.html</code>, <code>block-heading.html</code>, <code>block-image.html</code>, <code>block-quote.html</code>, <code>block-button.html</code>, or <code>block-divider.html</code> to style each Content blocks type; their values fill <code>{{{{type}}}}</code>, <code>{{{{text}}}}</code>, <code>{{{{html}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{alt}}}}</code>, <code>{{{{caption}}}}</code>, <code>{{{{cite}}}}</code>, <code>{{{{label}}}}</code>, and <code>{{{{level}}}}</code>. A field's custom block types render with <code>blocks/&lt;your-slug&gt;.html</code> (or the flat <code>block-&lt;slug&gt;.html</code>); its fields fill <code>{{{{key}}}}</code> tokens (<code>{{{{key:raw}}}}</code> renders a value unescaped, for sanitized rich text) and repeater fields loop with <code>{{{{#each key}}}}…{{{{/each}}}}</code>. Templates support <code>{{{{title}}}}</code>, <code>{{{{site_title}}}}</code>, <code>{{{{content}}}}</code>, <code>{{{{header}}}}</code>, <code>{{{{footer}}}}</code>, <code>{{{{stylesheet}}}}</code>, <code>{{{{language}}}}</code>, <code>{{{{slug}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{domain}}}}</code>, <code>{{{{robots}}}}</code>, <code>{{{{date}}}}</code> (the entry's creation date in the site's date format), and <code>{{{{field:key}}}}</code>. Render menus with <code>{{{{menu:slug}}}}</code>, loop sibling published entries with <code>{{{{#each entries}}}}…{{{{/each}}}}</code>, or a collection with <code>{{{{#each collection:slug}}}}…{{{{/each}}}}</code>. Add <code>sort:title</code>, <code>limit:3</code>, or <code>where:key</code> inside the opening tag to sort, shorten, or only list entries whose <code>key</code> field has a value (a checked checkbox counts; empty, <code>false</code>, and <code>0</code> do not). Show markup only when a field or value is truthy with <code>{{{{#if key}}}}…{{{{/if}}}}</code>, with an optional <code>{{{{else}}}}…{{{{/if}}}}</code> branch — for example a sponsored or external-URL card variant. Rich text fields render their saved HTML through <code>{{{{field:key}}}}</code>. Site values from the <a href="/ord-manage/customizer">Customizer</a> render with <code>{{{{site:key}}}}</code>, such as <code>{{{{site:logo}}}}</code>.</p>{used_by}</section></div>
 <aside class="card menu-overview-theme" aria-labelledby="theme-rename-heading"><span class="menu-overview-theme-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg></span><h2 id="theme-rename-heading">Rename theme</h2><p>Shown in the theme list. Saved as the “Theme Name” header in <code>style.css</code>.</p><form method="post" action="/ord-manage/themes/{slug_escaped}/rename">{hidden}<label for="theme-name">Name</label><input id="theme-name" name="name" value="{name}" maxlength="80" required><button class="site-action mt-4" type="submit">Rename theme</button></form></aside></div></section>"#
     );
     Ok(page(&state, &headers, &ctx, "Theme", &body, StatusCode::OK).await)
@@ -1297,6 +1355,57 @@ mod tests {
         assert!(html.contains(r#"<li><a href="/blog/second">Second</a> T&lt;em&gt;</li>"#));
         assert!(!html.contains("{{#each"));
         assert!(!html.contains("{{/each}}"));
+    }
+
+    #[test]
+    fn if_renders_truthy_and_else_branches() {
+        let theme = Theme {
+            slug: "t".into(),
+            name: "T".into(),
+            page: "{{content}}".into(),
+            post: "{{#each entries}}<p>{{title}}{{#if sponsored}}<b>ad {{field:sponsor_name}}</b>{{else}}{{#if external}}ext{{else}}post{{/if}}{{/if}}</p>{{/each}}".into(),
+            posts: HashMap::new(),
+            blocks: HashMap::new(),
+            header: String::new(),
+            footer: String::new(),
+            has_css: false,
+            not_found: None,
+        };
+        let entry = |title: &str, fields: Values| Entry {
+            vars: Values::from([("title".into(), title.into())]),
+            fields,
+            collection: None,
+        };
+        let html = render_entry(
+            &theme,
+            None,
+            &Values::new(),
+            "BODY",
+            &Values::new(),
+            &Default::default(),
+            &[
+                entry(
+                    "Ad",
+                    Values::from([
+                        ("sponsored".into(), "true".into()),
+                        ("sponsor_name".into(), "Acme".into()),
+                    ]),
+                ),
+                entry("Ext", Values::from([("external".into(), "1".into())])),
+                entry("Off", Values::from([("sponsored".into(), "false".into())])),
+                entry("Plain", Values::new()),
+            ],
+            &Values::new(),
+            &Values::new(),
+            &Default::default(),
+            &Values::new(),
+        );
+        assert!(html.contains("<p>Ad<b>ad Acme</b></p>"));
+        assert!(html.contains("<p>Extext</p>"));
+        assert!(html.contains("<p>Offpost</p>"));
+        assert!(html.contains("<p>Plainpost</p>"));
+        assert!(!html.contains("{{#if"));
+        assert!(!html.contains("{{/if}}"));
     }
 
     #[test]

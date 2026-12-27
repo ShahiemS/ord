@@ -56,14 +56,14 @@
         <a href="/posts" class="text-link">Al het nieuws <img src="/themes/almeredirect/assets/icons/ArrowRight02Icon.svg" class="icon" alt="" aria-hidden="true"></a>
       </div>
       <div class="grid gap-4 md:grid-cols-3 lg:gap-5">
-        {{#each collection:posts limit:3}}<article class="group overflow-hidden rounded-lg border border-line transition hover:border-teal">
-          <a href="{{url}}">
-            <div class="relative h-44 bg-mint/35 overflow-hidden"><img src="{{field:afbeelding}}" class="absolute inset-0 size-full object-cover" alt="" aria-hidden="true"><span class="absolute left-4 top-4 rounded-sm bg-teal px-2.5 py-1 text-xs font-extrabold uppercase tracking-wide text-white">Nieuws</span></div>
+        {{#each collection:posts limit:3}}<article class="group overflow-hidden rounded-lg border {{#if gesponsord}}border-[#f2e7c7] bg-[#fffaf0]{{else}}border-line{{/if}} transition hover:border-teal">
+          <a href="{{#if externe_url}}{{field:externe_url}}{{else}}{{url}}{{/if}}"{{#if externe_url}} target="_blank" rel="noopener noreferrer"{{/if}}>
+            <div class="relative h-44 bg-mint/35 overflow-hidden">{{#if gesponsord}}<div class="flex h-full items-center justify-center"><img src="/themes/almeredirect/assets/mark.svg" class="size-16" alt="" aria-hidden="true"></div>{{else}}<img src="{{field:afbeelding}}" class="absolute inset-0 size-full object-cover" alt="" aria-hidden="true">{{/if}}<span class="absolute left-4 top-4 rounded-sm {{#if gesponsord}}bg-yellow text-ink{{else}}bg-teal text-white{{/if}} px-2.5 py-1 text-xs font-extrabold uppercase tracking-wide">{{#if gesponsord}}Gesponsord{{else}}Nieuws{{/if}}</span></div>
             <div class="p-5">
-              <p class="text-sm font-bold text-teal">AlmereDirect · {{date}}</p>
+              <p class="text-sm font-bold text-teal">{{#if bron}}{{field:bron}}{{else}}AlmereDirect{{/if}} · {{date}}</p>
               <h3 class="card-title mt-2 group-hover:text-teal">{{title}}</h3>
               <p class="text-sm text-body">{{field:beschrijving}}</p>
-              <span class="text-link mt-4">Lees artikel <img src="/themes/almeredirect/assets/icons/ArrowRight02Icon.svg" class="icon" alt="" aria-hidden="true"></span>
+              <span class="text-link mt-4">{{#if gesponsord}}Adverteer lokaal{{else}}Lees artikel{{/if}} <img src="/themes/almeredirect/assets/icons/ArrowRight02Icon.svg" class="icon" alt="" aria-hidden="true"></span>
             </div>
           </a>
         </article>{{/each}}      </div>
