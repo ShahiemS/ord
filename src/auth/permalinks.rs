@@ -812,11 +812,14 @@ async fn public_entry(
     };
     let mut body = String::new();
     let mut html_fields = std::collections::HashSet::new();
+    let mut block_fields = Vec::new();
     for field in fields {
         let key: &str = field.get("field_key");
         let kind: &str = field.get("kind");
         if kind == "rich_text" {
             html_fields.insert(key.to_owned());
+        } else if kind == "blocks" {
+            block_fields.push(key.to_owned());
         }
         let Some(value) = values.get(key).filter(|value| !value.is_empty()) else {
             continue;
@@ -830,6 +833,8 @@ async fn public_entry(
             }
         } else if kind == "rich_text" {
             value.clone()
+        } else if kind == "blocks" {
+            web::escape(&super::themes::blocks_plain_text(value))
         } else {
             web::escape(value)
         };
@@ -850,6 +855,18 @@ async fn public_entry(
     )
     .await
     {
+        for key in &block_fields {
+            if let Some(data) = values.get(key) {
+                if data.trim().is_empty() {
+                    continue;
+                }
+                html_fields.insert(key.clone());
+                values.insert(
+                    key.clone(),
+                    super::themes::render_blocks(data, &theme.blocks),
+                );
+            }
+        }
         let siblings = sqlx::query(&crate::db::sql("SELECT title, slug, CAST(data AS CHAR) AS data FROM content_entries WHERE content_type_id = ? AND status = 'published' ORDER BY updated_at DESC, id DESC LIMIT 50"))
             .bind(row.get::<u64, _>("collection_id"))
             .fetch_all(pool)
@@ -859,8 +876,16 @@ async fn public_entry(
             .iter()
             .filter_map(|entry| {
                 let slug = entry.get::<Option<&str>, _>("slug")?;
-                let fields: HashMap<String, String> =
+                let mut fields: HashMap<String, String> =
                     serde_json::from_str(entry.get::<&str, _>("data")).ok()?;
+                for key in &block_fields {
+                    if let Some(data) = fields.get(key).filter(|data| !data.trim().is_empty()) {
+                        fields.insert(
+                            key.clone(),
+                            super::themes::render_blocks(data, &theme.blocks),
+                        );
+                    }
+                }
                 Some(super::themes::Entry {
                     vars: HashMap::from([
                         ("title".into(), web::escape(entry.get::<&str, _>("title"))),

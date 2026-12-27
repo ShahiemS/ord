@@ -121,7 +121,8 @@ async fn show(
         .iter()
         .filter(|field| field.key != LOGO_KEY)
         .collect();
-    let logo_input = content::field_input("logo", "Default logo", "media", logo, false, &media);
+    let logo_input =
+        content::field_input("logo", "Default logo", "media", logo, false, &media, &[]);
     let notice = notice(&query);
     let mut rows = String::new();
     let mut inputs = String::new();
@@ -143,6 +144,7 @@ async fn show(
             &field.value,
             false,
             &media,
+            &[],
         ));
     }
     let fields_card = if custom.is_empty() {
@@ -191,7 +193,7 @@ async fn save(
     verify(&state, &headers, &ctx, &values)?;
     let fields = site_fields(&state.pool, ctx.workspace_id).await?;
     if let Some(logo) = values.get("logo") {
-        if !content::valid_field_value("media", logo.trim()) {
+        if !content::valid_field_value("media", logo.trim(), &[]) {
             return Err(failure(
                 StatusCode::BAD_REQUEST,
                 "Choose a file from your media library for the default logo.",
@@ -217,7 +219,7 @@ async fn save(
         } else {
             input.trim()
         };
-        if !content::valid_field_value(&field.kind, input) {
+        if !content::valid_field_value(&field.kind, input, &[]) {
             return Err(failure(
                 StatusCode::BAD_REQUEST,
                 &format!(
@@ -230,7 +232,7 @@ async fn save(
             sqlx::query(&crate::db::sql(
                 "UPDATE site_fields SET field_value = ? WHERE id = ? AND workspace_id = ?",
             ))
-            .bind(content::field_stored_value(&field.kind, input))
+            .bind(content::field_stored_value(&field.kind, input, &[]))
             .bind(field.id)
             .bind(ctx.workspace_id)
             .execute(&state.pool)

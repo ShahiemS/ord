@@ -83,6 +83,7 @@ fn load_theme(slug: &str) -> Option<Theme> {
         return None;
     }
     let mut posts = HashMap::new();
+    let mut blocks = HashMap::new();
     if let Ok(files) = std::fs::read_dir(theme_dir(slug)) {
         for file in files.flatten() {
             let Some(name) = file.file_name().to_str().map(str::to_owned) else {
@@ -98,6 +99,18 @@ fn load_theme(slug: &str) -> Option<Theme> {
                 && let Some(template) = read_part(slug, &name)
             {
                 posts.insert(collection.to_owned(), template);
+                continue;
+            }
+            let Some(block) = name
+                .strip_prefix("block-")
+                .and_then(|name| name.strip_suffix(".html"))
+            else {
+                continue;
+            };
+            if valid_collection_slug(block)
+                && let Some(template) = read_part(slug, &name)
+            {
+                blocks.insert(block.to_owned(), template);
             }
         }
     }
@@ -109,6 +122,7 @@ fn load_theme(slug: &str) -> Option<Theme> {
         not_found: read_part(slug, "404.html"),
         post: read_part(slug, "post.html")?,
         posts,
+        blocks,
         header: read_part(slug, "header.html").unwrap_or_default(),
         footer: read_part(slug, "footer.html").unwrap_or_default(),
         has_css: !css.is_empty(),
@@ -268,6 +282,8 @@ pub(super) struct Theme {
     pub(super) not_found: Option<String>,
     pub(super) post: String,
     pub(super) posts: HashMap<String, String>,
+    /// `block-<type>.html` partials used to render `blocks` field content.
+    pub(super) blocks: HashMap<String, String>,
     pub(super) header: String,
     pub(super) footer: String,
     has_css: bool,
@@ -444,6 +460,223 @@ fn fill(
     }
     output.push_str(rest);
     output
+}
+
+/// Fills a `block-<type>.html` partial with one block's values. Every token is
+/// escaped except `{{html}}`, which holds sanitized rich text.
+fn fill_block(template: &str, block: &serde_json::Map<String, serde_json::Value>) -> String {
+    const CLOSE: &str = "{{/each}}";
+    let mut output = String::new();
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        output.push_str(&rest[..start]);
+        let Some(end) = rest[start + 2..].find("}}") else {
+            output.push_str(&rest[start..]);
+            return output;
+        };
+        let token = rest[start + 2..start + 2 + end].trim();
+        let after = &rest[start + 2 + end + 2..];
+        if let Some(key) = token.strip_prefix("#each ") {
+            if let Some(close_at) = after.find(CLOSE) {
+                if let Some(items) = block.get(key.trim()).and_then(|value| value.as_array()) {
+                    for item in items {
+                        if let Some(object) = item.as_object() {
+                            output.push_str(&fill_block(&after[..close_at], object));
+                        }
+                    }
+                }
+                rest = &after[close_at + CLOSE.len()..];
+            } else {
+                rest = after;
+            }
+            continue;
+        }
+        let (key, raw) = match token.split_once(':') {
+            Some((key, "raw")) => (key.trim(), true),
+            _ => (token, token == "html"),
+        };
+        let value = block
+            .get(key)
+            .and_then(|value| value.as_str())
+            .unwrap_or_default();
+        if raw {
+            output.push_str(value);
+        } else {
+            output.push_str(&web::escape(value));
+        }
+        rest = after;
+    }
+    output.push_str(rest);
+    output
+}
+
+/// Built-in HTML for a block when the theme has no `block-<type>.html` partial.
+fn default_block(block: &serde_json::Map<String, serde_json::Value>) -> String {
+    let text = |key: &str| {
+        block
+            .get(key)
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+    };
+    match text("type") {
+        "heading" => {
+            let level = match text("level") {
+                "h3" => "h3",
+                "h4" => "h4",
+                _ => "h2",
+            };
+            format!("<{level}>{}</{level}>", web::escape(text("text")))
+        }
+        "text" => text("html").to_owned(),
+        "image" => {
+            let url = text("url");
+            if url.is_empty() {
+                return String::new();
+            }
+            let caption = text("caption");
+            let caption = if caption.is_empty() {
+                String::new()
+            } else {
+                format!("<figcaption>{}</figcaption>", web::escape(caption))
+            };
+            format!(
+                r#"<figure class="block-image"><img src="{}" alt="{}">{caption}</figure>"#,
+                web::escape(url),
+                web::escape(text("alt"))
+            )
+        }
+        "quote" => {
+            let cite = text("cite");
+            let cite = if cite.is_empty() {
+                String::new()
+            } else {
+                format!("<cite>{}</cite>", web::escape(cite))
+            };
+            format!(
+                "<blockquote><p>{}</p>{cite}</blockquote>",
+                web::escape(text("text"))
+            )
+        }
+        "button" => {
+            let url = text("url");
+            if url.is_empty() {
+                return String::new();
+            }
+            format!(
+                r#"<p class="block-button"><a href="{}">{}</a></p>"#,
+                web::escape(url),
+                web::escape(text("label"))
+            )
+        }
+        "divider" => "<hr>".into(),
+        _ => String::new(),
+    }
+}
+
+/// Renders a `blocks` field's stored JSON array to HTML for `{{field:key}}`.
+/// Each block uses the theme's `block-<type>.html` partial, or a built-in
+/// default when the theme does not define one.
+pub(super) fn render_blocks(data: &str, templates: &HashMap<String, String>) -> String {
+    let Ok(blocks) = serde_json::from_str::<Vec<serde_json::Map<String, serde_json::Value>>>(data)
+    else {
+        return String::new();
+    };
+    blocks
+        .iter()
+        .map(
+            |block| match block.get("type").and_then(|kind| kind.as_str()) {
+                Some(kind) => templates
+                    .get(kind)
+                    .map(|template| fill_block(template, block))
+                    .unwrap_or_else(|| default_block(block)),
+                None => String::new(),
+            },
+        )
+        .collect()
+}
+
+/// Plain-text summary of a `blocks` field for contexts without theme output.
+pub(super) fn blocks_plain_text(data: &str) -> String {
+    let Ok(blocks) = serde_json::from_str::<Vec<serde_json::Map<String, serde_json::Value>>>(data)
+    else {
+        return String::new();
+    };
+    blocks
+        .iter()
+        .filter_map(
+            |block| match block.get("type").and_then(|kind| kind.as_str())? {
+                "text" => block.get("html").and_then(|v| v.as_str()).map(|html| {
+                    let mut text = String::with_capacity(html.len());
+                    let mut tag = false;
+                    for c in html.chars() {
+                        match c {
+                            '<' => tag = true,
+                            '>' => tag = false,
+                            _ if !tag => text.push(c),
+                            _ => {}
+                        }
+                    }
+                    text.trim().to_owned()
+                }),
+                "heading" | "quote" => block
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned),
+                "button" => block
+                    .get("label")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned),
+                "image" | "divider" => None,
+                _ => {
+                    let textual = |value: &str| {
+                        !(value.starts_with("/uploads/")
+                            || value.starts_with("http://")
+                            || value.starts_with("https://"))
+                    };
+                    let text = block
+                        .iter()
+                        .filter(|(key, _)| key.as_str() != "type")
+                        .filter_map(|(_, value)| match value {
+                            serde_json::Value::String(value) if textual(value) => {
+                                Some(value.clone())
+                            }
+                            serde_json::Value::Array(items) => Some(
+                                items
+                                    .iter()
+                                    .filter_map(|item| {
+                                        item.as_object().map(|object| {
+                                            object
+                                                .values()
+                                                .filter_map(|value| value.as_str())
+                                                .filter(|value| textual(value))
+                                                .collect::<Vec<_>>()
+                                                .join(" ")
+                                        })
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join(" "),
+                            ),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let mut plain = String::with_capacity(text.len());
+                    let mut tag = false;
+                    for c in text.chars() {
+                        match c {
+                            '<' => tag = true,
+                            '>' => tag = false,
+                            _ if !tag => plain.push(c),
+                            _ => {}
+                        }
+                    }
+                    Some(plain)
+                }
+            },
+        )
+        .filter(|text| !text.trim().is_empty())
+        .collect::<Vec<String>>()
+        .join(" ")
 }
 
 /// Renders the optional `404.html` part like a page, without entry fields.
@@ -804,11 +1037,19 @@ async fn show(
             r#"<li class="content-field-row"><code>{file}</code><span class="theme-file-status installed">Installed</span></li>"#
         ));
     }
+    let mut block_partials: Vec<&String> = theme.blocks.keys().collect();
+    block_partials.sort();
+    for block in block_partials {
+        let file = format!("block-{block}.html");
+        files.push_str(&format!(
+            r#"<li class="content-field-row"><code>{file}</code><span class="theme-file-status installed">Installed</span></li>"#
+        ));
+    }
     let path = web::escape(&theme_dir(&slug).display().to_string());
     let body = format!(
         r#"<section class="dashboard menu-overview">
 <div class="menu-overview-heading"><div><p class="eyebrow">THEME</p><h1>{name}{badge}</h1><p class="menu-overview-description"><code>{path}</code></p></div><div class="menu-overview-actions"><a class="collection-secondary-action" href="/ord-manage/customizer">Customizer</a>{activate}</div></div>{notice}
-<div class="menu-overview-layout"><div class="menu-editor-main"><section class="card"><h2>Files</h2><ul class="content-fields">{files}</ul><p class="field-hint mt-4">Edit these files on disk to change the theme. Use <code>post-collection-slug.html</code> to give one collection its own entry template; <code>post.html</code> remains the fallback. Templates support <code>{{{{title}}}}</code>, <code>{{{{site_title}}}}</code>, <code>{{{{content}}}}</code>, <code>{{{{header}}}}</code>, <code>{{{{footer}}}}</code>, <code>{{{{stylesheet}}}}</code>, <code>{{{{language}}}}</code>, <code>{{{{slug}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{domain}}}}</code>, <code>{{{{robots}}}}</code>, and <code>{{{{field:key}}}}</code>. Render menus with <code>{{{{menu:slug}}}}</code>, loop sibling published entries with <code>{{{{#each entries}}}}…{{{{/each}}}}</code>, or a collection with <code>{{{{#each collection:slug}}}}…{{{{/each}}}}</code>. Add <code>sort:title</code> or <code>limit:3</code> inside the opening tag to sort or shorten the list. Rich text fields render their saved HTML through <code>{{{{field:key}}}}</code>. Site values from the <a href="/ord-manage/customizer">Customizer</a> render with <code>{{{{site:key}}}}</code>, such as <code>{{{{site:logo}}}}</code>.</p>{used_by}</section></div>
+<div class="menu-overview-layout"><div class="menu-editor-main"><section class="card"><h2>Files</h2><ul class="content-fields">{files}</ul><p class="field-hint mt-4">Edit these files on disk to change the theme. Use <code>post-collection-slug.html</code> to give one collection its own entry template; <code>post.html</code> remains the fallback. Use <code>block-text.html</code>, <code>block-heading.html</code>, <code>block-image.html</code>, <code>block-quote.html</code>, <code>block-button.html</code>, or <code>block-divider.html</code> to style each Content blocks type; their values fill <code>{{{{type}}}}</code>, <code>{{{{text}}}}</code>, <code>{{{{html}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{alt}}}}</code>, <code>{{{{caption}}}}</code>, <code>{{{{cite}}}}</code>, <code>{{{{label}}}}</code>, and <code>{{{{level}}}}</code>. A field's custom block types render with <code>block-&lt;your-slug&gt;.html</code>; its fields fill <code>{{{{key}}}}</code> tokens (<code>{{{{key:raw}}}}</code> renders a value unescaped, for sanitized rich text) and repeater fields loop with <code>{{{{#each key}}}}…{{{{/each}}}}</code>. Templates support <code>{{{{title}}}}</code>, <code>{{{{site_title}}}}</code>, <code>{{{{content}}}}</code>, <code>{{{{header}}}}</code>, <code>{{{{footer}}}}</code>, <code>{{{{stylesheet}}}}</code>, <code>{{{{language}}}}</code>, <code>{{{{slug}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{domain}}}}</code>, <code>{{{{robots}}}}</code>, and <code>{{{{field:key}}}}</code>. Render menus with <code>{{{{menu:slug}}}}</code>, loop sibling published entries with <code>{{{{#each entries}}}}…{{{{/each}}}}</code>, or a collection with <code>{{{{#each collection:slug}}}}…{{{{/each}}}}</code>. Add <code>sort:title</code> or <code>limit:3</code> inside the opening tag to sort or shorten the list. Rich text fields render their saved HTML through <code>{{{{field:key}}}}</code>. Site values from the <a href="/ord-manage/customizer">Customizer</a> render with <code>{{{{site:key}}}}</code>, such as <code>{{{{site:logo}}}}</code>.</p>{used_by}</section></div>
 <aside class="card menu-overview-theme" aria-labelledby="theme-rename-heading"><span class="menu-overview-theme-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg></span><h2 id="theme-rename-heading">Rename theme</h2><p>Shown in the theme list. Saved as the “Theme Name” header in <code>style.css</code>.</p><form method="post" action="/ord-manage/themes/{slug_escaped}/rename">{hidden}<label for="theme-name">Name</label><input id="theme-name" name="name" value="{name}" maxlength="80" required><button class="site-action mt-4" type="submit">Rename theme</button></form></aside></div></section>"#
     );
     Ok(page(&state, &headers, &ctx, "Theme", &body, StatusCode::OK).await)
@@ -938,6 +1179,7 @@ mod tests {
             page: "<html>{{stylesheet}}<body>{{header}}{{content}}{{footer}}</body></html>".into(),
             post: "<article><h1>{{title}}</h1>{{content}}<p>{{field:intro}}</p></article>".into(),
             posts: HashMap::new(),
+            blocks: HashMap::new(),
             header: "<header>{{site_title}}<img src=\"{{site:logo}}\">{{site:missing}}</header>"
                 .into(),
             footer: "<footer>f</footer>".into(),
@@ -1003,6 +1245,7 @@ mod tests {
             page: "{{content}}".into(),
             post: "{{content}}<ul>{{#each entries}}<li><a href=\"{{url}}\">{{title}}</a> {{field:intro}}{{site:tagline}}</li>{{/each}}</ul>".into(),
             posts: HashMap::new(),
+            blocks: HashMap::new(),
             header: String::new(),
             footer: String::new(),
             has_css: false,
@@ -1096,6 +1339,7 @@ mod tests {
                 "custom".into(),
                 "{{#each collection:custom}}{{title}}{{/each}}".into(),
             )]),
+            blocks: HashMap::new(),
             header: "{{ #each collection:categories }}{{title}}{{/each}}".into(),
             footer: "{{#each entries}}{{title}}{{/each}}".into(),
             has_css: false,
@@ -1142,6 +1386,7 @@ mod tests {
                 ("companies".into(), "Company {{title}}".into()),
                 ("posts".into(), "Post {{field:intro}}".into()),
             ]),
+            blocks: HashMap::new(),
             header: String::new(),
             footer: String::new(),
             has_css: false,
@@ -1169,6 +1414,30 @@ mod tests {
             );
             assert_eq!(html, expected);
         }
+    }
+
+    #[test]
+    fn blocks_render_with_theme_partials_or_defaults() {
+        let data = r#"[{"type":"heading","level":"h3","text":"Welkom"},{"type":"text","html":"<p>Body</p>"},{"type":"quote","text":"Mooi","cite":"Sanne"},{"type":"image","url":"/uploads/k/foto.jpg","alt":"Foto"},{"type":"divider"},{"type":"unknown"}]"#;
+        let defaults = render_blocks(data, &HashMap::new());
+        assert!(defaults.contains("<h3>Welkom</h3>"));
+        assert!(defaults.contains("<p>Body</p>"));
+        assert!(defaults.contains("<blockquote><p>Mooi</p><cite>Sanne</cite></blockquote>"));
+        assert!(defaults.contains(r#"<img src="/uploads/k/foto.jpg" alt="Foto">"#));
+        assert!(defaults.contains("<hr>"));
+        let themed = render_blocks(
+            data,
+            &HashMap::from([(
+                "heading".into(),
+                "<header class=\"x\">{{text}} ({{level}})</header>".into(),
+            )]),
+        );
+        assert!(themed.contains("<header class=\"x\">Welkom (h3)</header>"));
+        assert!(!themed.contains("<h3>"));
+        let escaped = render_blocks(r#"[{"type":"heading","text":"<script>"}]"#, &HashMap::new());
+        assert!(escaped.contains("&lt;script&gt;"));
+        assert_eq!(render_blocks("not json", &HashMap::new()), "");
+        assert_eq!(blocks_plain_text(data), "Welkom Body Mooi");
     }
 
     #[test]

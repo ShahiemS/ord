@@ -602,6 +602,7 @@ pub(super) async fn content_fields(pool: &MySqlPool, workspace_id: u64) -> Vec<c
                     .iter()
                     .map(|file| format!("/plugins/{}/assets/{file}", plugin.id))
                     .collect(),
+                config: String::new(),
             });
         }
     }
@@ -1230,7 +1231,15 @@ async fn settings(
         let value = saved.get(&field.key).map_or("", String::as_str);
         format!(
             "{}{}",
-            content::field_input(&field.key, &field.label, &field.kind, value, false, &media),
+            content::field_input(
+                &field.key,
+                &field.label,
+                &field.kind,
+                value,
+                false,
+                &media,
+                &[]
+            ),
             hint
         )
     };
@@ -1438,11 +1447,11 @@ async fn save_settings(
             continue;
         }
         if let Some(input) = values.get(&field.key)
-            && content::valid_field_value(&field.kind, input)
+            && content::valid_field_value(&field.kind, input, &[])
         {
             settings.insert(
                 field.key.clone(),
-                serde_json::Value::String(content::field_stored_value(&field.kind, input)),
+                serde_json::Value::String(content::field_stored_value(&field.kind, input, &[])),
             );
         }
     }

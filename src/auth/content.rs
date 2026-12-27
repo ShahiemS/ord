@@ -18,6 +18,7 @@ pub(super) const KINDS: &[(&str, &str)] = &[
     ("url", "URL"),
     ("media", "Media"),
     ("rich_text", "Rich text (WYSIWYG)"),
+    ("blocks", "Content blocks"),
 ];
 type Values = HashMap<String, String>;
 type PageResult = Result<Response, Response>;
@@ -40,6 +41,7 @@ pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
             label VARCHAR(100) CHARACTER SET utf8mb4 NOT NULL,
             field_key VARCHAR(64) CHARACTER SET ascii NOT NULL,
             kind VARCHAR(16) CHARACTER SET ascii NOT NULL,
+            config JSON NULL,
             is_required BOOLEAN NOT NULL,
             UNIQUE KEY type_field (content_type_id, field_key),
             FOREIGN KEY (content_type_id) REFERENCES content_types(id) ON DELETE CASCADE
@@ -59,6 +61,18 @@ pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
         sqlx::query(&crate::db::sql(statement))
             .execute(pool)
             .await?;
+    }
+    let exists: i64 = sqlx::query_scalar(&crate::db::sql("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?"))
+        .bind(crate::db::table("content_fields"))
+        .bind("config")
+        .fetch_one(pool)
+        .await?;
+    if exists == 0 {
+        sqlx::query(&crate::db::sql(
+            "ALTER TABLE content_fields ADD COLUMN config JSON NULL",
+        ))
+        .execute(pool)
+        .await?;
     }
     Ok(())
 }
@@ -80,6 +94,14 @@ pub(super) fn routes() -> Router<AppState> {
             get(confirm_delete_collection).post(delete_collection),
         )
         .route("/ord-manage/content-types/{id}/fields", post(add_field))
+        .route(
+            "/ord-manage/content-types/{id}/fields/{key}",
+            get(field_settings).post(save_field),
+        )
+        .route(
+            "/ord-manage/content-types/{id}/fields/{key}/delete",
+            get(confirm_delete_field).post(delete_field),
+        )
         .route(
             "/ord-manage/content-types/{id}/permalink",
             post(save_permalink),
@@ -463,17 +485,19 @@ pub(super) struct Field {
     /// Asset URLs declared by the plugin (`editor_assets`) to load on the
     /// entry editor; empty for collection fields.
     pub(super) editor_assets: Vec<String>,
+    /// JSON config for `blocks` fields: custom block definitions.
+    pub(super) config: String,
 }
 
 async fn fields<'a>(
     executor: impl sqlx::Executor<'a, Database = sqlx::MySql>,
     id: u64,
 ) -> Result<Vec<Field>, Response> {
-    Ok(database(sqlx::query(&crate::db::sql("SELECT label, field_key, kind, is_required FROM content_fields WHERE content_type_id = ? ORDER BY id"))
+    Ok(database(sqlx::query(&crate::db::sql("SELECT label, field_key, kind, COALESCE(CAST(config AS CHAR), '') AS config, is_required FROM content_fields WHERE content_type_id = ? ORDER BY id"))
         .bind(id).fetch_all(executor).await)?.into_iter().map(|row| Field {
             label: row.get("label"), key: row.get("field_key"), kind: row.get("kind"), required: row.get::<i8, _>("is_required") != 0,
             group: String::new(), section: String::new(), hint: String::new(), preview: String::new(),
-            editor_assets: Vec::new(),
+            editor_assets: Vec::new(), config: row.get("config"),
         }).collect())
 }
 
@@ -492,8 +516,14 @@ async fn collection(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<u64>,
+    Query(query): Query<Values>,
 ) -> PageResult {
     let ctx = context(&state, &headers).await?;
+    let notice = if value(&query, "deleted") == "1" {
+        r#"<p class="message success" role="status">Field deleted.</p>"#
+    } else {
+        ""
+    };
     let item = load_collection(&state.pool, ctx.workspace_id, id).await?;
     let definitions = fields(&state.pool, id).await?;
     let field_count = definitions.len();
@@ -525,7 +555,7 @@ async fn collection(
             "Optional"
         };
         rows.push_str(&format!(
-            r#"<li class="collection-field"><div class="collection-field-name"><strong>{label}</strong><code>{key}</code></div><span class="collection-field-kind">{kind}</span><span class="collection-field-required">{required}</span></li>"#
+            r#"<li class="collection-field"><div class="collection-field-name"><strong>{label}</strong><code>{key}</code></div><span class="collection-field-kind">{kind}</span><span class="collection-field-required">{required}</span><a class="collection-icon-delete" href="/ord-manage/content-types/{id}/fields/{key}" aria-label="Field settings: {label}" title="Field settings"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg></a></li>"#
         ));
     }
     if rows.is_empty() {
@@ -557,6 +587,7 @@ async fn collection(
 <div class="collection-form-field"><label for="field-label">Field label</label><input id="field-label" name="label" maxlength="100" placeholder="e.g. Cover image" required></div>
 <div class="collection-form-field"><label for="field-key">Field key</label><input class="collection-code-input" id="field-key" name="key" maxlength="64" pattern="[a-z][a-z0-9_]*" placeholder="Generated from label" aria-describedby="field-key-hint"><p class="field-hint" id="field-key-hint">Generated automatically from the label. You can edit it if needed.</p></div>
 <div class="collection-form-field"><label for="field-kind">Field type</label><select class="site-select" id="field-kind" name="kind">{options}</select></div>
+<div class="collection-form-field" data-blocks-config hidden><label for="field-blocks-config">Block definitions</label><textarea class="content-textarea collection-code-input" id="field-blocks-config" name="blocks_config" rows="10" spellcheck="false" aria-describedby="field-blocks-config-hint"></textarea><p class="field-hint" id="field-blocks-config-hint">Optional JSON object with a <code>"blocks"</code> array of custom block types, e.g. <code>{{"blocks":[{{"type":"cta-banner","label":"CTA banner","fields":[{{"key":"heading","label":"Heading","kind":"text"}},{{"key":"links","label":"Links","kind":"repeater","fields":[{{"key":"label","label":"Label","kind":"text"}},{{"key":"url","label":"URL","kind":"url"}}]}}]}}]}}</code>. Field kinds: text, long_text, number, url, boolean, media, rich_text, repeater.</p></div>
 <label class="content-checkbox collection-required-choice"><input type="checkbox" name="required" value="true"><span>Required field<small>An entry must include a value.</small></span></label>
 <button class="primary" type="submit"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add field</button></form></section>"#
         )
@@ -568,7 +599,7 @@ async fn collection(
     let body = format!(
         r#"<section class="collection-settings">
 <header class="collection-settings-heading"><div><p class="eyebrow">COLLECTION SETTINGS</p><h1>{name}</h1><p class="content-description">{description}</p><div class="collection-meta"><code>{slug}</code><span>{count} entries</span></div></div><div class="collection-heading-actions"><a class="collection-secondary-action" href="/ord-manage/content-types/{id}/entries">Manage entries</a><a class="collection-secondary-action collection-danger" href="/ord-manage/content-types/{id}/delete">Delete</a><a class="site-action" href="/ord-manage/content-types/{id}/entries/new"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add entry</a></div></header>
-<div class="collection-settings-layout"><section class="card collection-fields-card" aria-labelledby="collection-fields-heading"><div class="collection-fields-heading"><div><h2 id="collection-fields-heading">Custom fields <span class="collection-field-count">{field_count} / 32</span></h2><p>The building blocks of every entry in this collection.</p></div></div><div class="collection-built-in"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg><p><strong>Title &amp; status are included.</strong> Add fields for everything else your content needs.</p></div><ul class="collection-field-list">{rows}</ul><p class="collection-fields-note">Fields can be added at any time, even after entries exist.</p></section><aside class="collection-settings-sidebar" aria-label="Collection settings">{collection_settings}{builder}{permalink_settings}</aside></div></section><script src="/assets/content.js" defer></script>"#
+{notice}<div class="collection-settings-layout"><section class="card collection-fields-card" aria-labelledby="collection-fields-heading"><div class="collection-fields-heading"><div><h2 id="collection-fields-heading">Custom fields <span class="collection-field-count">{field_count} / 32</span></h2><p>The building blocks of every entry in this collection.</p></div></div><div class="collection-built-in"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg><p><strong>Title &amp; status are included.</strong> Add fields for everything else your content needs.</p></div><ul class="collection-field-list">{rows}</ul><p class="collection-fields-note">Fields can be added at any time, even after entries exist.</p></section><aside class="collection-settings-sidebar" aria-label="Collection settings">{collection_settings}{builder}{permalink_settings}</aside></div></section><script src="/assets/content.js" defer></script>"#
     );
     Ok(page(
         &state,
@@ -763,6 +794,15 @@ async fn add_field(
         key => key,
     };
     let kind = value(&values, "kind");
+    let config = if kind == "blocks" {
+        let config = value(&values, "blocks_config").trim();
+        if let Err(message) = parse_blocks_config(config) {
+            return Err(failure(StatusCode::BAD_REQUEST, message));
+        }
+        config
+    } else {
+        ""
+    };
     if !valid_label(label, 100)
         || !valid_key(key, b'_')
         || !KINDS.iter().any(|(code, _)| *code == kind)
@@ -797,8 +837,8 @@ async fn add_field(
             "This collection has reached the limit of 32 custom fields.",
         ));
     }
-    let result = sqlx::query(&crate::db::sql("INSERT INTO content_fields (content_type_id, label, field_key, kind, is_required) VALUES (?, ?, ?, ?, ?)"))
-        .bind(id).bind(label).bind(key).bind(kind).bind(value(&values, "required") == "true").execute(&mut *tx).await;
+    let result = sqlx::query(&crate::db::sql("INSERT INTO content_fields (content_type_id, label, field_key, kind, config, is_required) VALUES (?, ?, ?, ?, ?, ?)"))
+        .bind(id).bind(label).bind(key).bind(kind).bind(config).bind(value(&values, "required") == "true").execute(&mut *tx).await;
     if result.as_ref().err().is_some_and(|error| {
         error
             .as_database_error()
@@ -814,6 +854,203 @@ async fn add_field(
     Ok(web::redirect(
         &headers,
         &format!("/ord-manage/content-types/{id}"),
+    ))
+}
+
+/// Settings for one collection field: label, required flag, and `blocks`
+/// config. The field key and kind cannot change once created.
+async fn field_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, key)): Path<(u64, String)>,
+    Query(query): Query<Values>,
+) -> PageResult {
+    let ctx = context(&state, &headers).await?;
+    let item = load_collection(&state.pool, ctx.workspace_id, id).await?;
+    let Some(field) = fields(&state.pool, id)
+        .await?
+        .into_iter()
+        .find(|f| f.key == key)
+    else {
+        return Err(failure(StatusCode::NOT_FOUND, "This field does not exist."));
+    };
+    let kind_label = KINDS
+        .iter()
+        .find(|(code, _)| *code == field.kind)
+        .map_or("Unknown", |(_, label)| *label);
+    let label = web::escape(&field.label);
+    let escaped_key = web::escape(&field.key);
+    let checked = if field.required { " checked" } else { "" };
+    let notice = if value(&query, "saved") == "1" {
+        r#"<p class="message success" role="status">Field saved.</p>"#
+    } else {
+        ""
+    };
+    let config_input = if field.kind == "blocks" {
+        let config = web::escape(&field.config);
+        format!(
+            r#"<div class="collection-form-field" data-blocks-config><label for="field-blocks-config">Block definitions</label><textarea class="content-textarea collection-code-input" id="field-blocks-config" name="blocks_config" rows="12" spellcheck="false" aria-describedby="field-blocks-config-hint">{config}</textarea><p class="field-hint" id="field-blocks-config-hint">Optional JSON object with a <code>"blocks"</code> array of custom block types, e.g. <code>{{"blocks":[{{"type":"cta-banner","label":"CTA banner","fields":[{{"key":"heading","label":"Heading","kind":"text"}},{{"key":"links","label":"Links","kind":"repeater","fields":[{{"key":"label","label":"Label","kind":"text"}},{{"key":"url","label":"URL","kind":"url"}}]}}]}}]}}</code>. Field kinds: text, long_text, number, url, boolean, media, rich_text, repeater.</p></div>"#
+        )
+    } else {
+        String::new()
+    };
+    let csrf = hidden(&state, &headers, &ctx);
+    let name = web::escape(&item.name);
+    let body = format!(
+        r#"<section class="collection-settings"><header class="collection-settings-heading"><div><p class="eyebrow">FIELD SETTINGS</p><h1>{label}</h1><p class="content-description">{name} / <code>{escaped_key}</code> / {kind_label}</p></div><div class="collection-heading-actions"><a class="collection-secondary-action" href="/ord-manage/content-types/{id}">Back to collection</a><a class="collection-secondary-action collection-danger" href="/ord-manage/content-types/{id}/fields/{escaped_key}/delete">Delete field</a></div></header>
+<section class="card collection-settings-panel" aria-labelledby="field-settings-heading"><div class="collection-panel-heading"><div><h2 id="field-settings-heading">Field settings</h2></div></div>{notice}
+<form method="post" action="/ord-manage/content-types/{id}/fields/{escaped_key}">{csrf}
+<div class="collection-form-field"><label for="field-label">Field label</label><input id="field-label" name="label" maxlength="100" value="{label}" required></div>
+{config_input}
+<label class="content-checkbox collection-required-choice"><input type="checkbox" name="required" value="true"{checked}><span>Required field<small>An entry must include a value.</small></span></label>
+<button class="primary" type="submit">Save field</button></form></section><script src="/assets/content.js" defer></script></section>"#
+    );
+    Ok(page(
+        &state,
+        &headers,
+        &ctx,
+        "Field settings",
+        &body,
+        None,
+        StatusCode::OK,
+    )
+    .await)
+}
+
+async fn save_field(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, key)): Path<(u64, String)>,
+    Form(values): Form<Values>,
+) -> PageResult {
+    let ctx = context(&state, &headers).await?;
+    verify(&state, &headers, &ctx, &values)?;
+    load_collection(&state.pool, ctx.workspace_id, id).await?;
+    let Some(field) = fields(&state.pool, id)
+        .await?
+        .into_iter()
+        .find(|f| f.key == key)
+    else {
+        return Err(failure(StatusCode::NOT_FOUND, "This field does not exist."));
+    };
+    let label = value(&values, "label").trim();
+    if !valid_label(label, 100) || !matches!(value(&values, "required"), "" | "true") {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "Provide a valid field label.",
+        ));
+    }
+    let config = if field.kind == "blocks" {
+        let config = value(&values, "blocks_config").trim();
+        if let Err(message) = parse_blocks_config(config) {
+            return Err(failure(StatusCode::BAD_REQUEST, message));
+        }
+        config
+    } else {
+        &field.config
+    };
+    database(
+        sqlx::query(&crate::db::sql(
+            "UPDATE content_fields SET label = ?, config = ?, is_required = ? WHERE content_type_id = ? AND field_key = ?",
+        ))
+        .bind(label)
+        .bind(config)
+        .bind(value(&values, "required") == "true")
+        .bind(id)
+        .bind(&field.key)
+        .execute(&state.pool)
+        .await,
+    )?;
+    Ok(web::redirect(
+        &headers,
+        &format!("/ord-manage/content-types/{id}/fields/{key}?saved=1"),
+    ))
+}
+
+async fn confirm_delete_field(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, key)): Path<(u64, String)>,
+) -> PageResult {
+    let ctx = context(&state, &headers).await?;
+    let item = load_collection(&state.pool, ctx.workspace_id, id).await?;
+    let Some(field) = fields(&state.pool, id)
+        .await?
+        .into_iter()
+        .find(|f| f.key == key)
+    else {
+        return Err(failure(StatusCode::NOT_FOUND, "This field does not exist."));
+    };
+    let label = web::escape(&field.label);
+    let name = web::escape(&item.name);
+    let body = format!(
+        r#"<section class="w-full"><nav class="entry-breadcrumbs" aria-label="Breadcrumb"><ol><li><a href="/ord-manage/">Dashboard</a></li><li><a href="/ord-manage/content-types">Content types</a></li><li><a href="/ord-manage/content-types/{id}">{name}</a></li><li aria-current="page">Delete field</li></ol></nav><section class="card"><h1>Delete field?</h1><p class="intro">Permanently delete <strong>{label}</strong>? Entries in this collection lose the content saved in this field. This cannot be undone.</p><form method="post" action="/ord-manage/content-types/{id}/fields/{key}/delete">{hidden}<input type="hidden" name="confirm" value="delete"><div class="content-actions"><button class="entry-delete-confirm" type="submit">Delete permanently</button><a href="/ord-manage/content-types/{id}/fields/{key}">Cancel</a></div></form></section></section>"#,
+        hidden = hidden(&state, &headers, &ctx),
+    );
+    Ok(page(
+        &state,
+        &headers,
+        &ctx,
+        "Delete field",
+        &body,
+        Some(id),
+        StatusCode::OK,
+    )
+    .await)
+}
+
+async fn delete_field(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, key)): Path<(u64, String)>,
+    Form(values): Form<Values>,
+) -> PageResult {
+    let ctx = context(&state, &headers).await?;
+    verify(&state, &headers, &ctx, &values)?;
+    load_collection(&state.pool, ctx.workspace_id, id).await?;
+    let Some(field) = fields(&state.pool, id)
+        .await?
+        .into_iter()
+        .find(|f| f.key == key)
+    else {
+        return Err(failure(StatusCode::NOT_FOUND, "This field does not exist."));
+    };
+    if value(&values, "confirm") != "delete"
+        || values
+            .keys()
+            .any(|key| !["csrf", "workspace_id", "confirm"].contains(&key.as_str()))
+    {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "Confirm deletion before deleting this field.",
+        ));
+    }
+    let mut tx = database(state.pool.begin().await)?;
+    let result = database(
+        sqlx::query(&crate::db::sql(
+            "DELETE FROM content_fields WHERE content_type_id = ? AND field_key = ?",
+        ))
+        .bind(id)
+        .bind(&field.key)
+        .execute(&mut *tx)
+        .await,
+    )?;
+    if result.rows_affected() == 0 {
+        return Err(failure(StatusCode::NOT_FOUND, "This field does not exist."));
+    }
+    database(
+        sqlx::query(&crate::db::sql(
+            "UPDATE content_entries SET data = JSON_REMOVE(data, ?) WHERE content_type_id = ?",
+        ))
+        .bind(format!("$.{}", field.key))
+        .bind(id)
+        .execute(&mut *tx)
+        .await,
+    )?;
+    database(tx.commit().await)?;
+    Ok(web::redirect(
+        &headers,
+        &format!("/ord-manage/content-types/{id}?deleted=1"),
     ))
 }
 
@@ -999,20 +1236,32 @@ fn validate_entry(
             input != "true"
         } else if field.kind == "rich_text" {
             ammonia::clean_text(input).trim().is_empty()
+        } else if field.kind == "blocks" {
+            serde_json::from_str::<Vec<serde_json::Value>>(input)
+                .map(|blocks| blocks.is_empty())
+                .unwrap_or(true)
         } else {
             input.trim().is_empty()
         };
         if field.required && missing {
             return Err(format!("{} is required.", field.label));
         }
-        let valid = valid_field_value(&field.kind, input);
+        let defs = if field.kind == "blocks" {
+            parse_blocks_config(&field.config).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let valid = valid_field_value(&field.kind, input, &defs);
         if !valid {
             return Err(format!(
                 "{} has an invalid value or exceeds its length limit.",
                 field.label
             ));
         }
-        data.insert(field.key.clone(), field_stored_value(&field.kind, input));
+        data.insert(
+            field.key.clone(),
+            field_stored_value(&field.kind, input, &defs),
+        );
     }
     Ok(data)
 }
@@ -1249,6 +1498,7 @@ fn entry_form(
                 value(values, &key),
                 field.required,
                 media,
+                &parse_blocks_config(&field.config).unwrap_or_default(),
             ));
             if !field.hint.is_empty() {
                 html.push_str(&format!(
@@ -1379,12 +1629,15 @@ fn entry_form(
     let mut html = format!(
         r#"<section class="entry-editor w-full"><nav class="entry-breadcrumbs" aria-label="Breadcrumb"><ol><li><a href="/ord-manage/">Dashboard</a></li><li><a href="/ord-manage/content-types/{id}/entries">{name}</a></li><li aria-current="page">{heading}</li></ol></nav>{message}<form class="entry-editor-layout" method="post" action="{action}">{hidden}<div class="entry-editor-main"><section class="card"><p class="eyebrow">{name}</p><h1>{heading}</h1><label for="entry-title">Entry title</label><input id="entry-title" name="title" value="{title}" maxlength="120" required><div class="entry-permalink"><span class="field-hint">Permalink</span>{path}<details id="permalink-editor" class="entry-permalink-editor"{expanded}><summary aria-label="Edit permalink" title="Edit permalink"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg></summary><label class="sr-only" for="entry-slug">Entry slug</label><div class="entry-permalink-input"><span>{prefix}</span><input id="entry-slug" name="slug" value="{slug}" maxlength="120" pattern="[a-z0-9]+(-[a-z0-9]+)*" placeholder="generated-from-title" title="Changing a saved slug changes its public URL."></div></details></div>{inputs}</section>{plugin_cards}</div><aside class="entry-publish card" aria-labelledby="publishing-heading"><h2 id="publishing-heading">Publishing</h2><fieldset class="entry-status"><legend>Status</legend><div class="entry-status-options"><label class="entry-status-choice" data-status="draft"><input class="sr-only" type="radio" name="status" value="draft"{draft}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></svg><span>Draft</span></label><label class="entry-status-choice" data-status="published"><input class="sr-only" type="radio" name="status" value="published"{published}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg><span>Published</span></label></div></fieldset><p class="field-hint">Published entries are public only when the collection has a permalink pattern enabled.</p><button class="primary" type="submit">Save</button>{links}{delete_link}</aside></form></section>"#
     );
-    if definitions.iter().any(|field| field.kind == "media") {
+    if definitions
+        .iter()
+        .any(|field| matches!(field.kind.as_str(), "media" | "blocks"))
+    {
         html.push_str(media_picker_dialog());
     }
     if definitions
         .iter()
-        .any(|field| matches!(field.kind.as_str(), "media" | "rich_text"))
+        .any(|field| matches!(field.kind.as_str(), "media" | "rich_text" | "blocks"))
     {
         html.push_str(r#"<script src="/assets/content.js" defer></script>"#);
     }
@@ -1398,6 +1651,7 @@ pub(super) fn field_input(
     raw: &str,
     required_field: bool,
     media: &[(String, String)],
+    defs: &[BlockDef],
 ) -> String {
     let input = web::escape(raw);
     let label = web::escape(label);
@@ -1416,7 +1670,19 @@ pub(super) fn field_input(
             r#"<label for="{key}">{label} ({hint})</label><textarea class="content-textarea" id="{key}" name="{key}" maxlength="10000" rows="8"{required}>{input}</textarea>"#
         ),
         "rich_text" => format!(
-            r#"<p class="content-media-label" id="{key}-label">{label} <span>{hint}</span></p><div class="content-rich" data-content-rich role="group" aria-labelledby="{key}-label"><input type="hidden" id="{key}" name="{key}" value="{input}"><div class="content-rich-toolbar" role="toolbar" aria-label="Text formatting"><button type="button" data-rich-cmd="bold" title="Bold" aria-label="Bold"><b>B</b></button><button type="button" data-rich-cmd="italic" title="Italic" aria-label="Italic"><i>I</i></button><button type="button" data-rich-cmd="underline" title="Underline" aria-label="Underline"><u>U</u></button><button type="button" data-rich-cmd="strikeThrough" title="Strikethrough" aria-label="Strikethrough"><s>S</s></button><button type="button" data-rich-cmd="h1" title="Heading 1" aria-label="Heading 1">H1</button><button type="button" data-rich-cmd="h2" title="Heading 2" aria-label="Heading 2">H2</button><button type="button" data-rich-cmd="h3" title="Heading 3" aria-label="Heading 3">H3</button><button type="button" data-rich-cmd="h4" title="Heading 4" aria-label="Heading 4">H4</button><button type="button" data-rich-cmd="h5" title="Heading 5" aria-label="Heading 5">H5</button><button type="button" data-rich-cmd="insertUnorderedList" title="Bullet list" aria-label="Bullet list">&bull;&ndash;</button><button type="button" data-rich-cmd="insertOrderedList" title="Numbered list" aria-label="Numbered list">1&ndash;</button><button type="button" data-rich-cmd="createLink" title="Insert link" aria-label="Insert link"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M10 14a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.5 1.5M14 10a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.5-1.5"/></svg></button><button type="button" data-rich-cmd="removeFormat" title="Clear formatting" aria-label="Clear formatting">Tx</button><button class="content-rich-code-toggle" type="button" data-rich-code title="View HTML source" aria-label="View HTML source">&lt;/&gt;</button></div><div class="content-rich-editor" data-content-rich-editor contenteditable="true" role="textbox" aria-multiline="true"></div><textarea class="content-rich-source" data-content-rich-source rows="10" spellcheck="false" aria-label="HTML source" hidden></textarea></div><p class="field-hint">Formatting is saved as content HTML and rendered on the public page.</p>"#,
+            r#"<p class="content-media-label" id="{key}-label">{label} <span>{hint}</span></p>{editor}<p class="field-hint">Formatting is saved as content HTML and rendered on the public page.</p>"#,
+            editor = rich_editor(
+                &format!(r#"<input type="hidden" id="{key}" name="{key}" value="{input}">"#),
+                &format!(r#" aria-labelledby="{key}-label""#),
+            ),
+        ),
+        "blocks" => format!(
+            r#"<p class="content-media-label" id="{key}-label">{label} <span>{hint}</span></p><div class="content-blocks" data-content-blocks role="group" aria-labelledby="{key}-label"><input type="hidden" id="{key}" name="{key}" value="{input}" data-content-blocks-value><div class="content-blocks-list" data-content-blocks-list></div><div class="content-blocks-add"><button type="button" class="secondary content-blocks-add-button" data-blocks-toggle aria-expanded="false"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add block</button><div class="content-blocks-menu" role="menu" hidden>{buttons}</div></div>{templates}<p class="field-hint">Build flexible layouts from ordered blocks. Your theme can style each block with a <code>block-&lt;type&gt;.html</code> template.</p></div>"#,
+            buttons = block_add_buttons(defs),
+            templates = block_templates(
+                &rich_editor(r#"<input type="hidden" data-block-field="html">"#, ""),
+                defs,
+            ),
         ),
         "media" => {
             let selected = if raw.is_empty() { " hidden" } else { "" };
@@ -1466,7 +1732,491 @@ pub(super) fn field_input(
     }
 }
 
-pub(super) fn valid_field_value(kind: &str, input: &str) -> bool {
+const RICH_TOOLBAR: &str = r#"<div class="content-rich-toolbar" role="toolbar" aria-label="Text formatting"><button type="button" data-rich-cmd="bold" title="Bold" aria-label="Bold"><b>B</b></button><button type="button" data-rich-cmd="italic" title="Italic" aria-label="Italic"><i>I</i></button><button type="button" data-rich-cmd="underline" title="Underline" aria-label="Underline"><u>U</u></button><button type="button" data-rich-cmd="strikeThrough" title="Strikethrough" aria-label="Strikethrough"><s>S</s></button><button type="button" data-rich-cmd="h1" title="Heading 1" aria-label="Heading 1">H1</button><button type="button" data-rich-cmd="h2" title="Heading 2" aria-label="Heading 2">H2</button><button type="button" data-rich-cmd="h3" title="Heading 3" aria-label="Heading 3">H3</button><button type="button" data-rich-cmd="h4" title="Heading 4" aria-label="Heading 4">H4</button><button type="button" data-rich-cmd="h5" title="Heading 5" aria-label="Heading 5">H5</button><button type="button" data-rich-cmd="insertUnorderedList" title="Bullet list" aria-label="Bullet list">&bull;&ndash;</button><button type="button" data-rich-cmd="insertOrderedList" title="Numbered list" aria-label="Numbered list">1&ndash;</button><button type="button" data-rich-cmd="createLink" title="Insert link" aria-label="Insert link"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M10 14a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.5 1.5M14 10a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.5-1.5"/></svg></button><button type="button" data-rich-cmd="removeFormat" title="Clear formatting" aria-label="Clear formatting">Tx</button><button class="content-rich-code-toggle" type="button" data-rich-code title="View HTML source" aria-label="View HTML source">&lt;/&gt;</button></div>"#;
+
+fn rich_editor(hidden_input: &str, labelledby: &str) -> String {
+    format!(
+        "<div class=\"content-rich\" data-content-rich role=\"group\"{labelledby}>{hidden_input}{RICH_TOOLBAR}<div class=\"content-rich-editor\" data-content-rich-editor contenteditable=\"true\" role=\"textbox\" aria-multiline=\"true\"></div><textarea class=\"content-rich-source\" data-content-rich-source rows=\"10\" spellcheck=\"false\" aria-label=\"HTML source\" hidden></textarea></div>"
+    )
+}
+
+/// `<template>` markup for each `blocks` field block type. Inner inputs never
+/// carry a `name`, so only the serialized JSON hidden input reaches the server.
+fn block_add_buttons(defs: &[BlockDef]) -> String {
+    let mut html = String::new();
+    if defs.is_empty() {
+        for (slug, label) in [
+            ("text", "Text"),
+            ("heading", "Heading"),
+            ("image", "Image"),
+            ("quote", "Quote"),
+            ("button", "Button"),
+            ("divider", "Divider"),
+        ] {
+            html.push_str(&format!(
+                r#"<button type="button" class="content-blocks-menu-item" role="menuitem" data-blocks-add="{slug}">{label}</button>"#
+            ));
+        }
+    }
+    for def in defs {
+        html.push_str(&format!(
+            r#"<button type="button" class="content-blocks-menu-item" role="menuitem" data-blocks-add="{}">{}</button>"#,
+            web::escape(&def.slug),
+            web::escape(&def.label)
+        ));
+    }
+    html
+}
+
+/// Editor markup for one custom sub-field. `attr` is `data-block-field` for
+/// direct block fields and `data-repeater-field` inside repeater items.
+fn sub_field_markup(field: &SubFieldDef, attr: &str) -> String {
+    let key = web::escape(&field.key);
+    let label = web::escape(&field.label);
+    let inner = match field.kind.as_str() {
+        "text" => format!(
+            r#"<label class="content-sub-label">{label}</label><input type="text" {attr}="{key}" maxlength="500">"#
+        ),
+        "long_text" => format!(
+            r#"<label class="content-sub-label">{label}</label><textarea class="content-textarea" {attr}="{key}" rows="3" maxlength="10000"></textarea>"#
+        ),
+        "number" => format!(
+            r#"<label class="content-sub-label">{label}</label><input type="number" step="any" {attr}="{key}">"#
+        ),
+        "url" => format!(
+            r#"<label class="content-sub-label">{label}</label><input type="url" {attr}="{key}" maxlength="2048" placeholder="https://">"#
+        ),
+        "boolean" => format!(
+            r#"<label class="content-checkbox"><input type="checkbox" {attr}="{key}" value="true"> {label}</label>"#
+        ),
+        "media" => format!(
+            r#"<p class="content-sub-label">{label}</p><div class="content-sub-media"><input type="hidden" {attr}="{key}"><div class="content-block-image" data-sub-image hidden><img alt=""></div><div class="content-block-image-actions"><button type="button" class="secondary" data-sub-media>Choose from library</button><button type="button" class="secondary" data-sub-clear hidden>Remove</button></div></div>"#
+        ),
+        "rich_text" => format!(
+            r#"<p class="content-sub-label">{label}</p>{}"#,
+            rich_editor(&format!(r#"<input type="hidden" {attr}="{key}">"#), "")
+        ),
+        "repeater" => {
+            let mut item = String::new();
+            for sub in &field.fields {
+                item.push_str(&sub_field_markup(sub, "data-repeater-field"));
+            }
+            format!(
+                r#"<div class="content-repeater" data-block-repeater="{key}"><p class="content-sub-label">{label}</p><div class="content-repeater-list" data-repeater-list></div><button type="button" class="secondary" data-repeater-add>Add item</button><template data-repeater-template><div class="content-repeater-item" data-repeater-item>{item}<button type="button" class="content-repeater-remove" data-repeater-remove>Remove item</button></div></template></div>"#
+            )
+        }
+        _ => return String::new(),
+    };
+    format!(r#"<div class="content-sub-field">{inner}</div>"#)
+}
+
+fn block_templates(text_editor: &str, defs: &[BlockDef]) -> String {
+    const CONTROLS: &str = r#"<span class="content-block-controls"><button type="button" data-block-move="-1" aria-label="Move block up"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M12 19V5m-5 5 5-5 5 5"/></svg></button><button type="button" data-block-move="1" aria-label="Move block down"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M12 5v14m-5-5 5 5 5-5"/></svg></button><button type="button" data-block-remove aria-label="Remove block"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></span>"#;
+    let block = |kind: &str, label: &str, body: &str| {
+        format!(
+            r#"<template data-block-template="{0}"><section class="content-block" data-content-block data-block-type="{0}"><header class="content-block-head"><strong>{1}</strong>{CONTROLS}</header>{body}</section></template>"#,
+            web::escape(kind),
+            web::escape(label),
+        )
+    };
+    let mut html = String::new();
+    html.push_str(&block("text", "Text", text_editor));
+    html.push_str(&block(
+        "heading",
+        "Heading",
+        r#"<input type="text" data-block-field="text" maxlength="500" placeholder="Heading text" aria-label="Heading text"><select class="site-select content-block-level" data-block-field="level" aria-label="Heading level"><option value="h2">Heading 2</option><option value="h3">Heading 3</option><option value="h4">Heading 4</option></select>"#,
+    ));
+    html.push_str(&block(
+        "image",
+        "Image",
+        r#"<input type="hidden" data-block-field="url"><div class="content-block-image" data-block-image hidden><img alt=""></div><div class="content-block-image-actions"><button type="button" class="secondary" data-block-media>Choose from library</button><button type="button" class="secondary" data-block-image-clear hidden>Remove image</button></div><input type="text" data-block-field="alt" maxlength="500" placeholder="Alt text" aria-label="Alt text"><input type="text" data-block-field="caption" maxlength="500" placeholder="Caption (optional)" aria-label="Caption">"#,
+    ));
+    html.push_str(&block(
+        "quote",
+        "Quote",
+        r#"<textarea class="content-textarea" data-block-field="text" rows="3" maxlength="2000" placeholder="Quote" aria-label="Quote"></textarea><input type="text" data-block-field="cite" maxlength="200" placeholder="Source (optional)" aria-label="Source">"#,
+    ));
+    html.push_str(&block(
+        "button",
+        "Button",
+        r#"<input type="text" data-block-field="label" maxlength="200" placeholder="Button label" aria-label="Button label"><input type="url" data-block-field="url" maxlength="2048" placeholder="https://" aria-label="Button URL">"#,
+    ));
+    html.push_str(&block(
+        "divider",
+        "Divider",
+        r#"<hr class="content-block-divider">"#,
+    ));
+    for def in defs {
+        let mut body = String::new();
+        for field in &def.fields {
+            body.push_str(&sub_field_markup(field, "data-block-field"));
+        }
+        html.push_str(&block(&def.slug, &def.label, &body));
+    }
+    html
+}
+
+const BUILTIN_BLOCKS: &[&str] = &["text", "heading", "image", "quote", "button", "divider"];
+const SUB_KINDS: &[&str] = &[
+    "text",
+    "long_text",
+    "number",
+    "url",
+    "boolean",
+    "media",
+    "rich_text",
+    "repeater",
+];
+
+/// A custom block type declared in a `blocks` field's `config`.
+#[derive(Clone, Debug)]
+pub(super) struct BlockDef {
+    pub(super) slug: String,
+    pub(super) label: String,
+    pub(super) fields: Vec<SubFieldDef>,
+}
+
+/// A field inside a custom block (or inside a `repeater` field's items).
+#[derive(Clone, Debug)]
+pub(super) struct SubFieldDef {
+    pub(super) key: String,
+    pub(super) label: String,
+    pub(super) kind: String,
+    pub(super) fields: Vec<SubFieldDef>,
+}
+
+fn valid_block_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.len() <= 64
+        && slug.as_bytes()[0].is_ascii_lowercase()
+        && slug
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+}
+
+fn parse_sub_fields(
+    fields: Option<&serde_json::Value>,
+    allow_repeater: bool,
+) -> Result<Vec<SubFieldDef>, &'static str> {
+    let Some(items) = fields.and_then(|fields| fields.as_array()) else {
+        return Err("Each block's \"fields\" must be an array.");
+    };
+    if items.len() > 16 {
+        return Err("Use at most 16 fields per block.");
+    }
+    let mut out = Vec::with_capacity(items.len());
+    for field in items {
+        let field = field.as_object().ok_or("Each field must be an object.")?;
+        let key = field
+            .get("key")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        let label = field
+            .get("label")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        let kind = field
+            .get("kind")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        if !valid_key(key, b'_')
+            || !valid_label(label, 100)
+            || !SUB_KINDS.contains(&kind)
+            || (!allow_repeater && kind == "repeater")
+            || out.iter().any(|f: &SubFieldDef| f.key == key)
+        {
+            return Err(
+                "Give each field a unique key, a label, and a supported kind (text, long_text, number, url, boolean, media, rich_text, repeater).",
+            );
+        }
+        let fields = if kind == "repeater" {
+            parse_sub_fields(field.get("fields"), false)?
+        } else {
+            Vec::new()
+        };
+        out.push(SubFieldDef {
+            key: key.to_owned(),
+            label: label.to_owned(),
+            kind: kind.to_owned(),
+            fields,
+        });
+    }
+    Ok(out)
+}
+
+/// Parses and validates a `blocks` field's `config` JSON into block definitions.
+/// Custom slugs may not shadow the built-in block types.
+pub(super) fn parse_blocks_config(input: &str) -> Result<Vec<BlockDef>, &'static str> {
+    if input.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    if input.len() > 10_000 {
+        return Err("The block configuration is too large (10 KB max).");
+    }
+    let value: serde_json::Value =
+        serde_json::from_str(input).map_err(|_| "Block definitions must be valid JSON.")?;
+    let blocks = value
+        .get("blocks")
+        .and_then(|blocks| blocks.as_array())
+        .ok_or("The config must be a JSON object with a \"blocks\" array.")?;
+    if blocks.len() > 16 {
+        return Err("Define at most 16 custom blocks per field.");
+    }
+    let mut out = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        let block = block.as_object().ok_or("Each block must be an object.")?;
+        let slug = block
+            .get("type")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        let label = block
+            .get("label")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        if !valid_block_slug(slug)
+            || BUILTIN_BLOCKS.contains(&slug)
+            || !valid_label(label, 100)
+            || out.iter().any(|b: &BlockDef| b.slug == slug)
+        {
+            return Err(
+                "Give each block a unique slug (lowercase letters, numbers, hyphens) that is not a built-in block name, plus a label.",
+            );
+        }
+        out.push(BlockDef {
+            slug: slug.to_owned(),
+            label: label.to_owned(),
+            fields: parse_sub_fields(block.get("fields"), true)?,
+        });
+    }
+    Ok(out)
+}
+
+fn block_str<'a>(
+    block: &'a serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Option<&'a str> {
+    block.get(key).and_then(|value| value.as_str())
+}
+
+fn valid_url(input: &str) -> bool {
+    input.is_empty()
+        || (input.len() <= 2048
+            && input.parse::<axum::http::Uri>().is_ok_and(|uri| {
+                matches!(uri.scheme_str(), Some("http" | "https"))
+                    && uri
+                        .authority()
+                        .is_some_and(|authority| !authority.host().is_empty())
+            }))
+}
+
+/// Validates one scalar sub-field value against its declared kind.
+fn valid_sub_scalar(kind: &str, input: &str) -> bool {
+    match kind {
+        "text" => input.chars().count() <= 500 && !input.chars().any(char::is_control),
+        "long_text" | "rich_text" => {
+            input.len() <= if kind == "long_text" { 10000 } else { 20000 }
+                && !input
+                    .chars()
+                    .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        }
+        "number" => input.is_empty() || input.parse::<f64>().is_ok_and(f64::is_finite),
+        "url" => valid_url(input),
+        "boolean" => matches!(input, "" | "true"),
+        "media" => input.is_empty() || (input.len() <= 2048 && input.starts_with("/uploads/")),
+        _ => false,
+    }
+}
+
+/// Validates one sub-field value; repeaters hold an array of objects.
+fn valid_sub_value(def: &SubFieldDef, value: &serde_json::Value) -> bool {
+    if def.kind == "repeater" {
+        let Some(items) = value.as_array() else {
+            return false;
+        };
+        return items.len() <= 64
+            && items.iter().all(|item| {
+                let Some(object) = item.as_object() else {
+                    return false;
+                };
+                object.iter().all(|(key, value)| {
+                    def.fields.iter().any(|f| {
+                        f.key == *key
+                            && value
+                                .as_str()
+                                .is_some_and(|input| valid_sub_scalar(&f.kind, input))
+                    })
+                })
+            });
+    }
+    value
+        .as_str()
+        .is_some_and(|input| valid_sub_scalar(&def.kind, input))
+}
+
+fn valid_custom_block(block: &serde_json::Map<String, serde_json::Value>, def: &BlockDef) -> bool {
+    block.iter().all(|(key, value)| {
+        key == "type"
+            || def
+                .fields
+                .iter()
+                .any(|field| field.key == *key && valid_sub_value(field, value))
+    })
+}
+
+fn valid_block(block: &serde_json::Map<String, serde_json::Value>, defs: &[BlockDef]) -> bool {
+    if !block
+        .values()
+        .all(|value| value.is_string() || value.is_array())
+    {
+        return false;
+    }
+    let Some(kind) = block_str(block, "type") else {
+        return false;
+    };
+    let keys_ok = |allowed: &[&str]| block.keys().all(|key| allowed.contains(&key.as_str()));
+    let text_ok = |key: &str, max: usize| {
+        block_str(block, key)
+            .is_none_or(|text| text.chars().count() <= max && !text.chars().any(char::is_control))
+    };
+    match kind {
+        "heading" => {
+            keys_ok(&["type", "level", "text"])
+                && text_ok("text", 500)
+                && matches!(
+                    block_str(block, "level"),
+                    None | Some("h2") | Some("h3") | Some("h4")
+                )
+        }
+        "text" => {
+            keys_ok(&["type", "html"])
+                && block_str(block, "html").is_none_or(|html| {
+                    html.len() <= 20000
+                        && !html
+                            .chars()
+                            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+                })
+        }
+        "image" => {
+            keys_ok(&["type", "url", "alt", "caption"])
+                && block_str(block, "url").is_none_or(|url| {
+                    url.is_empty() || (url.len() <= 2048 && url.starts_with("/uploads/"))
+                })
+                && text_ok("alt", 500)
+                && text_ok("caption", 500)
+        }
+        "quote" => {
+            keys_ok(&["type", "text", "cite"]) && text_ok("text", 2000) && text_ok("cite", 200)
+        }
+        "button" => {
+            keys_ok(&["type", "label", "url"])
+                && text_ok("label", 200)
+                && block_str(block, "url").is_none_or(valid_url)
+        }
+        "divider" => keys_ok(&["type"]),
+        custom => defs
+            .iter()
+            .find(|def| def.slug == custom)
+            .is_some_and(|def| valid_custom_block(block, def)),
+    }
+}
+
+pub(super) fn valid_blocks(input: &str, defs: &[BlockDef]) -> bool {
+    if input.len() > 50_000 {
+        return false;
+    }
+    let input = input.trim();
+    let input = if input.is_empty() { "[]" } else { input };
+    let Ok(blocks) = serde_json::from_str::<Vec<serde_json::Map<String, serde_json::Value>>>(input)
+    else {
+        return false;
+    };
+    blocks.len() <= 64 && blocks.iter().all(|block| valid_block(block, defs))
+}
+
+fn stored_sub_scalar(kind: &str, value: &serde_json::Value) -> serde_json::Value {
+    let input = value.as_str().unwrap_or_default();
+    if kind == "rich_text" {
+        ammonia::clean(input).to_string().into()
+    } else {
+        input.into()
+    }
+}
+
+fn stored_sub_value(def: &SubFieldDef, value: &serde_json::Value) -> serde_json::Value {
+    if def.kind == "repeater" {
+        let items = value.as_array().map(Vec::as_slice).unwrap_or_default();
+        return serde_json::Value::Array(
+            items
+                .iter()
+                .filter_map(|item| {
+                    let object = item.as_object()?;
+                    let mut out = serde_json::Map::new();
+                    for field in &def.fields {
+                        if let Some(value) = object.get(&field.key) {
+                            out.insert(field.key.clone(), stored_sub_scalar(&field.kind, value));
+                        }
+                    }
+                    Some(serde_json::Value::Object(out))
+                })
+                .collect(),
+        );
+    }
+    stored_sub_scalar(&def.kind, value)
+}
+
+fn stored_blocks(input: &str, defs: &[BlockDef]) -> String {
+    let Ok(blocks) = serde_json::from_str::<Vec<serde_json::Map<String, serde_json::Value>>>(input)
+    else {
+        return "[]".into();
+    };
+    let cleaned: Vec<serde_json::Value> = blocks
+        .iter()
+        .filter_map(|block| {
+            let kind = block_str(block, "type")?;
+            let text = |key: &str| block_str(block, key).unwrap_or_default().to_owned();
+            let mut out = serde_json::Map::new();
+            out.insert("type".into(), kind.into());
+            match kind {
+                "heading" => {
+                    let level = block_str(block, "level")
+                        .filter(|level| matches!(*level, "h2" | "h3" | "h4"))
+                        .unwrap_or("h2");
+                    out.insert("level".into(), level.into());
+                    out.insert("text".into(), text("text").into());
+                }
+                "text" => {
+                    out.insert("html".into(), ammonia::clean(&text("html")).into());
+                }
+                "image" => {
+                    for key in ["url", "alt", "caption"] {
+                        out.insert(key.into(), text(key).into());
+                    }
+                }
+                "quote" => {
+                    out.insert("text".into(), text("text").into());
+                    out.insert("cite".into(), text("cite").into());
+                }
+                "button" => {
+                    out.insert("label".into(), text("label").into());
+                    out.insert("url".into(), text("url").into());
+                }
+                "divider" => {}
+                custom => {
+                    let def = defs.iter().find(|def| def.slug == custom)?;
+                    for field in &def.fields {
+                        if let Some(value) = block.get(&field.key) {
+                            out.insert(field.key.clone(), stored_sub_value(field, value));
+                        }
+                    }
+                }
+            }
+            Some(serde_json::Value::Object(out))
+        })
+        .collect();
+    serde_json::to_string(&cleaned).unwrap_or_else(|_| "[]".into())
+}
+
+pub(super) fn valid_field_value(kind: &str, input: &str, defs: &[BlockDef]) -> bool {
     match kind {
         "text" => input.chars().count() <= 500 && !input.chars().any(char::is_control),
         "long_text" => {
@@ -1478,16 +2228,7 @@ pub(super) fn valid_field_value(kind: &str, input: &str) -> bool {
         "number" => input.is_empty() || input.parse::<f64>().is_ok_and(f64::is_finite),
         "date" => input.is_empty() || valid_date(input),
         "boolean" => matches!(input, "" | "true"),
-        "url" => {
-            input.is_empty()
-                || (input.len() <= 2048
-                    && input.parse::<axum::http::Uri>().is_ok_and(|uri| {
-                        matches!(uri.scheme_str(), Some("http" | "https"))
-                            && uri
-                                .authority()
-                                .is_some_and(|authority| !authority.host().is_empty())
-                    }))
-        }
+        "url" => valid_url(input),
         "media" => input.is_empty() || (input.len() <= 2048 && input.starts_with("/uploads/")),
         "rich_text" => {
             input.len() <= 20000
@@ -1495,15 +2236,18 @@ pub(super) fn valid_field_value(kind: &str, input: &str) -> bool {
                     .chars()
                     .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
         }
+        "blocks" => valid_blocks(input, defs),
         _ => false,
     }
 }
 
-pub(super) fn field_stored_value(kind: &str, input: &str) -> String {
+pub(super) fn field_stored_value(kind: &str, input: &str, defs: &[BlockDef]) -> String {
     if kind == "boolean" {
         (input == "true").to_string()
     } else if kind == "rich_text" {
         ammonia::clean(input).to_string()
+    } else if kind == "blocks" {
+        stored_blocks(input, defs)
     } else {
         input.to_owned()
     }
@@ -2047,6 +2791,7 @@ mod tests {
             hint: String::new(),
             preview: String::new(),
             editor_assets: Vec::new(),
+            config: String::new(),
         }
     }
 
@@ -2143,6 +2888,96 @@ mod tests {
         let mut unknown = values("valid");
         unknown.insert("f_unknown".into(), "value".into());
         assert!(validate_entry(&[field("text")], &unknown, None).is_err());
+        for good in [
+            "",
+            "[]",
+            r#"[{"type":"text","html":"<p>Hi</p>"},{"type":"heading","level":"h3","text":"Title"},{"type":"divider"}]"#,
+            r#"[{"type":"image","url":"/uploads/a.jpg","alt":"a"},{"type":"button","label":"Go","url":"https://example.com"}]"#,
+        ] {
+            assert!(
+                validate_entry(&[field("blocks")], &values(good), None).is_ok(),
+                "{good}"
+            );
+        }
+        for bad in [
+            "not json",
+            r#"[{"type":"nope"}]"#,
+            r#"[{"type":"heading","text":"x","hack":"y"}]"#,
+            r#"[{"type":"button","label":"x","url":"javascript:alert(1)"}]"#,
+            r#"[{"type":"text","html":"<p>x</p>","extra":"y"}]"#,
+        ] {
+            assert!(
+                validate_entry(&[field("blocks")], &values(bad), None).is_err(),
+                "{bad}"
+            );
+        }
+        let mut required_blocks = field("blocks");
+        required_blocks.required = true;
+        assert!(
+            validate_entry(&[required_blocks], &values("[]"), None).is_err(),
+            "required blocks reject an empty list"
+        );
+    }
+
+    #[test]
+    fn stored_blocks_sanitize_and_normalize() {
+        let stored = field_stored_value(
+            "blocks",
+            r#"[{"type":"text","html":"<p>Hi<script>alert(1)</script></p>"},{"type":"heading","text":"T"},{"type":"image","url":"/uploads/a.jpg","alt":"a","hack":"x"}]"#,
+            &[],
+        );
+        let parsed: serde_json::Value = serde_json::from_str(&stored).unwrap();
+        assert_eq!(parsed[0]["html"], "<p>Hi</p>");
+        assert_eq!(parsed[1]["level"], "h2");
+        assert!(parsed[2].get("hack").is_none());
+        assert_eq!(stored_blocks("not json", &[]), "[]");
+    }
+
+    #[test]
+    fn custom_block_defs_validate_and_store() {
+        let config = r#"{"blocks":[{"type":"cta-banner","label":"CTA banner","fields":[{"key":"heading","label":"Heading","kind":"text"},{"key":"body","label":"Body","kind":"rich_text"},{"key":"links","label":"Links","kind":"repeater","fields":[{"key":"label","label":"Label","kind":"text"},{"key":"url","label":"URL","kind":"url"}]}]}]}"#;
+        let defs = parse_blocks_config(config).unwrap();
+        assert_eq!(defs.len(), 1);
+        assert_eq!(defs[0].fields.len(), 3);
+        assert_eq!(defs[0].fields[2].fields.len(), 2);
+
+        let valid = r#"[{"type":"cta-banner","heading":"Hi","body":"<p>x</p>","links":[{"label":"A","url":"https://a.nl"}]}]"#;
+        assert!(valid_blocks(valid, &defs));
+        assert!(!valid_blocks(valid, &[]), "unknown type without defs");
+        assert!(
+            !valid_blocks(r#"[{"type":"cta-banner","bad":"x"}]"#, &defs),
+            "undeclared key rejected"
+        );
+        assert!(
+            !valid_blocks(
+                r#"[{"type":"cta-banner","links":[{"label":"A","extra":"x"}]}]"#,
+                &defs
+            ),
+            "undeclared repeater key rejected"
+        );
+
+        let stored = stored_blocks(
+            r#"[{"type":"cta-banner","heading":"Hi","body":"<p>a<script></script></p>","links":[{"label":"A","url":"https://a.nl","drop":"x"}],"drop":"x"}]"#,
+            &defs,
+        );
+        let parsed: serde_json::Value = serde_json::from_str(&stored).unwrap();
+        assert_eq!(parsed[0]["body"], "<p>a</p>");
+        assert_eq!(parsed[0]["links"][0]["url"], "https://a.nl");
+        assert!(parsed[0]["links"][0].get("drop").is_none());
+        assert!(parsed[0].get("drop").is_none());
+
+        // Config rejected: bad slugs, shadowing built-ins, duplicate keys.
+        assert!(
+            parse_blocks_config(r#"{"blocks":[{"type":"text","label":"x","fields":[]}]}"#).is_err()
+        );
+        assert!(
+            parse_blocks_config(r#"{"blocks":[{"type":"Bad","label":"x","fields":[]}]}"#).is_err()
+        );
+        assert!(parse_blocks_config(
+            r#"{"blocks":[{"type":"a","label":"a","fields":[{"key":"f","label":"f","kind":"repeater","fields":[{"key":"g","label":"g","kind":"repeater","fields":[]}]}]}]}"#
+        )
+        .is_err());
+        assert!(parse_blocks_config("[]").is_err());
     }
 
     #[test]

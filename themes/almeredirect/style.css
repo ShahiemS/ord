@@ -43,3 +43,4 @@ img[src$="HeartIconPetrol.svg"]{filter:none}
 #main aside a,.ad-nav,footer a,footer button{overflow-wrap:anywhere}
 #main [data-demo] label{overflow-wrap:anywhere}
 @media(max-width:460px){#main [data-demo] button{white-space:normal}}
+@media(min-width:1024px){.block-text-image[data-flip="true"] .ti-media{order:-1}}

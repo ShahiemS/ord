@@ -164,6 +164,611 @@
     });
   }
 
+  function bindRichEditor(group) {
+    const input = group.querySelector('input[type="hidden"]');
+    const editor = group.querySelector('[data-content-rich-editor]');
+    const source = group.querySelector('[data-content-rich-source]');
+    const codeToggle = group.querySelector('[data-rich-code]');
+    const codeTags = {
+      bold: ['<strong>', '</strong>'],
+      italic: ['<em>', '</em>'],
+      underline: ['<u>', '</u>'],
+      strikeThrough: ['<s>', '</s>'],
+      h1: ['<h1>', '</h1>'],
+      h2: ['<h2>', '</h2>'],
+      h3: ['<h3>', '</h3>'],
+      h4: ['<h4>', '</h4>'],
+      h5: ['<h5>', '</h5>'],
+    };
+    const codeEdit = (cmd) => {
+      const start = source.selectionStart;
+      const end = source.selectionEnd;
+      const selected = source.value.slice(start, end);
+      if (cmd === 'removeFormat') {
+        source.setRangeText(selected.replace(/<[^>]+>/g, ''), start, end, 'select');
+      } else if (cmd === 'insertUnorderedList' || cmd === 'insertOrderedList') {
+        const tag = cmd === 'insertOrderedList' ? 'ol' : 'ul';
+        const items = (selected || 'List item')
+          .split('\n')
+          .map((line) => `  <li>${line.replace(/<\/?(li|ul|ol)>/g, '').trim() || 'List item'}</li>`)
+          .join('\n');
+        source.setRangeText(`<${tag}>\n${items}\n</${tag}>`, start, end, 'select');
+      } else if (cmd === 'createLink') {
+        const url = window.prompt('Link URL (https://...)', 'https://');
+        if (!url || url === 'https://') return;
+        source.setRangeText(`<a href="${url}">${selected || url}</a>`, start, end, 'select');
+      } else {
+        const [open, close] = codeTags[cmd] || [];
+        if (!open) return;
+        source.setRangeText(open + selected + close, start, end, 'select');
+      }
+      source.focus();
+      sync();
+    };
+    const toParagraphs = (html) => {
+      const template = document.createElement('template');
+      template.innerHTML = html;
+      template.content.querySelectorAll('div').forEach((div) => {
+        const paragraph = document.createElement('p');
+        paragraph.innerHTML = div.innerHTML;
+        div.replaceWith(paragraph);
+      });
+      return template.innerHTML;
+    };
+    editor.innerHTML = input.value;
+    try {
+      document.execCommand('defaultParagraphSeparator', false, 'p');
+    } catch {}
+    const sync = () => {
+      input.value = editor.hidden ? source.value : toParagraphs(editor.innerHTML);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    editor.addEventListener('input', sync);
+    editor.addEventListener('blur', sync);
+    source.addEventListener('input', sync);
+    codeToggle.addEventListener('click', () => {
+      const showCode = editor.hidden !== true;
+      if (showCode) {
+        source.value = toParagraphs(editor.innerHTML);
+        editor.hidden = true;
+        source.hidden = false;
+        codeToggle.setAttribute('aria-pressed', 'true');
+        codeToggle.title = 'Back to editor';
+      } else {
+        editor.innerHTML = source.value;
+        source.hidden = true;
+        editor.hidden = false;
+        codeToggle.setAttribute('aria-pressed', 'false');
+        codeToggle.title = 'View HTML source';
+      }
+      sync();
+    });
+    group.querySelectorAll('[data-rich-cmd]').forEach((button) => {
+      button.addEventListener('click', () => {
+        const cmd = button.dataset.richCmd;
+        if (editor.hidden) {
+          codeEdit(cmd);
+          return;
+        }
+        editor.focus();
+        if (cmd === 'createLink') {
+          const url = window.prompt('Link URL (https://...)', 'https://');
+          if (url && url !== 'https://') {
+            document.execCommand('createLink', false, url);
+          }
+        } else if (/^h[1-5]$/.test(cmd)) {
+          document.execCommand('formatBlock', false, cmd);
+        } else {
+          document.execCommand(cmd, false, null);
+        }
+        sync();
+      });
+    });
+  }
+
+  function bindBlocks(root) {
+    const form = root.closest('form');
+    const input = root.querySelector('[data-content-blocks-value]');
+    const list = root.querySelector('[data-content-blocks-list]');
+    const templates = {};
+    root.querySelectorAll('template[data-block-template]').forEach((template) => {
+      templates[template.dataset.blockTemplate] = template;
+    });
+
+    const readFields = (scope, attr) => {
+      const data = {};
+      scope.querySelectorAll(`[${attr}]`).forEach((field) => {
+        const name = field.dataset[attr === 'data-block-field' ? 'blockField' : 'repeaterField'];
+        if (field.type === 'checkbox') {
+          if (field.checked) data[name] = 'true';
+        } else if (field.value) {
+          data[name] = field.value;
+        }
+      });
+      return data;
+    };
+
+    const serialize = () => {
+      input.value = JSON.stringify(
+        [...list.querySelectorAll('[data-content-block]')].map((block) => {
+          const data = { type: block.dataset.blockType, ...readFields(block, 'data-block-field') };
+          block.querySelectorAll('[data-block-repeater]').forEach((repeater) => {
+            data[repeater.dataset.blockRepeater] = [
+              ...repeater.querySelectorAll('[data-repeater-item]'),
+            ].map((item) => readFields(item, 'data-repeater-field'));
+          });
+          return data;
+        })
+      );
+    };
+
+    const updateImage = (block) => {
+      const url = block.querySelector('[data-block-field="url"]').value;
+      const preview = block.querySelector('[data-block-image]');
+      const image = preview.querySelector('img');
+      const clear = block.querySelector('[data-block-image-clear]');
+      preview.hidden = !url;
+      clear.hidden = !url;
+      const thumbnail = thumbnailUrl(url);
+      if (thumbnail) {
+        image.src = thumbnail;
+        image.hidden = false;
+      } else {
+        image.removeAttribute('src');
+      }
+    };
+
+    const updateSubImage = (hidden, container) => {
+      const preview = container.querySelector('[data-sub-image]');
+      const image = preview.querySelector('img');
+      const clear = container.querySelector('[data-sub-clear]');
+      preview.hidden = !hidden.value;
+      clear.hidden = !hidden.value;
+      const thumbnail = thumbnailUrl(hidden.value);
+      if (thumbnail) {
+        image.src = thumbnail;
+        image.hidden = false;
+      } else {
+        image.removeAttribute('src');
+      }
+    };
+
+    const pickMedia = (selected, choose) => {
+      const dialog = document.getElementById('content-media-picker');
+      if (!dialog || !form) return;
+      if (!libraryPickers.has(dialog)) {
+        libraryPickers.set(dialog, createLibraryPicker(dialog));
+      }
+      libraryPickers.get(dialog)({
+        workspace: form.querySelector('[name="workspace_id"]').value,
+        selected,
+        choose,
+      });
+    };
+
+    const bindScope = (scope) => {
+      scope.querySelectorAll('[data-content-rich]').forEach((rich) => {
+        if (rich.dataset.contentBound) return;
+        rich.dataset.contentBound = 'true';
+        bindRichEditor(rich);
+      });
+      scope.querySelectorAll('[data-sub-media]').forEach((button) => {
+        const container = button.closest('.content-sub-media');
+        const hidden = container.querySelector('input[type="hidden"]');
+        updateSubImage(hidden, container);
+        button.addEventListener('click', () => {
+          pickMedia(hidden.value, (asset) => {
+            hidden.value = asset.url;
+            updateSubImage(hidden, container);
+            serialize();
+          });
+        });
+        container.querySelector('[data-sub-clear]').addEventListener('click', () => {
+          hidden.value = '';
+          updateSubImage(hidden, container);
+          serialize();
+        });
+      });
+    };
+
+    const bindRepeater = (repeater) => {
+      const rows = repeater.querySelector('[data-repeater-list]');
+      const template = repeater.querySelector('template[data-repeater-template]');
+      const addItem = (values = {}) => {
+        const item = template.content.firstElementChild.cloneNode(true);
+        Object.entries(values).forEach(([key, value]) => {
+          const field = item.querySelector(`[data-repeater-field="${key}"]`);
+          if (!field || typeof value !== 'string') return;
+          if (field.type === 'checkbox') field.checked = value === 'true';
+          else field.value = value;
+        });
+        item.querySelector('[data-repeater-remove]').addEventListener('click', () => {
+          item.remove();
+          serialize();
+        });
+        rows.append(item);
+        bindScope(item);
+      };
+      repeater.querySelector('[data-repeater-add]').addEventListener('click', () => {
+        addItem();
+        serialize();
+      });
+      return addItem;
+    };
+
+    const addBlock = (type, values = {}) => {
+      const template = templates[type];
+      if (!template) return;
+      const block = template.content.firstElementChild.cloneNode(true);
+      const repeaters = {};
+      block.querySelectorAll('[data-block-repeater]').forEach((repeater) => {
+        repeaters[repeater.dataset.blockRepeater] = bindRepeater(repeater);
+      });
+      Object.entries(values).forEach(([key, value]) => {
+        if (Array.isArray(value)) {
+          if (repeaters[key]) value.forEach((item) => repeaters[key](item));
+          return;
+        }
+        const field = block.querySelector(`[data-block-field="${key}"]`);
+        if (!field || typeof value !== 'string') return;
+        if (field.type === 'checkbox') field.checked = value === 'true';
+        else field.value = value;
+      });
+      block.querySelectorAll('[data-block-move]').forEach((button) => {
+        button.addEventListener('click', () => {
+          const down = Number(button.dataset.blockMove) > 0;
+          const sibling = down ? block.nextElementSibling : block.previousElementSibling;
+          if (!sibling) return;
+          if (down) list.insertBefore(sibling, block);
+          else list.insertBefore(block, sibling);
+          serialize();
+        });
+      });
+      block.querySelector('[data-block-remove]').addEventListener('click', () => {
+        block.remove();
+        serialize();
+      });
+      block.addEventListener('input', serialize);
+      block.addEventListener('change', serialize);
+      bindScope(block);
+      if (type === 'image') {
+        const url = block.querySelector('[data-block-field="url"]');
+        updateImage(block);
+        block.querySelector('[data-block-media]').addEventListener('click', () => {
+          pickMedia(url.value, (asset) => {
+            url.value = asset.url;
+            updateImage(block);
+            serialize();
+          });
+        });
+        block.querySelector('[data-block-image-clear]').addEventListener('click', () => {
+          url.value = '';
+          updateImage(block);
+          serialize();
+        });
+      }
+      list.append(block);
+      serialize();
+    };
+
+    let initial = [];
+    try {
+      initial = JSON.parse(input.value || '[]');
+    } catch {
+      initial = [];
+    }
+    if (Array.isArray(initial)) {
+      initial.forEach((block) => {
+        if (block && typeof block.type === 'string') addBlock(block.type, block);
+      });
+    }
+    const toggle = root.querySelector('[data-blocks-toggle]');
+    const menu = root.querySelector('.content-blocks-menu');
+    const closeMenu = () => {
+      if (!menu || menu.hidden) return;
+      menu.hidden = true;
+      toggle.setAttribute('aria-expanded', 'false');
+    };
+    if (toggle && menu) {
+      toggle.addEventListener('click', () => {
+        const open = menu.hidden;
+        menu.hidden = !open;
+        toggle.setAttribute('aria-expanded', String(open));
+      });
+      document.addEventListener('click', (event) => {
+        if (!menu.contains(event.target) && event.target !== toggle && !toggle.contains(event.target)) {
+          closeMenu();
+        }
+      });
+      menu.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape') {
+          closeMenu();
+          toggle.focus();
+        }
+      });
+    }
+    root.querySelectorAll('[data-blocks-add]').forEach((button) => {
+      button.addEventListener('click', () => {
+        addBlock(button.dataset.blocksAdd);
+        closeMenu();
+      });
+    });
+    if (form) form.addEventListener('submit', serialize);
+  }
+
+  const SUB_KINDS = ['text', 'long_text', 'number', 'url', 'boolean', 'media', 'rich_text', 'repeater'];
+
+  function bindDefsEditor(container) {
+    const textarea = container.querySelector('textarea[name="blocks_config"]');
+    if (!textarea) return;
+    const hint = container.querySelector('.field-hint');
+    const editor = document.createElement('div');
+    editor.className = 'blocks-editor';
+    container.insertBefore(editor, textarea);
+
+    const kindSelect = (value, allowRepeater) => {
+      const select = document.createElement('select');
+      select.className = 'site-select';
+      select.dataset.fKind = '';
+      SUB_KINDS.forEach((kind) => {
+        if (kind === 'repeater' && !allowRepeater) return;
+        const option = document.createElement('option');
+        option.value = kind;
+        option.textContent = kind.replace('_', ' ');
+        select.append(option);
+      });
+      select.value = value;
+      return select;
+    };
+
+    const serialize = () => {
+      const blocks = [...editor.querySelectorAll('[data-def-block]')].map((card) => {
+        const fields = [...card.querySelectorAll(':scope > [data-def-fields] > [data-def-field]')].map(
+          (row) => {
+            const field = {
+              key: row.querySelector('[data-f-key]').value.trim(),
+              label: row.querySelector('[data-f-label]').value.trim(),
+              kind: row.querySelector('[data-f-kind]').value,
+            };
+            if (field.kind === 'repeater') {
+              field.fields = [
+                ...row.querySelectorAll(':scope > [data-f-subs] [data-def-field]'),
+              ].map((sub) => ({
+                key: sub.querySelector('[data-f-key]').value.trim(),
+                label: sub.querySelector('[data-f-label]').value.trim(),
+                kind: sub.querySelector('[data-f-kind]').value,
+              }));
+            }
+            return field;
+          }
+        );
+        return {
+          type: card.querySelector('[data-b-type]').value.trim(),
+          label: card.querySelector('[data-b-label]').value.trim(),
+          fields,
+        };
+      });
+      textarea.value = blocks.length ? JSON.stringify({ blocks }) : '';
+    };
+
+    const part = (caption, control) => {
+      const wrap = document.createElement('label');
+      wrap.className = 'def-part';
+      const span = document.createElement('span');
+      span.textContent = caption;
+      wrap.append(span, control);
+      return wrap;
+    };
+
+    const autoKey = (labelInput, keyInput, generate) => {
+      let automatic = !keyInput.value || keyInput.value === generate(labelInput.value);
+      const update = () => {
+        if (automatic) keyInput.value = generate(labelInput.value);
+      };
+      labelInput.addEventListener('input', update);
+      keyInput.addEventListener('input', () => {
+        automatic = !keyInput.value || keyInput.value === generate(labelInput.value);
+      });
+      update();
+    };
+
+    const fieldRow = (field, allowRepeater) => {
+      const row = document.createElement('div');
+      row.className = 'def-field';
+      row.dataset.defField = '';
+      const label = document.createElement('input');
+      label.dataset.fLabel = '';
+      label.maxLength = 100;
+      label.placeholder = 'Field label';
+      label.value = field.label || '';
+      label.setAttribute('aria-label', 'Field label');
+      const key = document.createElement('input');
+      key.dataset.fKey = '';
+      key.maxLength = 64;
+      key.placeholder = 'field_key';
+      key.className = 'collection-code-input';
+      key.value = field.key || '';
+      key.setAttribute('aria-label', 'Field key');
+      const kind = kindSelect(field.kind || 'text', allowRepeater);
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'def-remove';
+      remove.title = 'Remove field';
+      remove.textContent = '×';
+      remove.addEventListener('click', () => {
+        row.remove();
+        serialize();
+      });
+      row.append(
+        part('Label', label),
+        part('Key', key),
+        part('Kind', kind),
+        remove
+      );
+      autoKey(label, key, fieldKey);
+      if (allowRepeater) {
+        const subs = document.createElement('div');
+        subs.className = 'def-subs';
+        subs.dataset.fSubs = '';
+        subs.hidden = kind.value !== 'repeater';
+        const addSub = document.createElement('button');
+        addSub.type = 'button';
+        addSub.className = 'secondary';
+        addSub.textContent = 'Add item field';
+        addSub.addEventListener('click', () => {
+          subList.append(fieldRow({}, false));
+          serialize();
+        });
+        const subList = document.createElement('div');
+        subList.className = 'def-sub-list';
+        subs.append(subList, addSub);
+        row.append(subs);
+        (field.fields || []).forEach((sub) => subList.append(fieldRow(sub, false)));
+        kind.addEventListener('change', () => {
+          subs.hidden = kind.value !== 'repeater';
+        });
+      }
+      return row;
+    };
+
+    const blockCard = (def) => {
+      const card = document.createElement('section');
+      card.className = 'def-block';
+      card.dataset.defBlock = '';
+      const head = document.createElement('div');
+      head.className = 'def-block-head';
+      const label = document.createElement('input');
+      label.dataset.bLabel = '';
+      label.maxLength = 100;
+      label.placeholder = 'Block label, e.g. CTA banner';
+      label.value = def.label || '';
+      label.setAttribute('aria-label', 'Block label');
+      const type = document.createElement('input');
+      type.dataset.bType = '';
+      type.maxLength = 64;
+      type.placeholder = 'block-slug';
+      type.className = 'collection-code-input';
+      type.value = def.type || '';
+      type.setAttribute('aria-label', 'Block slug');
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'def-remove';
+      remove.title = 'Remove block';
+      remove.textContent = '×';
+      remove.addEventListener('click', () => {
+        card.remove();
+        serialize();
+      });
+      head.append(
+        part('Block label', label),
+        part('Slug — used in block-<slug>.html', type),
+        remove
+      );
+      autoKey(label, type, (text) => {
+        let slug = text
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '');
+        if (!slug) return text.trim() ? 'block' : '';
+        if (/^[0-9]/.test(slug)) slug = `block-${slug}`;
+        return slug.slice(0, 64).replace(/-+$/g, '');
+      });
+      const fields = document.createElement('div');
+      fields.className = 'def-fields';
+      fields.dataset.defFields = '';
+      (def.fields || []).forEach((field) => fields.append(fieldRow(field, true)));
+      const add = document.createElement('button');
+      add.type = 'button';
+      add.className = 'secondary';
+      add.textContent = 'Add field';
+      add.addEventListener('click', () => {
+        fields.append(fieldRow({}, true));
+        serialize();
+      });
+      card.append(head, fields, add);
+      return card;
+    };
+
+    const render = (defs) => {
+      editor.textContent = '';
+      const list = document.createElement('div');
+      list.className = 'def-list';
+      defs.forEach((def) => list.append(blockCard(def)));
+      const add = document.createElement('button');
+      add.type = 'button';
+      add.className = 'secondary';
+      add.textContent = 'Add block type';
+      add.addEventListener('click', () => {
+        list.append(blockCard({}));
+        serialize();
+      });
+      editor.append(list, add);
+    };
+
+    const switcher = document.createElement('button');
+    switcher.type = 'button';
+    switcher.className = 'def-json-toggle';
+    container.append(switcher);
+
+    const readJson = () => {
+      const parsed = JSON.parse(textarea.value.trim() || '{"blocks":[]}');
+      return Array.isArray(parsed.blocks) ? parsed.blocks : [];
+    };
+
+    let jsonMode = false;
+    const setMode = (toJson) => {
+      if (toJson) {
+        jsonMode = true;
+        editor.hidden = true;
+        textarea.hidden = false;
+        if (hint) hint.hidden = false;
+        switcher.textContent = 'Back to editor';
+        textarea.focus();
+        return;
+      }
+      let defs;
+      try {
+        defs = readJson();
+      } catch {
+        textarea.focus();
+        return;
+      }
+      jsonMode = false;
+      textarea.hidden = true;
+      if (hint) hint.hidden = true;
+      editor.hidden = false;
+      switcher.textContent = 'Edit as JSON';
+      render(defs);
+    };
+    switcher.addEventListener('click', () => setMode(!jsonMode));
+
+    let defs = [];
+    const source = textarea.value.trim();
+    if (source) {
+      try {
+        defs = readJson();
+      } catch {
+        jsonMode = true;
+      }
+    }
+    textarea.hidden = !jsonMode;
+    if (hint) hint.hidden = !jsonMode;
+    switcher.textContent = jsonMode ? 'Back to editor' : 'Edit as JSON';
+    render(jsonMode ? [] : defs);
+    editor.hidden = jsonMode;
+
+    editor.addEventListener('input', serialize);
+    editor.addEventListener('change', serialize);
+    textarea.addEventListener('input', () => {
+      if (!jsonMode) return;
+      try {
+        render(readJson());
+      } catch {
+        /* keep the editor as-is while the JSON is invalid */
+      }
+    });
+  }
+
   function enableContentControls() {
     document.querySelectorAll('[data-field-builder]').forEach((form) => {
       if (form.dataset.contentBound) return;
@@ -177,6 +782,13 @@
         automatic = !key.value || key.value === fieldKey(label.value);
       });
       updateKey();
+      const kind = form.querySelector('[name="kind"]');
+      const config = form.querySelector('[data-blocks-config]');
+      if (kind && config) {
+        const toggle = () => { config.hidden = kind.value !== 'blocks'; };
+        kind.addEventListener('change', toggle);
+        toggle();
+      }
     });
 
     document.querySelectorAll('[data-collection-form]').forEach((form) => {
@@ -196,104 +808,19 @@
     document.querySelectorAll('[data-content-rich]').forEach((group) => {
       if (group.dataset.contentBound) return;
       group.dataset.contentBound = 'true';
-      const input = group.querySelector('input[type="hidden"]');
-      const editor = group.querySelector('[data-content-rich-editor]');
-      const source = group.querySelector('[data-content-rich-source]');
-      const codeToggle = group.querySelector('[data-rich-code]');
-      const codeTags = {
-        bold: ['<strong>', '</strong>'],
-        italic: ['<em>', '</em>'],
-        underline: ['<u>', '</u>'],
-        strikeThrough: ['<s>', '</s>'],
-        h1: ['<h1>', '</h1>'],
-        h2: ['<h2>', '</h2>'],
-        h3: ['<h3>', '</h3>'],
-        h4: ['<h4>', '</h4>'],
-        h5: ['<h5>', '</h5>'],
-      };
-      const codeEdit = (cmd) => {
-        const start = source.selectionStart;
-        const end = source.selectionEnd;
-        const selected = source.value.slice(start, end);
-        if (cmd === 'removeFormat') {
-          source.setRangeText(selected.replace(/<[^>]+>/g, ''), start, end, 'select');
-        } else if (cmd === 'insertUnorderedList' || cmd === 'insertOrderedList') {
-          const tag = cmd === 'insertOrderedList' ? 'ol' : 'ul';
-          const items = (selected || 'List item')
-            .split('\n')
-            .map((line) => `  <li>${line.replace(/<\/?(li|ul|ol)>/g, '').trim() || 'List item'}</li>`)
-            .join('\n');
-          source.setRangeText(`<${tag}>\n${items}\n</${tag}>`, start, end, 'select');
-        } else if (cmd === 'createLink') {
-          const url = window.prompt('Link URL (https://...)', 'https://');
-          if (!url || url === 'https://') return;
-          source.setRangeText(`<a href="${url}">${selected || url}</a>`, start, end, 'select');
-        } else {
-          const [open, close] = codeTags[cmd] || [];
-          if (!open) return;
-          source.setRangeText(open + selected + close, start, end, 'select');
-        }
-        source.focus();
-        sync();
-      };
-      const toParagraphs = (html) => {
-        const template = document.createElement('template');
-        template.innerHTML = html;
-        template.content.querySelectorAll('div').forEach((div) => {
-          const paragraph = document.createElement('p');
-          paragraph.innerHTML = div.innerHTML;
-          div.replaceWith(paragraph);
-        });
-        return template.innerHTML;
-      };
-      editor.innerHTML = input.value;
-      try {
-        document.execCommand('defaultParagraphSeparator', false, 'p');
-      } catch {}
-      const sync = () => {
-        input.value = editor.hidden ? source.value : toParagraphs(editor.innerHTML);
-      };
-      editor.addEventListener('input', sync);
-      editor.addEventListener('blur', sync);
-      source.addEventListener('input', sync);
-      codeToggle.addEventListener('click', () => {
-        const showCode = editor.hidden !== true;
-        if (showCode) {
-          source.value = toParagraphs(editor.innerHTML);
-          editor.hidden = true;
-          source.hidden = false;
-          codeToggle.setAttribute('aria-pressed', 'true');
-          codeToggle.title = 'Back to editor';
-        } else {
-          editor.innerHTML = source.value;
-          source.hidden = true;
-          editor.hidden = false;
-          codeToggle.setAttribute('aria-pressed', 'false');
-          codeToggle.title = 'View HTML source';
-        }
-        sync();
-      });
-      group.querySelectorAll('[data-rich-cmd]').forEach((button) => {
-        button.addEventListener('click', () => {
-          const cmd = button.dataset.richCmd;
-          if (editor.hidden) {
-            codeEdit(cmd);
-            return;
-          }
-          editor.focus();
-          if (cmd === 'createLink') {
-            const url = window.prompt('Link URL (https://...)', 'https://');
-            if (url && url !== 'https://') {
-              document.execCommand('createLink', false, url);
-            }
-          } else if (/^h[1-5]$/.test(cmd)) {
-            document.execCommand('formatBlock', false, cmd);
-          } else {
-            document.execCommand(cmd, false, null);
-          }
-          sync();
-        });
-      });
+      bindRichEditor(group);
+    });
+
+    document.querySelectorAll('[data-content-blocks]').forEach((root) => {
+      if (root.dataset.contentBound) return;
+      root.dataset.contentBound = 'true';
+      bindBlocks(root);
+    });
+
+    document.querySelectorAll('[data-blocks-config]').forEach((container) => {
+      if (container.dataset.contentBound) return;
+      container.dataset.contentBound = 'true';
+      bindDefsEditor(container);
     });
 
     document.querySelectorAll('[data-content-media]').forEach((group) => {
