@@ -18,6 +18,16 @@
     button.title = label;
   });
 
+  document.addEventListener('click', (event) => {
+    const toggle = event.target.closest('[data-plugin-toggle]');
+    if (!toggle) return;
+    const items = document.getElementById(toggle.getAttribute('aria-controls'));
+    if (!items) return;
+    const open = items.hidden;
+    items.hidden = !open;
+    toggle.setAttribute('aria-expanded', String(open));
+  });
+
   const sidebar = document.getElementById('dashboard-sidebar');
   const sidebarToggle = document.querySelector('[data-sidebar-toggle]');
   const backdrop = document.querySelector('.sidebar-backdrop');

@@ -512,9 +512,7 @@ fn dashboard_sidebar(
     } else {
         ""
     };
-    let themes_icon = sidebar_icon(
-        "M12 3a9 9 0 1 0 9 9c0-1.5-1.2-2.7-2.7-2.7h-2a2.3 2.3 0 0 1-2.3-2.3V5.7C14 4.2 13.1 3 12 3Z",
-    );
+    let themes_icon = sidebar_icon("m14.622 17.897-10.68-2.913M18.376 2.622a1 1 0 1 1 3.002 3.002L17.36 9.643a.5.5 0 0 0 0 .707l.944.944a2.41 2.41 0 0 1 0 3.408l-.944.944a.5.5 0 0 1-.707 0L8.354 7.348a.5.5 0 0 1 0-.707l.944-.944a2.41 2.41 0 0 1 3.408 0l.944.944a.5.5 0 0 0 .707 0zM9 8c-1.804 2.71-3.97 3.46-6.583 3.948a.507.507 0 0 0-.302.819l7.32 8.883a1 1 0 0 0 1.185.204C12.735 20.405 16 16.792 16 15");
     let themes_active = if section == "Themes" { " active" } else { "" };
     let themes_current = if section == "Themes" {
         " aria-current=\"page\""
@@ -564,6 +562,16 @@ fn dashboard_sidebar(
             }
         }
     }
+    let plugins_nav = if plugin_links.is_empty() {
+        format!(
+            r#"<a class="workspace-nav-item{plugins_active}" href="/ord-manage/plugins"{plugins_current}>{plugins_icon}<span>Plugins</span></a>"#
+        )
+    } else {
+        format!(
+            r#"<div class="nav-plugin-row"><a class="workspace-nav-item{plugins_active}" href="/ord-manage/plugins"{plugins_current}>{plugins_icon}<span>Plugins</span></a><button class="nav-plugin-toggle" type="button" data-plugin-toggle aria-expanded="true" aria-controls="nav-plugin-items" aria-label="Toggle plugins navigation">{}</button></div><div class="nav-plugin-items" id="nav-plugin-items">{plugin_links}</div>"#,
+            sidebar_icon("M6 9l6 6 6-6")
+        )
+    };
     let mut collection_links = String::new();
     for (id, name) in collections {
         let name = escape(name);
@@ -596,7 +604,7 @@ fn dashboard_sidebar(
         r##"<aside id="dashboard-sidebar" class="workspace-sidebar" aria-label="Workspace sidebar">
 <div class="workspace-brand"><a href="/ord-manage/" aria-label="ORD dashboard"><img src="/assets/ord-logo.webp" width="124" height="42" alt="ORD"></a><button class="sidebar-close" type="button" data-sidebar-close aria-label="Close navigation">{}</button></div>
 <a class="workspace-switcher" href="/ord-manage/workspaces" title="Switch workspace"><span class="workspace-avatar">O</span><div><strong class="block text-white">{site_name}</strong><span>{site_subtext}</span></div></a>
-<nav aria-label="Main navigation"><p class="workspace-nav-label">Workspace</p><a class="workspace-nav-item{dashboard_active}" href="/ord-manage/"{dashboard_current}>{dashboard_icon}<span>Dashboard</span></a><a class="workspace-nav-item{sites_active}" href="/ord-manage/workspaces"{sites_current}>{dashboard_icon}<span>Workspaces</span></a><a class="workspace-nav-item{types_active}" href="/ord-manage/content-types"{types_current}>{content_icon}<span>Content types</span></a>{collection_links}<p class="workspace-nav-label mt-7">Manage website</p><a class="workspace-nav-item{media_active}" href="/ord-manage/media"{media_current}>{media_icon}<span>Media</span></a><a class="workspace-nav-item{themes_active}" href="/ord-manage/themes"{themes_current}>{themes_icon}<span>Themes</span></a><a class="workspace-nav-item{customizer_active}" href="/ord-manage/customizer"{customizer_current}>{customizer_icon}<span>Customizer</span></a><a class="workspace-nav-item{menus_active}" href="/ord-manage/menus"{menus_current}>{menus_icon}<span>Menus</span></a><a class="workspace-nav-item{plugins_active}" href="/ord-manage/plugins"{plugins_current}>{plugins_icon}<span>Plugins</span></a>{plugin_links}{upcoming}{updates_link}</nav>
+<nav aria-label="Main navigation"><p class="workspace-nav-label">Workspace</p><a class="workspace-nav-item{dashboard_active}" href="/ord-manage/"{dashboard_current}>{dashboard_icon}<span>Dashboard</span></a><a class="workspace-nav-item{sites_active}" href="/ord-manage/workspaces"{sites_current}>{dashboard_icon}<span>Workspaces</span></a><a class="workspace-nav-item{types_active}" href="/ord-manage/content-types"{types_current}>{content_icon}<span>Content types</span></a>{collection_links}<p class="workspace-nav-label mt-7">Manage website</p><a class="workspace-nav-item{media_active}" href="/ord-manage/media"{media_current}>{media_icon}<span>Media</span></a><a class="workspace-nav-item{themes_active}" href="/ord-manage/themes"{themes_current}>{themes_icon}<span>Themes</span></a><a class="workspace-nav-item{customizer_active}" href="/ord-manage/customizer"{customizer_current}>{customizer_icon}<span>Customizer</span></a><a class="workspace-nav-item{menus_active}" href="/ord-manage/menus"{menus_current}>{menus_icon}<span>Menus</span></a>{plugins_nav}{upcoming}{updates_link}</nav>
 <div class="workspace-sidebar-bottom"><a class="workspace-user" href="/ord-manage/account" title="Account settings"><span class="workspace-avatar">{initial}</span><span><strong>{username}</strong><small>{email}</small></span>{settings_icon}</a>
 <form method="post" action="/ord-manage/logout" hx-post="/ord-manage/logout" hx-target="#logout-message" hx-disabled-elt="find button"><input type="hidden" name="csrf" value="{token}"><button class="workspace-nav-item sidebar-signout" type="submit">{}<span>Sign out</span></button><div id="logout-message" role="status"></div></form>
 </div>
