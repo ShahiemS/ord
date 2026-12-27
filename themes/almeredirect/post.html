@@ -41,7 +41,7 @@
       </div>
       <div class="grid gap-4 md:grid-cols-3 lg:gap-5">
         {{#each collection:companies limit:3}}<a href="{{url}}" class="group overflow-hidden rounded-lg border border-line transition hover:border-teal hover:shadow-sm">
-          <div class="relative h-44 bg-mint/35 bg-cover bg-center transition duration-300 group-hover:scale-[1.03]" style="background-image:url(&quot;{{field:afbeelding}}&quot;)"><span class="absolute bottom-3 left-3 flex size-9 items-center justify-center rounded-lg bg-white"><img src="/themes/almeredirect/assets/icons/GridViewIcon.svg" class="icon size-4" alt="" aria-hidden="true"></span></div>
+          <div class="relative h-44 bg-mint/35 transition duration-300 group-hover:scale-[1.03]"><img src="{{field:afbeelding}}" class="absolute inset-0 size-full object-cover" alt="" aria-hidden="true"><span class="absolute bottom-3 left-3 flex size-9 items-center justify-center rounded-lg bg-white"><img src="/themes/almeredirect/assets/icons/GridViewIcon.svg" class="icon size-4" alt="" aria-hidden="true"></span></div>
           <div class="p-5"><h3 class="card-title">{{title}}</h3><p class="mt-1 text-sm text-muted">{{field:categorie}} · {{field:stadsdeel}}</p><p class="mt-3 text-sm font-bold text-petrol">{{field:beschrijving}}</p></div>
         </a>{{/each}}
       </div>
@@ -58,9 +58,9 @@
       <div class="grid gap-4 md:grid-cols-3 lg:gap-5">
         {{#each collection:posts limit:3}}<article class="group overflow-hidden rounded-lg border border-line transition hover:border-teal">
           <a href="{{url}}">
-            <div class="relative h-44 bg-mint/35 bg-cover bg-center" style="background-image:url(&quot;{{field:afbeelding}}&quot;)"><span class="absolute left-4 top-4 rounded-sm bg-teal px-2.5 py-1 text-xs font-extrabold uppercase tracking-wide text-white">Nieuws</span></div>
+            <div class="relative h-44 bg-mint/35 overflow-hidden"><img src="{{field:afbeelding}}" class="absolute inset-0 size-full object-cover" alt="" aria-hidden="true"><span class="absolute left-4 top-4 rounded-sm bg-teal px-2.5 py-1 text-xs font-extrabold uppercase tracking-wide text-white">Nieuws</span></div>
             <div class="p-5">
-              <p class="text-sm font-bold text-teal">AlmereDirect · {{field:datum}}</p>
+              <p class="text-sm font-bold text-teal">AlmereDirect · {{date}}</p>
               <h3 class="card-title mt-2 group-hover:text-teal">{{title}}</h3>
               <p class="text-sm text-body">{{field:beschrijving}}</p>
               <span class="text-link mt-4">Lees artikel <img src="/themes/almeredirect/assets/icons/ArrowRight02Icon.svg" class="icon" alt="" aria-hidden="true"></span>

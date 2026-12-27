@@ -1,4 +1,4 @@
-use super::{AppState, web};
+use super::{AppState, web, workspaces};
 use axum::{
     Router,
     extract::{Path, State},
@@ -723,6 +723,31 @@ async fn schema_breadcrumbs(
     breadcrumbs
 }
 
+fn entry_date_for_row(entry: &sqlx::mysql::MySqlRow, page: &sqlx::mysql::MySqlRow) -> String {
+    entry_date(
+        entry.get::<&str, _>("created"),
+        page.get::<&str, _>("timezone"),
+        page.get::<&str, _>("date_format"),
+    )
+    .unwrap_or_default()
+}
+
+fn entry_date(timestamp: &str, timezone: &str, date_key: &str) -> Option<String> {
+    let format = workspaces::DATE_FORMATS
+        .iter()
+        .find(|(key, _, _)| *key == date_key)?
+        .2;
+    let timestamp = chrono::NaiveDateTime::parse_from_str(timestamp, "%Y-%m-%dT%H:%M:%SZ").ok()?;
+    let timezone = timezone.parse::<chrono_tz::Tz>().ok()?;
+    Some(
+        timestamp
+            .and_utc()
+            .with_timezone(&timezone)
+            .format(format)
+            .to_string(),
+    )
+}
+
 async fn public_entry(
     pool: &MySqlPool,
     workspace_id: u64,
@@ -744,7 +769,7 @@ async fn public_entry(
         let Some(entry_id) = homepage else {
             return themed_not_found(pool, workspace_id, path, base_url).await;
         };
-        let row = match sqlx::query(&crate::db::sql("SELECT e.id AS entry_id, e.title, CAST(e.data AS CHAR) AS data, e.slug, DATE_FORMAT(e.created_at, '%Y-%m-%dT%H:%i:%sZ') AS created, DATE_FORMAT(e.updated_at, '%Y-%m-%dT%H:%i:%sZ') AS updated, t.id AS collection_id, t.theme AS collection_theme, t.slug AS collection_slug, t.permalink_pattern, w.site_title, w.site_language, w.noindex, w.domain FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE e.id = ? AND t.workspace_id = ? AND e.status = 'published'"))
+        let row = match sqlx::query(&crate::db::sql("SELECT e.id AS entry_id, e.title, CAST(e.data AS CHAR) AS data, e.slug, DATE_FORMAT(e.created_at, '%Y-%m-%dT%H:%i:%sZ') AS created, DATE_FORMAT(e.updated_at, '%Y-%m-%dT%H:%i:%sZ') AS updated, t.id AS collection_id, t.theme AS collection_theme, t.slug AS collection_slug, t.permalink_pattern, w.site_title, w.site_language, w.noindex, w.domain, w.timezone, w.date_format FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE e.id = ? AND t.workspace_id = ? AND e.status = 'published'"))
             .bind(entry_id).bind(workspace_id).fetch_optional(pool).await {
             Ok(Some(row)) => row,
             Ok(None) => return themed_not_found(pool, workspace_id, path, base_url).await,
@@ -758,7 +783,7 @@ async fn public_entry(
         let Some((pattern, slug)) = split_path(path) else {
             return themed_not_found(pool, workspace_id, path, base_url).await;
         };
-        let row = match sqlx::query(&crate::db::sql("SELECT e.id AS entry_id, e.title, CAST(e.data AS CHAR) AS data, e.slug, DATE_FORMAT(e.created_at, '%Y-%m-%dT%H:%i:%sZ') AS created, DATE_FORMAT(e.updated_at, '%Y-%m-%dT%H:%i:%sZ') AS updated, t.id AS collection_id, t.theme AS collection_theme, t.slug AS collection_slug, w.site_title, w.site_language, w.noindex, w.domain FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE w.id = ? AND t.permalink_pattern = ? AND e.slug = ? AND e.status = 'published'"))
+        let row = match sqlx::query(&crate::db::sql("SELECT e.id AS entry_id, e.title, CAST(e.data AS CHAR) AS data, e.slug, DATE_FORMAT(e.created_at, '%Y-%m-%dT%H:%i:%sZ') AS created, DATE_FORMAT(e.updated_at, '%Y-%m-%dT%H:%i:%sZ') AS updated, t.id AS collection_id, t.theme AS collection_theme, t.slug AS collection_slug, w.site_title, w.site_language, w.noindex, w.domain, w.timezone, w.date_format FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE w.id = ? AND t.permalink_pattern = ? AND e.slug = ? AND e.status = 'published'"))
             .bind(workspace_id).bind(&pattern).bind(slug).fetch_optional(pool).await {
             Ok(Some(row)) => row,
             Ok(None) => return themed_not_found(pool, workspace_id, path, base_url).await,
@@ -883,7 +908,7 @@ async fn public_entry(
         ""
     };
     let page = if let Some(theme) = theme {
-        let siblings = sqlx::query(&crate::db::sql("SELECT title, slug, CAST(data AS CHAR) AS data FROM content_entries WHERE content_type_id = ? AND status = 'published' ORDER BY updated_at DESC, id DESC LIMIT 50"))
+        let siblings = sqlx::query(&crate::db::sql("SELECT title, slug, CAST(data AS CHAR) AS data, DATE_FORMAT(created_at, '%Y-%m-%dT%H:%i:%sZ') AS created FROM content_entries WHERE content_type_id = ? AND status = 'published' ORDER BY updated_at DESC, id DESC LIMIT 50"))
             .bind(row.get::<u64, _>("collection_id"))
             .fetch_all(pool)
             .await
@@ -910,6 +935,10 @@ async fn public_entry(
                             "url".into(),
                             web::escape(&entry_path(&pattern, slug).unwrap_or_default()),
                         ),
+                        (
+                            "date".into(),
+                            web::escape(&entry_date_for_row(entry, &row)),
+                        ),
                     ]),
                     fields,
                     collection: None,
@@ -924,7 +953,7 @@ async fn public_entry(
             } else {
                 ""
             };
-            let sql = crate::db::sql(&format!("SELECT e.title, e.slug, CAST(e.data AS CHAR) AS data, t.permalink_pattern FROM content_entries e JOIN content_types t ON t.id = e.content_type_id WHERE t.workspace_id = ? AND t.slug = ? AND e.status = 'published' AND t.permalink_pattern IS NOT NULL {filter} ORDER BY {order} LIMIT {limit}"));
+            let sql = crate::db::sql(&format!("SELECT e.title, e.slug, CAST(e.data AS CHAR) AS data, DATE_FORMAT(e.created_at, '%Y-%m-%dT%H:%i:%sZ') AS created, t.permalink_pattern FROM content_entries e JOIN content_types t ON t.id = e.content_type_id WHERE t.workspace_id = ? AND t.slug = ? AND e.status = 'published' AND t.permalink_pattern IS NOT NULL {filter} ORDER BY {order} LIMIT {limit}"));
             let mut query = sqlx::query(&sql)
                 .bind(workspace_id)
                 .bind(&collection.slug);
@@ -944,6 +973,10 @@ async fn public_entry(
                         ("title".into(), web::escape(entry.get::<&str, _>("title"))),
                         ("slug".into(), web::escape(slug)),
                         ("url".into(), web::escape(&url)),
+                        (
+                            "date".into(),
+                            web::escape(&entry_date_for_row(entry, &row)),
+                        ),
                     ]),
                     fields,
                     collection: Some(collection.clone()),
@@ -958,6 +991,17 @@ async fn public_entry(
             ("slug".into(), web::escape(row.get::<&str, _>("slug"))),
             ("url".into(), web::escape(path)),
             ("domain".into(), web::escape(row.get::<&str, _>("domain"))),
+            (
+                "date".into(),
+                web::escape(
+                    &entry_date(
+                        row.get::<&str, _>("created"),
+                        row.get::<&str, _>("timezone"),
+                        row.get::<&str, _>("date_format"),
+                    )
+                    .unwrap_or_default(),
+                ),
+            ),
         ]);
         let menus = super::menus::rendered_menus(pool, workspace_id).await;
         let (site_values, site_html_fields) =
