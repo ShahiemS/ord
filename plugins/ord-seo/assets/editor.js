@@ -6,11 +6,6 @@
     return typeof url === 'string' && /^\/uploads\/[a-f0-9]{64}\/[a-z0-9_.-]+$/i.test(url);
   }
 
-  function thumbnailUrl(url) {
-    return validMediaUrl(url) && /\.(png|jpe?g|webp|gif)$/i.test(url)
-      ? `/uploads/${url.split('/')[2]}/thumbnail` : '';
-  }
-
   function enablePreviews() {
     document.querySelectorAll('[data-serp-preview]').forEach((preview) => {
       if (preview.dataset.contentBound) return;
@@ -78,7 +73,8 @@
         preview.querySelectorAll('[data-social-domain]')
           .forEach((el) => { el.textContent = domain; });
         preview.querySelectorAll('[data-social-img]').forEach((el) => {
-          const src = image ? (thumbnailUrl(image) || image) : '';
+          const src = validMediaUrl(image) || /^https?:\/\//.test(image)
+            ? image : '';
           el.innerHTML = src ? `<img src="${src}" alt="">` : '';
           el.classList.toggle('social-img-empty', !src);
         });

@@ -1,7 +1,7 @@
 [plugin]
 id = "ord-seo"
 name = "Ord SEO"
-description = "Meta description, keywords and Open Graph tags, plus a word-count helper."
+description = "Meta description and Open Graph tags, plus a word-count helper."
 version = "1.0.0"
 author = "Ord"
 min_ord_version = "0.1.0"
@@ -13,6 +13,10 @@ editor_assets = ["editor.css", "editor.js"]
 label = "Ord SEO"
 url = "/ord-manage/plugins/ord-seo/settings"
 
+[[nav.children]]
+label = "Social"
+url = "/ord-manage/plugins/ord-seo/settings?tab=social"
+
 [[settings.fields]]
 key = "default_description"
 label = "Default description"
@@ -20,19 +24,16 @@ kind = "long_text"
 hint = "Used when an entry does not set its own meta description."
 
 [[settings.fields]]
-key = "keywords"
-label = "Keywords"
-kind = "text"
-
-[[settings.fields]]
 key = "twitter"
 label = "Twitter handle"
+section = "Social"
 kind = "text"
 hint = "With or without the leading @."
 
 [[settings.fields]]
 key = "default_image"
 label = "Default OG image"
+section = "Social"
 kind = "media"
 hint = "Fallback share image when an entry has no OG image."
 

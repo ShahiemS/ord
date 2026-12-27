@@ -1034,14 +1034,6 @@ fn serp_preview(
     )
 }
 
-fn media_thumbnail(url: &str) -> String {
-    url.strip_prefix("/uploads/")
-        .and_then(|path| path.split_once('/'))
-        .filter(|(key, _)| key.len() == 64)
-        .map(|(key, _)| format!("/uploads/{key}/thumbnail"))
-        .unwrap_or_default()
-}
-
 /// Facebook/WhatsApp and X link-card preview for plugins declaring
 /// `preview = "social"`. Binds to the plugin's `og_title`, `og_description`
 /// and `og_image` fields by convention, falling back to `seo_title` and
@@ -1087,13 +1079,10 @@ fn social_preview(
     };
     let empty = if empty { " serp-empty" } else { "" };
     let image = pick(&[&image_input, featured_input]);
-    let image = {
-        let thumbnail = media_thumbnail(image);
-        if thumbnail.is_empty() {
-            String::new()
-        } else {
-            format!(r#"<img src="{thumbnail}" alt="">"#)
-        }
+    let image = if image.is_empty() {
+        String::new()
+    } else {
+        format!(r#"<img src="{}" alt="">"#, web::escape(image))
     };
     let card = |class: &str, label: &str| -> String {
         format!(
@@ -1262,7 +1251,7 @@ fn entry_form(
                     section
                 };
                 radios.push_str(&format!(
-                    r#"<input class="sr-only" type="radio" name="{radio}" id="{radio}-{i}"{}>"#,
+                    r#"<input class="sr-only" type="radio" name="{radio}" id="{radio}-{i}" form="_plugin-tabs"{}>"#,
                     if i == 0 { " checked" } else { "" }
                 ));
                 bar.push_str(&format!(
@@ -2240,7 +2229,7 @@ mod tests {
         ];
         let html = entry_form(
             &item,
-            &[field.clone()],
+            &[field],
             &values("test"),
             "",
             Some(1),
@@ -2250,12 +2239,12 @@ mod tests {
             ("", "", ""),
         );
         assert_eq!(html.matches("/plugins/ord-seo/assets/").count(), 2);
-        assert!(html.contains(
-            r#"<link rel="stylesheet" href="/plugins/ord-seo/assets/editor.css">"#
-        ));
-        assert!(html.contains(
-            r#"<script src="/plugins/ord-seo/assets/editor.js" defer></script>"#
-        ));
+        assert!(
+            html.contains(r#"<link rel="stylesheet" href="/plugins/ord-seo/assets/editor.css">"#)
+        );
+        assert!(
+            html.contains(r#"<script src="/plugins/ord-seo/assets/editor.js" defer></script>"#)
+        );
     }
 
     #[test]

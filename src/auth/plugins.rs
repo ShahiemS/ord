@@ -5,7 +5,7 @@ use super::{
 };
 use axum::{
     Form, Router,
-    extract::{DefaultBodyLimit, Multipart, Path, State},
+    extract::{DefaultBodyLimit, Multipart, Path, Query, State},
     http::{HeaderMap, StatusCode, header},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
@@ -72,6 +72,19 @@ fn default_entrypoint() -> String {
 struct NavItem {
     label: String,
     url: String,
+    #[serde(default)]
+    children: Vec<NavItem>,
+}
+
+fn valid_nav(item: &NavItem) -> bool {
+    !item.label.trim().is_empty() && item.url.starts_with("/ord-manage/") && item.url.len() <= 200
+}
+
+/// A plugin sidebar entry with optional child links.
+pub(super) struct PluginNav {
+    pub label: String,
+    pub url: String,
+    pub children: Vec<(String, String)>,
 }
 
 #[derive(Deserialize, Default)]
@@ -159,7 +172,8 @@ fn load_plugin(path: &std::path::Path) -> Option<Plugin> {
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
         });
-    if !valid_fields(&manifest.settings.fields) || !valid_fields(&manifest.fields) || !valid_assets {
+    if !valid_fields(&manifest.settings.fields) || !valid_fields(&manifest.fields) || !valid_assets
+    {
         return None;
     }
     let wasm = crate::wasm::load(&path.join(&manifest.plugin.entrypoint));
@@ -183,10 +197,11 @@ fn load_plugin(path: &std::path::Path) -> Option<Plugin> {
         nav: manifest
             .nav
             .into_iter()
-            .filter(|item| {
-                !item.label.trim().is_empty()
-                    && item.url.starts_with("/ord-manage/")
-                    && item.url.len() <= 200
+            .filter(valid_nav)
+            .map(|mut item| {
+                item.children.retain(valid_nav);
+                item.children.truncate(8);
+                item
             })
             .collect(),
         settings_fields: manifest.settings.fields,
@@ -367,16 +382,22 @@ fn invoke_named(
 }
 
 /// Sidebar items: manifest `[[nav]]` entries plus `admin.navigation` hook results.
-pub(super) async fn navigation_items(pool: &MySqlPool, workspace_id: u64) -> Vec<(String, String)> {
-    let mut items: Vec<(String, String)> = Vec::new();
-    let push = |items: &mut Vec<(String, String)>, label: String, url: String| {
-        if !items.iter().any(|(_, existing)| *existing == url) {
-            items.push((label, url));
+/// Items may carry `children` for nested sidebar links.
+pub(super) async fn navigation_items(pool: &MySqlPool, workspace_id: u64) -> Vec<PluginNav> {
+    let mut items: Vec<PluginNav> = Vec::new();
+    let push = |items: &mut Vec<PluginNav>, label: String, url: String, children: Vec<(String, String)>| {
+        if !items.iter().any(|existing| existing.url == url) {
+            items.push(PluginNav { label, url, children });
         }
     };
     for (plugin, settings) in active(pool, workspace_id).await {
         for item in &plugin.nav {
-            push(&mut items, item.label.clone(), item.url.clone());
+            let children = item
+                .children
+                .iter()
+                .map(|child| (child.label.clone(), child.url.clone()))
+                .collect();
+            push(&mut items, item.label.clone(), item.url.clone(), children);
         }
         if let Some(output) = invoke(
             &plugin,
@@ -391,10 +412,27 @@ pub(super) async fn navigation_items(pool: &MySqlPool, workspace_id: u64) -> Vec
                 for item in list.iter().filter_map(|v| {
                     let label = v.get("label")?.as_str()?.to_owned();
                     let url = v.get("url")?.as_str()?.to_owned();
+                    let children = v
+                        .get("children")
+                        .and_then(|c| c.as_array())
+                        .map(|c| {
+                            c.iter()
+                                .filter_map(|child| {
+                                    let label = child.get("label")?.as_str()?.to_owned();
+                                    let url = child.get("url")?.as_str()?.to_owned();
+                                    (label.len() <= 60
+                                        && url.starts_with("/ord-manage/")
+                                        && url.len() <= 200)
+                                        .then_some((label, url))
+                                })
+                                .take(8)
+                                .collect()
+                        })
+                        .unwrap_or_default();
                     (label.len() <= 60 && url.starts_with('/') && url.len() <= 200)
-                        .then_some((label, url))
+                        .then_some((label, url, children))
                 }) {
-                    push(&mut items, item.0, item.1);
+                    push(&mut items, item.0, item.1, item.2);
                 }
             }
         }
@@ -812,6 +850,7 @@ async fn settings(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
+    Query(query): Query<Values>,
 ) -> PageResult {
     let ctx = context(&state, &headers).await?;
     let Some(plugin) = discover().into_iter().find(|p| p.id == id) else {
@@ -823,36 +862,80 @@ async fn settings(
         .and_then(|s| s.get(&id).map(|(_, v)| v.clone()))
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default();
-    let media = if plugin
+    let has_media = plugin
         .settings_fields
         .iter()
-        .any(|field| field.kind == "media")
-    {
+        .any(|field| field.kind == "media");
+    let media = if has_media {
         content::media_options(&state.pool, ctx.workspace_id).await
     } else {
         Vec::new()
     };
-    let fields = plugin
-        .settings_fields
-        .iter()
-        .map(|field| {
-            let value = saved.get(&field.key).map_or("", String::as_str);
-            format!(
-                "{}{}",
-                content::field_input(&field.key, &field.label, &field.kind, value, false, &media),
-                if field.hint.is_empty() {
-                    String::new()
-                } else {
-                    format!(r#"<p class="field-hint">{}</p>"#, web::escape(&field.hint))
-                }
-            )
-        })
-        .collect::<String>();
+    let render_field = |field: &FieldDecl| {
+        let value = saved.get(&field.key).map_or("", String::as_str);
+        format!(
+            "{}{}",
+            content::field_input(&field.key, &field.label, &field.kind, value, false, &media),
+            if field.hint.is_empty() {
+                String::new()
+            } else {
+                format!(r#"<p class="field-hint">{}</p>"#, web::escape(&field.hint))
+            }
+        )
+    };
+    let mut sections: Vec<&str> = Vec::new();
+    for field in &plugin.settings_fields {
+        if !sections.contains(&field.section.as_str()) {
+            sections.push(&field.section);
+        }
+    }
+    sections.truncate(5);
+    let fields = if sections.is_empty()
+        || (sections.len() == 1 && sections[0].is_empty())
+    {
+        plugin.settings_fields.iter().map(&render_field).collect()
+    } else {
+        let selected = query.get("tab").map_or(0, |tab| {
+            sections
+                .iter()
+                .position(|section| section.eq_ignore_ascii_case(tab))
+                .unwrap_or(0)
+        });
+        let mut radios = String::new();
+        let mut bar = String::new();
+        let mut panels = String::new();
+        for (i, section) in sections.iter().enumerate() {
+            let tab = if section.is_empty() { "General" } else { section };
+            radios.push_str(&format!(
+                r#"<input class="sr-only" type="radio" name="settings-tabs" id="settings-tabs-{i}" form="_plugin-tabs"{}>"#,
+                if i == selected { " checked" } else { "" }
+            ));
+            bar.push_str(&format!(
+                r#"<label for="settings-tabs-{i}" role="tab">{}</label>"#,
+                web::escape(tab)
+            ));
+            let section_fields = plugin
+                .settings_fields
+                .iter()
+                .filter(|field| field.section == *section)
+                .map(&render_field)
+                .collect::<String>();
+            panels.push_str(&format!(r#"<section class="plugin-tab-panel">{section_fields}</section>"#));
+        }
+        format!(
+            r#"<div class="plugin-tabs">{radios}<div class="plugin-tab-bar" role="tablist">{bar}</div>{panels}</div>"#
+        )
+    };
     let token = ctx.csrf.clone();
     let name = web::escape(&plugin.name);
-    let body = format!(
-        r#"<section class="card w-full"><p class="eyebrow">PLUGIN SETTINGS</p><h1>{name}</h1><form method="post" action="/ord-manage/plugins/{id}/settings"><input type="hidden" name="csrf" value="{token}">{fields}<button class="primary" type="submit">Save settings</button><p class="alternate"><a href="/ord-manage/plugins">Back to plugins</a></p></form></section>"#
+    let workspace_id = ctx.workspace_id;
+    let mut body = format!(
+        r#"<section class="card w-full"><p class="eyebrow">PLUGIN SETTINGS</p><h1>{name}</h1><form method="post" action="/ord-manage/plugins/{id}/settings"><input type="hidden" name="csrf" value="{token}"><input type="hidden" name="workspace_id" value="{workspace_id}">{fields}<button class="primary" type="submit">Save settings</button><p class="alternate"><a href="/ord-manage/plugins">Back to plugins</a></p></form></section>"#
     );
+    if has_media {
+        body.push_str(content::media_picker_dialog());
+        body.push_str(r#"<script src="/assets/content.js" defer></script>"#);
+    }
     Ok(page(&state, &ctx, "Plugins", &body).await)
 }
 

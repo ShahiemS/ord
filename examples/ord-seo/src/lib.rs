@@ -109,7 +109,7 @@ pub extern "C" fn content_before_render(ptr: i32, len: i32) -> i64 {
     respond(&Value::Object(data))
 }
 
-/// theme.head — meta description, keywords, canonical URL, Open Graph and
+/// theme.head — meta description, canonical URL, Open Graph and
 /// Twitter tags.
 ///
 /// Fallback order:
@@ -171,7 +171,6 @@ pub extern "C" fn theme_head(ptr: i32, len: i32) -> i64 {
             setting(&input, "default_image")
         }
     };
-    let keywords = setting(&input, "keywords");
     let twitter = setting(&input, "twitter").trim_start_matches('@');
 
     let mut html = String::new();
@@ -179,12 +178,6 @@ pub extern "C" fn theme_head(ptr: i32, len: i32) -> i64 {
         html.push_str(&format!(
             "<meta name=\"description\" content=\"{}\">",
             attr(description)
-        ));
-    }
-    if !keywords.is_empty() {
-        html.push_str(&format!(
-            "<meta name=\"keywords\" content=\"{}\">",
-            attr(keywords)
         ));
     }
     if !url.is_empty() {

@@ -447,7 +447,7 @@ fn dashboard_sidebar(
     site: Option<&super::workspaces::WorkspaceSummary>,
     collections: &[(u64, String)],
     selected_collection: Option<u64>,
-    plugin_items: &[(String, String)],
+    plugin_items: &[super::plugins::PluginNav],
 ) -> String {
     let dashboard_active = if section == "Dashboard" {
         " active"
@@ -566,12 +566,19 @@ fn dashboard_sidebar(
         ""
     };
     let mut plugin_links = String::new();
-    for (label, url) in plugin_items {
+    for item in plugin_items {
         plugin_links.push_str(&format!(
-            r#"<a class="workspace-nav-item" href="{}">{plugins_icon}<span class="collection-nav-name">{}</span></a>"#,
-            escape(url),
-            escape(label)
+            r#"<a class="workspace-nav-item nav-plugin" href="{}">{plugins_icon}<span class="collection-nav-name">{}</span></a>"#,
+            escape(&item.url),
+            escape(&item.label)
         ));
+        for (label, url) in &item.children {
+            plugin_links.push_str(&format!(
+                r#"<a class="workspace-nav-item nav-plugin-child" href="{}"><span class="collection-nav-name">{}</span></a>"#,
+                escape(url),
+                escape(label)
+            ));
+        }
     }
     let mut collection_links = String::new();
     for (id, name) in collections {
