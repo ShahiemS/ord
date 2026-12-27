@@ -1,7 +1,47 @@
-<article class="ad-entry" data-slug="{{slug}}">
-  <div class="ad-heading"><div class="ad-container"><a href="/">AlmereDirect</a><h1>{{title}}</h1></div></div>
-  <div class="ad-container ad-copy"><dl>{{content}}</dl></div>
-</article>
-<section class="ad-container ad-related" aria-label="Meer nieuws"><h2 class="section-title">Meer nieuws</h2>
-  <div class="ad-list">{{#each entries}}<a href="{{url}}" class="info-card" data-entry="{{slug}}">{{title}}</a>{{/each}}</div>
+<section class="relative isolate overflow-hidden bg-petrol text-white" aria-labelledby="page-title">
+  <div class="mx-auto w-full max-w-[1300px] py-9 sm:py-12 lg:py-[53px]">
+    <div class="pointer-events-none absolute -right-10 top-1/2 w-[188px] -translate-y-[43%] select-none opacity-20 sm:right-[6%] sm:w-[265px] lg:right-[10%] lg:w-[320px]" aria-hidden="true"><img src="/themes/almeredirect/assets/mark.svg" class="h-auto w-full" alt="" aria-hidden="true"></div>
+    <div class="relative z-10 max-w-3xl">
+      <p class="mb-3 flex items-center gap-2 text-sm font-bold uppercase tracking-[0.08em] text-mint"><img src="/themes/almeredirect/assets/icons/NewsIconWhite.svg" class="icon size-4" alt="" aria-hidden="true"><span>AlmereDirect</span><span class="text-white/40" aria-hidden="true">/</span><span class="font-normal normal-case tracking-normal">Nieuws</span></p>
+      <h1 id="page-title" class="text-[34px] font-bold leading-[1.14] tracking-[-1px] sm:text-[44px] lg:text-[50px]">{{title}}</h1>
+      <p class="mt-4 max-w-xl text-[15px] leading-relaxed text-mint sm:text-lg">{{field:beschrijving}}</p>
+    </div>
+  </div>
 </section>
+
+<div class="mx-auto w-full max-w-[1300px]">
+  <nav class="flex min-h-[56px] flex-wrap items-center gap-2.5 text-[13px] text-muted sm:text-sm" aria-label="Broodkruimelnavigatie">
+    <a href="/" class="btn-plain text-[13px] sm:text-sm"><img src="/themes/almeredirect/assets/icons/Home01Icon.svg" class="icon" alt="" aria-hidden="true"> Home</a>
+    <img src="/themes/almeredirect/assets/icons/ArrowRight01Icon.svg" class="icon" alt="" aria-hidden="true">
+    <a href="/posts" class="btn-plain text-[13px] sm:text-sm">Nieuws</a>
+    <img src="/themes/almeredirect/assets/icons/ArrowRight01Icon.svg" class="icon" alt="" aria-hidden="true">
+    <span aria-current="page" class="font-bold text-petrol">{{title}}</span>
+  </nav>
+</div>
+
+<article class="mx-auto w-full max-w-[1300px] pb-10 sm:pb-14" data-slug="{{slug}}">
+  <div class="grid gap-8 lg:grid-cols-[minmax(0,860px)_392px] lg:gap-12">
+    <div class="min-w-0">
+      <div class="flex flex-wrap items-center gap-3 text-sm font-bold text-muted">
+        <span class="inline-flex items-center gap-2.5 rounded-md bg-surface px-3.5 py-2.5 text-teal"><img src="/themes/almeredirect/assets/icons/NewsIcon.svg" class="icon size-4" alt="" aria-hidden="true">AlmereDirect</span>
+        <span class="inline-flex items-center gap-2.5 rounded-md bg-surface px-3.5 py-2.5"><img src="/themes/almeredirect/assets/icons/Calendar02Icon.svg" class="icon size-4" alt="" aria-hidden="true">{{field:datum}}</span>
+      </div>
+      <div class="ad-copy mt-5">{{content}}</div>
+    </div>
+    <aside class="grid content-start gap-5 lg:pt-1" aria-label="Aanbevolen artikelen en advertenties">
+      <div class="rounded-lg border border-line bg-white p-5">
+        <h2 class="card-title">Aanbevolen artikelen</h2>
+        <div class="mt-5 grid gap-3">
+          {{#each entries}}<a href="{{url}}" class="group flex gap-3 rounded-md p-2 -m-2 transition hover:bg-surface"><img src="{{field:afbeelding}}" class="size-16 shrink-0 rounded-md bg-mint/50 object-cover" alt="{{title}}"><span class="min-w-0"><span class="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wide text-teal"><img src="/themes/almeredirect/assets/icons/NewsIcon.svg" class="icon size-3.5" alt="" aria-hidden="true">Nieuws</span><h3 class="mt-1.5 text-sm font-bold leading-snug text-ink group-hover:text-teal">{{title}}</h3></span></a>{{/each}}
+          <a href="/posts" class="group flex gap-3 rounded-md p-2 -m-2 transition hover:bg-surface"><div class="flex size-16 shrink-0 items-center justify-center rounded-md bg-mint/50"><img src="/themes/almeredirect/assets/mark.svg" class="size-8" alt="AlmereDirect"></div><span class="min-w-0"><span class="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wide text-teal"><img src="/themes/almeredirect/assets/icons/NewsIcon.svg" class="icon size-3.5" alt="" aria-hidden="true">AlmereDirect</span><h3 class="mt-1.5 text-sm font-bold leading-snug text-ink group-hover:text-teal">Terug naar alle nieuwsberichten</h3></span></a>
+        </div>
+      </div>
+      <div class="rounded-lg border border-line bg-white p-5">
+        <p class="inline-flex rounded-sm bg-yellow px-2.5 py-1 text-xs font-extrabold uppercase tracking-wide text-ink">Advertentie</p>
+        <h2 class="card-title mt-4">Hier uw advertentie</h2>
+        <p class="mt-2 text-sm leading-relaxed text-body">Bereik inwoners en ondernemers in Almere op een zichtbare plek binnen lokale content.</p>
+        <a href="/?gids=adverteren" class="btn-primary mt-5 w-full">Adverteren</a>
+      </div>
+    </aside>
+  </div>
+</article>

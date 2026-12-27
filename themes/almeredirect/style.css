@@ -26,6 +26,8 @@ body[data-ord-url="/"] .ad-heading{display:none}
 .ad-copy .entry-blocks>*+*{margin-top:1.2em}
 .ad-copy .entry-blocks blockquote{margin:0;padding-left:1.2em;border-left:3px solid #007c70}
 .ad-copy .entry-blocks img{max-width:100%;height:auto;border-radius:8px}
+.ad-copy .entry-media{white-space:normal;margin-bottom:1.2em}
+.ad-copy .entry-media img{display:block;max-width:100%;height:auto;border-radius:8px}
 .ad-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:16px;margin-top:20px;overflow-wrap:anywhere}
 .ad-related{padding-bottom:42px}
 .ad-list a:hover{background:#f4f8f6}

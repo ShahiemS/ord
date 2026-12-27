@@ -840,6 +840,27 @@ async fn public_entry(
             continue;
         }
         let label = web::escape(field.get::<&str, _>("label"));
+        if kind == "media" {
+            let url = web::escape(value);
+            let filename = value.rsplit('/').next().unwrap_or(value.as_str());
+            let image = filename
+                .rsplit_once('.')
+                .is_some_and(|(_, extension)| {
+                    matches!(
+                        extension.to_ascii_lowercase().as_str(),
+                        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "avif" | "bmp" | "ico"
+                    )
+                });
+            let rendered = if image {
+                format!(r#"<img src="{url}" alt="{label}" loading="lazy">"#)
+            } else {
+                format!(r#"<a href="{url}">{}</a>"#, web::escape(filename))
+            };
+            body.push_str(&format!(
+                r#"<div><dd class="entry-media">{rendered}</dd></div>"#
+            ));
+            continue;
+        }
         let value = if kind == "boolean" {
             if value == "true" {
                 "Yes".into()
