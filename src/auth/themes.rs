@@ -57,7 +57,11 @@ fn theme_name(css: &str, slug: &str) -> String {
 }
 
 fn read_part(slug: &str, file: &str) -> Option<String> {
-    let path = theme_dir(slug).join(file);
+    read_part_at(&theme_dir(slug), file)
+}
+
+fn read_part_at(dir: &std::path::Path, file: &str) -> Option<String> {
+    let path = dir.join(file);
     let bytes = std::fs::read(path).ok()?;
     (bytes.len() <= MAX_PART)
         .then(|| String::from_utf8(bytes).ok())
@@ -82,49 +86,66 @@ fn load_theme(slug: &str) -> Option<Theme> {
     if !valid_slug(slug) {
         return None;
     }
+    load_theme_at(&theme_dir(slug), slug)
+}
+
+fn load_theme_at(dir: &std::path::Path, slug: &str) -> Option<Theme> {
     let mut posts = HashMap::new();
     let mut blocks = HashMap::new();
-    if let Ok(files) = std::fs::read_dir(theme_dir(slug)) {
+    if let Ok(files) = std::fs::read_dir(dir) {
         for file in files.flatten() {
             let Some(name) = file.file_name().to_str().map(str::to_owned) else {
                 continue;
             };
-            let Some(collection) = name
+            if let Some(collection) = name
                 .strip_prefix("post-")
                 .and_then(|name| name.strip_suffix(".html"))
-            else {
-                continue;
-            };
-            if valid_collection_slug(collection)
-                && let Some(template) = read_part(slug, &name)
             {
-                posts.insert(collection.to_owned(), template);
-                continue;
-            }
-            let Some(block) = name
+                if valid_collection_slug(collection)
+                    && let Some(template) = read_part_at(dir, &name)
+                {
+                    posts.insert(collection.to_owned(), template);
+                }
+            } else if let Some(block) = name
                 .strip_prefix("block-")
                 .and_then(|name| name.strip_suffix(".html"))
-            else {
+            {
+                if valid_collection_slug(block)
+                    && let Some(template) = read_part_at(dir, &name)
+                {
+                    blocks.insert(block.to_owned(), template);
+                }
+            }
+        }
+    }
+    // `blocks/<type>.html` partials live in their own folder and take
+    // precedence over the flat `block-<type>.html` convention.
+    if let Ok(files) = std::fs::read_dir(dir.join("blocks")) {
+        for file in files.flatten() {
+            let Some(name) = file.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let Some(block) = name.strip_suffix(".html") else {
                 continue;
             };
             if valid_collection_slug(block)
-                && let Some(template) = read_part(slug, &name)
+                && let Some(template) = read_part_at(dir, &format!("blocks/{name}"))
             {
                 blocks.insert(block.to_owned(), template);
             }
         }
     }
-    let css = read_part(slug, "style.css").unwrap_or_default();
+    let css = read_part_at(dir, "style.css").unwrap_or_default();
     Some(Theme {
         slug: slug.to_owned(),
         name: theme_name(&css, slug),
-        page: read_part(slug, "page.html")?,
-        not_found: read_part(slug, "404.html"),
-        post: read_part(slug, "post.html")?,
+        page: read_part_at(dir, "page.html")?,
+        not_found: read_part_at(dir, "404.html"),
+        post: read_part_at(dir, "post.html")?,
         posts,
         blocks,
-        header: read_part(slug, "header.html").unwrap_or_default(),
-        footer: read_part(slug, "footer.html").unwrap_or_default(),
+        header: read_part_at(dir, "header.html").unwrap_or_default(),
+        footer: read_part_at(dir, "footer.html").unwrap_or_default(),
         has_css: !css.is_empty(),
     })
 }
@@ -631,11 +652,13 @@ pub(super) fn blocks_plain_text(data: &str) -> String {
                     let textual = |value: &str| {
                         !(value.starts_with("/uploads/")
                             || value.starts_with("http://")
-                            || value.starts_with("https://"))
+                            || value.starts_with("https://")
+                            || value == "true")
                     };
+                    let meta = |key: &str| key == "type" || key.ends_with("_target");
                     let text = block
                         .iter()
-                        .filter(|(key, _)| key.as_str() != "type")
+                        .filter(|(key, _)| !meta(key))
                         .filter_map(|(_, value)| match value {
                             serde_json::Value::String(value) if textual(value) => {
                                 Some(value.clone())
@@ -646,8 +669,9 @@ pub(super) fn blocks_plain_text(data: &str) -> String {
                                     .filter_map(|item| {
                                         item.as_object().map(|object| {
                                             object
-                                                .values()
-                                                .filter_map(|value| value.as_str())
+                                                .iter()
+                                                .filter(|(key, _)| !meta(key))
+                                                .filter_map(|(_, value)| value.as_str())
                                                 .filter(|value| textual(value))
                                                 .collect::<Vec<_>>()
                                                 .join(" ")
@@ -1040,7 +1064,7 @@ async fn show(
     let mut block_partials: Vec<&String> = theme.blocks.keys().collect();
     block_partials.sort();
     for block in block_partials {
-        let file = format!("block-{block}.html");
+        let file = format!("blocks/{block}.html");
         files.push_str(&format!(
             r#"<li class="content-field-row"><code>{file}</code><span class="theme-file-status installed">Installed</span></li>"#
         ));
@@ -1049,7 +1073,7 @@ async fn show(
     let body = format!(
         r#"<section class="dashboard menu-overview">
 <div class="menu-overview-heading"><div><p class="eyebrow">THEME</p><h1>{name}{badge}</h1><p class="menu-overview-description"><code>{path}</code></p></div><div class="menu-overview-actions"><a class="collection-secondary-action" href="/ord-manage/customizer">Customizer</a>{activate}</div></div>{notice}
-<div class="menu-overview-layout"><div class="menu-editor-main"><section class="card"><h2>Files</h2><ul class="content-fields">{files}</ul><p class="field-hint mt-4">Edit these files on disk to change the theme. Use <code>post-collection-slug.html</code> to give one collection its own entry template; <code>post.html</code> remains the fallback. Use <code>block-text.html</code>, <code>block-heading.html</code>, <code>block-image.html</code>, <code>block-quote.html</code>, <code>block-button.html</code>, or <code>block-divider.html</code> to style each Content blocks type; their values fill <code>{{{{type}}}}</code>, <code>{{{{text}}}}</code>, <code>{{{{html}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{alt}}}}</code>, <code>{{{{caption}}}}</code>, <code>{{{{cite}}}}</code>, <code>{{{{label}}}}</code>, and <code>{{{{level}}}}</code>. A field's custom block types render with <code>block-&lt;your-slug&gt;.html</code>; its fields fill <code>{{{{key}}}}</code> tokens (<code>{{{{key:raw}}}}</code> renders a value unescaped, for sanitized rich text) and repeater fields loop with <code>{{{{#each key}}}}…{{{{/each}}}}</code>. Templates support <code>{{{{title}}}}</code>, <code>{{{{site_title}}}}</code>, <code>{{{{content}}}}</code>, <code>{{{{header}}}}</code>, <code>{{{{footer}}}}</code>, <code>{{{{stylesheet}}}}</code>, <code>{{{{language}}}}</code>, <code>{{{{slug}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{domain}}}}</code>, <code>{{{{robots}}}}</code>, and <code>{{{{field:key}}}}</code>. Render menus with <code>{{{{menu:slug}}}}</code>, loop sibling published entries with <code>{{{{#each entries}}}}…{{{{/each}}}}</code>, or a collection with <code>{{{{#each collection:slug}}}}…{{{{/each}}}}</code>. Add <code>sort:title</code> or <code>limit:3</code> inside the opening tag to sort or shorten the list. Rich text fields render their saved HTML through <code>{{{{field:key}}}}</code>. Site values from the <a href="/ord-manage/customizer">Customizer</a> render with <code>{{{{site:key}}}}</code>, such as <code>{{{{site:logo}}}}</code>.</p>{used_by}</section></div>
+<div class="menu-overview-layout"><div class="menu-editor-main"><section class="card"><h2>Files</h2><ul class="content-fields">{files}</ul><p class="field-hint mt-4">Edit these files on disk to change the theme. Use <code>post-collection-slug.html</code> to give one collection its own entry template; <code>post.html</code> remains the fallback. Use <code>block-text.html</code>, <code>block-heading.html</code>, <code>block-image.html</code>, <code>block-quote.html</code>, <code>block-button.html</code>, or <code>block-divider.html</code> to style each Content blocks type; their values fill <code>{{{{type}}}}</code>, <code>{{{{text}}}}</code>, <code>{{{{html}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{alt}}}}</code>, <code>{{{{caption}}}}</code>, <code>{{{{cite}}}}</code>, <code>{{{{label}}}}</code>, and <code>{{{{level}}}}</code>. A field's custom block types render with <code>blocks/&lt;your-slug&gt;.html</code> (or the flat <code>block-&lt;slug&gt;.html</code>); its fields fill <code>{{{{key}}}}</code> tokens (<code>{{{{key:raw}}}}</code> renders a value unescaped, for sanitized rich text) and repeater fields loop with <code>{{{{#each key}}}}…{{{{/each}}}}</code>. Templates support <code>{{{{title}}}}</code>, <code>{{{{site_title}}}}</code>, <code>{{{{content}}}}</code>, <code>{{{{header}}}}</code>, <code>{{{{footer}}}}</code>, <code>{{{{stylesheet}}}}</code>, <code>{{{{language}}}}</code>, <code>{{{{slug}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{domain}}}}</code>, <code>{{{{robots}}}}</code>, and <code>{{{{field:key}}}}</code>. Render menus with <code>{{{{menu:slug}}}}</code>, loop sibling published entries with <code>{{{{#each entries}}}}…{{{{/each}}}}</code>, or a collection with <code>{{{{#each collection:slug}}}}…{{{{/each}}}}</code>. Add <code>sort:title</code> or <code>limit:3</code> inside the opening tag to sort or shorten the list. Rich text fields render their saved HTML through <code>{{{{field:key}}}}</code>. Site values from the <a href="/ord-manage/customizer">Customizer</a> render with <code>{{{{site:key}}}}</code>, such as <code>{{{{site:logo}}}}</code>.</p>{used_by}</section></div>
 <aside class="card menu-overview-theme" aria-labelledby="theme-rename-heading"><span class="menu-overview-theme-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg></span><h2 id="theme-rename-heading">Rename theme</h2><p>Shown in the theme list. Saved as the “Theme Name” header in <code>style.css</code>.</p><form method="post" action="/ord-manage/themes/{slug_escaped}/rename">{hidden}<label for="theme-name">Name</label><input id="theme-name" name="name" value="{name}" maxlength="80" required><button class="site-action mt-4" type="submit">Rename theme</button></form></aside></div></section>"#
     );
     Ok(page(&state, &headers, &ctx, "Theme", &body, StatusCode::OK).await)
@@ -1438,6 +1462,23 @@ mod tests {
         assert!(escaped.contains("&lt;script&gt;"));
         assert_eq!(render_blocks("not json", &HashMap::new()), "");
         assert_eq!(blocks_plain_text(data), "Welkom Body Mooi");
+    }
+
+    #[test]
+    fn loads_block_partials_from_folder_and_flat_files() {
+        let dir = std::env::temp_dir().join(format!("ord-theme-test-{}", std::process::id()));
+        let blocks_dir = dir.join("blocks");
+        std::fs::create_dir_all(&blocks_dir).unwrap();
+        std::fs::write(dir.join("page.html"), "{{content}}").unwrap();
+        std::fs::write(dir.join("post.html"), "{{content}}").unwrap();
+        std::fs::write(blocks_dir.join("cta.html"), "CTA {{heading}}").unwrap();
+        std::fs::write(dir.join("block-hero.html"), "HERO {{text}}").unwrap();
+        std::fs::write(dir.join("block-bad!.html"), "nope").unwrap();
+        let theme = load_theme_at(&dir, "test-theme").unwrap();
+        assert_eq!(theme.blocks["cta"], "CTA {{heading}}");
+        assert_eq!(theme.blocks["hero"], "HERO {{text}}");
+        assert!(!theme.blocks.contains_key("bad!"));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

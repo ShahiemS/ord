@@ -1,7 +1,99 @@
-<article class="ad-entry" data-slug="{{slug}}">
-  <div class="ad-heading"><div class="ad-container"><a href="/">AlmereDirect</a><h1>{{title}}</h1></div></div>
-  <div class="ad-container ad-copy"><dl>{{content}}</dl></div>
-</article>
-<section class="ad-container ad-related" aria-label="Meer categorieën"><h2 class="section-title">Meer categorieën</h2>
-  <div class="ad-list">{{#each entries}}<a href="{{url}}" class="info-card" data-entry="{{slug}}">{{title}}</a>{{/each}}</div>
+<section class="relative isolate overflow-hidden bg-petrol text-white" aria-labelledby="page-title">
+  <div class="mx-auto w-full max-w-[1300px] py-9 sm:py-12 lg:py-[53px]">
+    <div class="pointer-events-none absolute -right-10 top-1/2 w-[188px] -translate-y-[43%] select-none opacity-20 sm:right-[6%] sm:w-[265px] lg:right-[10%] lg:w-[320px]" aria-hidden="true"><img src="/ord-assets/almeredirect/mark.svg" class="h-auto w-full" alt="" aria-hidden="true"></div>
+    <div class="relative z-10 max-w-3xl">
+      <h1 id="page-title" class="text-[34px] font-bold leading-[1.14] tracking-[-1px] sm:text-[44px] lg:text-[50px]">{{title}}</h1>
+      <p class="mt-4 max-w-xl text-[15px] leading-relaxed text-mint sm:text-lg">{{field:beschrijving}}</p>
+    </div>
+  </div>
+</section>
+
+<div class="mx-auto w-full max-w-[1300px]">
+  <nav class="flex min-h-[56px] flex-wrap items-center gap-2.5 text-[13px] text-muted sm:text-sm" aria-label="Broodkruimelnavigatie">
+    <a href="/" class="btn-plain text-[13px] sm:text-sm"><img src="/ord-assets/almeredirect/icons/Home01Icon.svg" class="icon" alt="" aria-hidden="true"> Home</a>
+    <img src="/ord-assets/almeredirect/icons/ArrowRight01Icon.svg" class="icon" alt="" aria-hidden="true">
+    <a href="/" class="btn-plain text-[13px] sm:text-sm">Categorieën</a>
+    <img src="/ord-assets/almeredirect/icons/ArrowRight01Icon.svg" class="icon" alt="" aria-hidden="true">
+    <span aria-current="page" class="font-bold text-petrol">{{title}}</span>
+  </nav>
+</div>
+
+<section class="mx-auto w-full max-w-[1300px] pb-9 pt-5 sm:pb-12 sm:pt-7 lg:pb-14 lg:pt-8">
+  <div class="grid items-start gap-8 lg:grid-cols-[280px_minmax(0,1fr)] lg:gap-10">
+    <aside class="rounded-lg border border-line p-5 sm:p-6">
+      <h2 class="text-[18px] font-bold text-petrol">Filters</h2>
+      <div class="mt-5">
+        <h3 class="text-sm font-bold text-body">Stadsdeel</h3>
+        <div class="mt-3 grid gap-2">
+          <button type="button" class="menu-item !border-teal !bg-mint">Heel Almere</button>
+          {{#each collection:city sort:title}}<a href="{{url}}" class="menu-item">{{title}}</a>{{/each}}
+        </div>
+      </div>
+      <div class="mt-6 border-t border-line pt-5">
+        <h3 class="text-sm font-bold text-body">Type</h3>
+        <div class="mt-3 flex flex-wrap gap-2">
+          <button type="button" class="menu-item">Restaurant</button>
+          <button type="button" class="menu-item">Café</button>
+          <button type="button" class="menu-item">Bakker</button>
+          <button type="button" class="menu-item">Afhalen</button>
+          <button type="button" class="menu-item">Nu geopend</button>
+        </div>
+      </div>
+      <div class="mt-6 rounded-lg border border-yellow bg-[#fffaf0] p-5">
+        <p class="text-xs font-extrabold uppercase tracking-wide text-ink">Advertentie</p>
+        <h3 class="mt-3 text-[18px] font-bold text-petrol">Uw bedrijf hier?</h3>
+        <p class="mt-2 text-sm leading-relaxed text-body">Word zichtbaar voor klanten die zoeken naar {{title}} in Almere.</p>
+        <a href="/aanmelden" class="btn-primary mt-4 w-full">Bedrijf aanmelden</a>
+      </div>
+    </aside>
+
+    <div class="min-w-0">
+      <div class="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h2 class="section-title">Bedrijven in {{title}}</h2>
+          <p class="mt-2 text-[15px] text-body">Lokale adressen in Almere.</p>
+        </div>
+        <label class="grid gap-2 text-sm font-bold text-ink sm:min-w-[220px]">Sorteer op
+          <select id="sort-results" class="rounded-md border border-line bg-white px-4 py-3 text-[15px] font-normal text-ink outline-none transition focus:border-teal">
+            <option value="recommended">Aanbevolen</option>
+            <option value="votes">Meeste stemmen</option>
+            <option value="name">Naam A-Z</option>
+            <option value="open">Nu geopend</option>
+          </select>
+        </label>
+      </div>
+
+      <div id="results-list" class="grid gap-4">
+        {{#each collection:companies limit:20}}<article class="rounded-lg border border-line p-4 transition hover:border-teal sm:p-5" data-entry="{{slug}}">
+          <div class="flex flex-col gap-4 sm:flex-row sm:items-start">
+            <a href="{{url}}" class="relative block h-44 shrink-0 overflow-hidden rounded-lg bg-mint/35 bg-cover bg-center sm:h-36 sm:w-48" style="background-image:url(&quot;{{field:afbeelding}}&quot;)"><span class="absolute bottom-3 left-3 flex size-10 items-center justify-center rounded-lg bg-white text-muted shadow-lg"><img src="/ord-assets/almeredirect/icons/Restaurant01IconGray.svg" class="icon" alt="" aria-hidden="true"></span></a>
+            <div class="min-w-0 flex-1">
+              <h3 class="card-title">{{title}}</h3>
+              <p class="mt-1 flex items-center gap-1.5 text-sm text-muted"><img src="/ord-assets/almeredirect/icons/Location01Icon.svg" class="icon size-4" alt="" aria-hidden="true"> {{field:stadsdeel}}</p>
+              <p class="mt-3 text-[15px] leading-[1.7] text-body">{{field:beschrijving}}</p>
+              <div class="mt-3 flex flex-wrap gap-2 text-[13px] font-bold text-petrol"><span class="rounded-full bg-mint px-3 py-1">{{field:categorie}}</span></div>
+            </div>
+            <div class="flex flex-row items-center gap-3 sm:flex-col sm:items-end">
+              <span class="flex items-center gap-1.5 font-bold text-petrol"><img src="/ord-assets/almeredirect/icons/ThumbsUpIcon.svg" class="icon size-4" alt="" aria-hidden="true"> 86 positieve stemmen</span>
+              <a href="{{url}}" class="btn-outline">Bekijk bedrijf</a>
+            </div>
+          </div>
+        </article>{{/each}}
+        <nav class="mt-7 flex flex-wrap items-center justify-center gap-2" aria-label="Paginering">
+          <button type="button" class="menu-item !border-teal !bg-mint">1</button>
+          <button type="button" class="menu-item">2</button>
+          <button type="button" class="menu-item">3</button>
+          <button type="button" class="menu-item">4</button>
+          <button type="button" class="btn-primary min-h-10 px-4 py-2 text-sm">Volgende <img src="/ord-assets/almeredirect/icons/ArrowRight01Icon.svg" class="icon" alt="" aria-hidden="true"></button>
+        </nav>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="mx-auto w-full max-w-[1300px] pb-10 sm:pb-14" aria-label="Meer categorieën">
+  <h2 class="section-title">Meer categorieën</h2>
+  <div class="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+    {{#each entries}}<a href="{{url}}" class="info-card transition hover:border-teal hover:shadow-sm" data-entry="{{slug}}"><div class="info-icon"><img src="/ord-assets/almeredirect/icons/GridViewIcon.svg" class="icon" alt="" aria-hidden="true"></div><h3 class="card-title">{{title}}</h3><p class="text-[15px] leading-[1.7] text-body">{{field:beschrijving}}</p></a>{{/each}}
+  </div>
 </section>

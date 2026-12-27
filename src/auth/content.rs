@@ -1,7 +1,7 @@
 use super::{AppState, User, permalinks, web, workspaces};
 use axum::{
     Form, Json, Router,
-    extract::{DefaultBodyLimit, Path, Query, State},
+    extract::{DefaultBodyLimit, Multipart, Path, Query, State},
     http::{HeaderMap, StatusCode, header},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
@@ -107,6 +107,14 @@ pub(super) fn routes() -> Router<AppState> {
             post(save_permalink),
         )
         .route("/ord-manage/content-types/{id}/entries", get(entries))
+        .route(
+            "/ord-manage/content-types/{id}/import",
+            get(import_page).post(import_upload),
+        )
+        .route(
+            "/ord-manage/content-types/{id}/import/run",
+            post(import_run).route_layer(DefaultBodyLimit::max(1_048_576)),
+        )
         .route(
             "/ord-manage/content-types/{id}/entries/new",
             get(new_entry).post(create_entry),
@@ -587,7 +595,7 @@ async fn collection(
 <div class="collection-form-field"><label for="field-label">Field label</label><input id="field-label" name="label" maxlength="100" placeholder="e.g. Cover image" required></div>
 <div class="collection-form-field"><label for="field-key">Field key</label><input class="collection-code-input" id="field-key" name="key" maxlength="64" pattern="[a-z][a-z0-9_]*" placeholder="Generated from label" aria-describedby="field-key-hint"><p class="field-hint" id="field-key-hint">Generated automatically from the label. You can edit it if needed.</p></div>
 <div class="collection-form-field"><label for="field-kind">Field type</label><select class="site-select" id="field-kind" name="kind">{options}</select></div>
-<div class="collection-form-field" data-blocks-config hidden><label for="field-blocks-config">Block definitions</label><textarea class="content-textarea collection-code-input" id="field-blocks-config" name="blocks_config" rows="10" spellcheck="false" aria-describedby="field-blocks-config-hint"></textarea><p class="field-hint" id="field-blocks-config-hint">Optional JSON object with a <code>"blocks"</code> array of custom block types, e.g. <code>{{"blocks":[{{"type":"cta-banner","label":"CTA banner","fields":[{{"key":"heading","label":"Heading","kind":"text"}},{{"key":"links","label":"Links","kind":"repeater","fields":[{{"key":"label","label":"Label","kind":"text"}},{{"key":"url","label":"URL","kind":"url"}}]}}]}}]}}</code>. Field kinds: text, long_text, number, url, boolean, media, rich_text, repeater.</p></div>
+<div class="collection-form-field" data-blocks-config hidden><label for="field-blocks-config">Block definitions</label><textarea class="content-textarea collection-code-input" id="field-blocks-config" name="blocks_config" rows="10" spellcheck="false" aria-describedby="field-blocks-config-hint"></textarea><p class="field-hint" id="field-blocks-config-hint">Optional JSON object with a <code>"blocks"</code> array of custom block types, e.g. <code>{{"blocks":[{{"type":"cta-banner","label":"CTA banner","fields":[{{"key":"heading","label":"Heading","kind":"text"}},{{"key":"links","label":"Links","kind":"repeater","fields":[{{"key":"label","label":"Label","kind":"text"}},{{"key":"url","label":"URL","kind":"url"}}]}}]}}]}}</code>. Field kinds: text, long_text, number, url, boolean, media, rich_text, repeater, link.</p></div>
 <label class="content-checkbox collection-required-choice"><input type="checkbox" name="required" value="true"><span>Required field<small>An entry must include a value.</small></span></label>
 <button class="primary" type="submit"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add field</button></form></section>"#
         )
@@ -838,7 +846,7 @@ async fn add_field(
         ));
     }
     let result = sqlx::query(&crate::db::sql("INSERT INTO content_fields (content_type_id, label, field_key, kind, config, is_required) VALUES (?, ?, ?, ?, ?, ?)"))
-        .bind(id).bind(label).bind(key).bind(kind).bind(config).bind(value(&values, "required") == "true").execute(&mut *tx).await;
+        .bind(id).bind(label).bind(key).bind(kind).bind((!config.is_empty()).then_some(config)).bind(value(&values, "required") == "true").execute(&mut *tx).await;
     if result.as_ref().err().is_some_and(|error| {
         error
             .as_database_error()
@@ -889,7 +897,7 @@ async fn field_settings(
     let config_input = if field.kind == "blocks" {
         let config = web::escape(&field.config);
         format!(
-            r#"<div class="collection-form-field" data-blocks-config><label for="field-blocks-config">Block definitions</label><textarea class="content-textarea collection-code-input" id="field-blocks-config" name="blocks_config" rows="12" spellcheck="false" aria-describedby="field-blocks-config-hint">{config}</textarea><p class="field-hint" id="field-blocks-config-hint">Optional JSON object with a <code>"blocks"</code> array of custom block types, e.g. <code>{{"blocks":[{{"type":"cta-banner","label":"CTA banner","fields":[{{"key":"heading","label":"Heading","kind":"text"}},{{"key":"links","label":"Links","kind":"repeater","fields":[{{"key":"label","label":"Label","kind":"text"}},{{"key":"url","label":"URL","kind":"url"}}]}}]}}]}}</code>. Field kinds: text, long_text, number, url, boolean, media, rich_text, repeater.</p></div>"#
+            r#"<div class="collection-form-field" data-blocks-config><label for="field-blocks-config">Block definitions</label><textarea class="content-textarea collection-code-input" id="field-blocks-config" name="blocks_config" rows="12" spellcheck="false" aria-describedby="field-blocks-config-hint">{config}</textarea><p class="field-hint" id="field-blocks-config-hint">Optional JSON object with a <code>"blocks"</code> array of custom block types, e.g. <code>{{"blocks":[{{"type":"cta-banner","label":"CTA banner","fields":[{{"key":"heading","label":"Heading","kind":"text"}},{{"key":"links","label":"Links","kind":"repeater","fields":[{{"key":"label","label":"Label","kind":"text"}},{{"key":"url","label":"URL","kind":"url"}}]}}]}}]}}</code>. Field kinds: text, long_text, number, url, boolean, media, rich_text, repeater, link.</p></div>"#
         )
     } else {
         String::new()
@@ -954,7 +962,7 @@ async fn save_field(
             "UPDATE content_fields SET label = ?, config = ?, is_required = ? WHERE content_type_id = ? AND field_key = ?",
         ))
         .bind(label)
-        .bind(config)
+        .bind((!config.is_empty()).then_some(config))
         .bind(value(&values, "required") == "true")
         .bind(id)
         .bind(&field.key)
@@ -1098,7 +1106,7 @@ async fn entries(
             .and_then(|(pattern, slug)| permalinks::entry_path(pattern, slug))
             .map(|path| {
                 format!(
-                    "<p class=\"mt-2 text-sm text-slate-500\"><code class=\"rounded bg-slate-50 px-2 py-1 [overflow-wrap:anywhere]\">{}</code></p>",
+                    "<code class=\"rounded bg-slate-50 px-2 py-0.5 align-middle text-sm font-normal text-slate-500 [overflow-wrap:anywhere]\">{}</code>",
                     web::escape(&path)
                 )
             })
@@ -1113,9 +1121,9 @@ async fn entries(
             r#"<section class="flex flex-col gap-5 rounded-xl border border-slate-200 bg-white p-5 shadow-sm transition-colors hover:border-brand/40 sm:flex-row sm:items-center sm:gap-6 sm:p-6">
 <a class="flex min-w-0 flex-1 items-center gap-4 text-[var(--ink)] no-underline hover:text-brand" href="/ord-manage/content-types/{id}/entries/{entry_id}/edit">
 <span class="hidden h-16 w-14 shrink-0 place-items-center rounded-xl bg-brand/10 text-brand sm:grid" aria-hidden="true"><svg class="size-7" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></svg></span>
-<div class="min-w-0 flex-1"><h2 class="mb-2 text-[21px] leading-snug [overflow-wrap:anywhere]">{title}</h2>
+<div class="min-w-0 flex-1"><h2 class="mb-2 text-[21px] leading-snug [overflow-wrap:anywhere]">{title} {permalink}</h2>
 <div class="flex flex-wrap items-center gap-x-4 gap-y-2"><span class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold {status_classes}" data-status="{status}"><span class="size-1.5 rounded-full bg-current" aria-hidden="true"></span>{status_label}</span>
-<span class="inline-flex items-center gap-1.5 text-[13px] text-slate-500"><svg class="size-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Updated {updated}</span></div>{permalink}</div></a>
+<span class="inline-flex items-center gap-1.5 text-[13px] text-slate-500"><svg class="size-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Updated {updated}</span></div></div></a>
 <div class="flex shrink-0 flex-wrap items-center gap-2 sm:ml-auto">{preview}
 <a class="inline-flex h-10 items-center gap-2 rounded-md bg-brand/10 px-3 text-sm font-semibold text-brand no-underline transition-colors hover:bg-brand/15 hover:text-brand-dark" href="/ord-manage/content-types/{id}/entries/{entry_id}/edit"><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg>Edit</a>
 <a class="inline-flex size-10 shrink-0 items-center justify-center rounded-md border border-red-100 text-red-700 transition-colors hover:bg-red-50 hover:text-red-800" href="/ord-manage/content-types/{id}/entries/{entry_id}/delete" aria-label="Delete entry: {title}" title="Delete entry"><svg class="size-5" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg></a></div></section>"#
@@ -1138,7 +1146,7 @@ async fn entries(
         ""
     };
     let body = format!(
-        r#"<section class="w-full"><div class="mb-6 flex flex-col items-start justify-between gap-6 sm:flex-row"><div><p class="mb-2 text-xs font-bold tracking-[.12em] text-slate-500">COLLECTION ENTRIES</p><h1>{name}</h1><a class="text-sm font-semibold text-brand underline-offset-4 hover:underline" href="/ord-manage/content-types/{id}">Fields &amp; settings</a></div><a class="inline-flex shrink-0 items-center gap-2 rounded-md bg-brand px-4 py-3 text-sm font-semibold text-white no-underline transition-colors hover:bg-brand-dark hover:text-white" href="/ord-manage/content-types/{id}/entries/new"><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add entry</a></div>{message}<div class="grid gap-4">{cards}</div></section>"#
+        r#"<section class="w-full"><div class="mb-6 flex flex-col items-start justify-between gap-6 sm:flex-row"><div><p class="mb-2 text-xs font-bold tracking-[.12em] text-slate-500">COLLECTION ENTRIES</p><h1>{name}</h1><a class="text-sm font-semibold text-brand underline-offset-4 hover:underline" href="/ord-manage/content-types/{id}">Fields &amp; settings</a></div><div class="flex shrink-0 items-center gap-2"><a class="inline-flex items-center gap-2 rounded-md border border-slate-200 px-4 py-3 text-sm font-semibold text-slate-600 no-underline transition-colors hover:border-slate-300 hover:text-slate-800" href="/ord-manage/content-types/{id}/import"><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 16v5h16v-5"/></svg>Import CSV</a><a class="inline-flex items-center gap-2 rounded-md bg-brand px-4 py-3 text-sm font-semibold text-white no-underline transition-colors hover:bg-brand-dark hover:text-white" href="/ord-manage/content-types/{id}/entries/new"><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add entry</a></div></div>{message}<div class="grid gap-4">{cards}</div></section>"#
     );
     Ok(page(
         &state,
@@ -1677,7 +1685,7 @@ pub(super) fn field_input(
             ),
         ),
         "blocks" => format!(
-            r#"<p class="content-media-label" id="{key}-label">{label} <span>{hint}</span></p><div class="content-blocks" data-content-blocks role="group" aria-labelledby="{key}-label"><input type="hidden" id="{key}" name="{key}" value="{input}" data-content-blocks-value><div class="content-blocks-list" data-content-blocks-list></div><div class="content-blocks-add"><button type="button" class="secondary content-blocks-add-button" data-blocks-toggle aria-expanded="false"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add block</button><div class="content-blocks-menu" role="menu" hidden>{buttons}</div></div>{templates}<p class="field-hint">Build flexible layouts from ordered blocks. Your theme can style each block with a <code>block-&lt;type&gt;.html</code> template.</p></div>"#,
+            r#"<p class="content-media-label" id="{key}-label">{label} <span>{hint}</span></p><div class="content-blocks" data-content-blocks role="group" aria-labelledby="{key}-label"><input type="hidden" id="{key}" name="{key}" value="{input}" data-content-blocks-value><div class="content-blocks-list" data-content-blocks-list></div><div class="content-blocks-add"><button type="button" class="secondary content-blocks-add-button" data-blocks-toggle aria-expanded="false"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add block</button><div class="content-blocks-menu" role="menu" hidden>{buttons}</div></div>{templates}<p class="field-hint">Build flexible layouts from ordered blocks. Your theme can style each block with a <code>blocks/&lt;type&gt;.html</code> template.</p></div>"#,
             buttons = block_add_buttons(defs),
             templates = block_templates(
                 &rich_editor(r#"<input type="hidden" data-block-field="html">"#, ""),
@@ -1790,7 +1798,10 @@ fn sub_field_markup(field: &SubFieldDef, attr: &str) -> String {
             r#"<label class="content-checkbox"><input type="checkbox" {attr}="{key}" value="true"> {label}</label>"#
         ),
         "media" => format!(
-            r#"<p class="content-sub-label">{label}</p><div class="content-sub-media"><input type="hidden" {attr}="{key}"><div class="content-block-image" data-sub-image hidden><img alt=""></div><div class="content-block-image-actions"><button type="button" class="secondary" data-sub-media>Choose from library</button><button type="button" class="secondary" data-sub-clear hidden>Remove</button></div></div>"#
+            r#"<p class="content-sub-label">{label}</p><div class="content-sub-media"><input type="hidden" {attr}="{key}"><div class="content-media-selection" data-sub-image hidden><img class="content-media-preview" data-sub-thumb hidden alt=""><span class="content-media-file-icon" data-sub-icon><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M14 3H5v18h14V8ZM14 3v6h5M8 14h8M8 17h5"/></svg></span><div><strong data-sub-name></strong><span>Selected media</span></div></div><div class="content-block-image-actions"><button type="button" class="secondary" data-sub-media>Choose from library</button><button type="button" class="secondary" data-sub-clear hidden>Remove</button></div></div>"#
+        ),
+        "link" => format!(
+            r#"<p class="content-sub-label">{label}</p><div class="content-sub-link" data-sub-link="{key}"><input type="hidden" {attr}="{key}_label"><input type="hidden" {attr}="{key}_url"><input type="hidden" {attr}="{key}_target"><div class="content-media-selection" data-link-summary hidden><span class="content-media-file-icon"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M10 14a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.5 1.5M14 10a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.5-1.5"/></svg></span><div><strong data-link-text></strong><span data-link-target-text></span></div></div><div class="content-block-image-actions"><button type="button" class="secondary" data-link-set>Set link</button><button type="button" class="secondary" data-link-clear hidden>Remove</button></div><dialog class="content-link-dialog"><p class="content-link-dialog-title">Set link</p><label class="content-link-dialog-field"><span>Link label</span><input type="text" data-link-label maxlength="200"></label><label class="content-link-dialog-field"><span>URL</span><input type="url" data-link-url maxlength="2048" placeholder="https://"></label><label class="content-link-dialog-field"><span>Target</span><select class="site-select" data-link-target><option value="_self">Same tab</option><option value="_blank">New tab</option></select></label><div class="content-link-dialog-actions"><button type="button" class="secondary" data-link-cancel>Cancel</button><button type="button" class="primary" data-link-apply>Apply link</button></div></dialog></div>"#
         ),
         "rich_text" => format!(
             r#"<p class="content-sub-label">{label}</p>{}"#,
@@ -1866,6 +1877,7 @@ const SUB_KINDS: &[&str] = &[
     "media",
     "rich_text",
     "repeater",
+    "link",
 ];
 
 /// A custom block type declared in a `blocks` field's `config`.
@@ -1926,7 +1938,7 @@ fn parse_sub_fields(
             || out.iter().any(|f: &SubFieldDef| f.key == key)
         {
             return Err(
-                "Give each field a unique key, a label, and a supported kind (text, long_text, number, url, boolean, media, rich_text, repeater).",
+                "Give each field a unique key, a label, and a supported kind (text, long_text, number, url, boolean, media, rich_text, repeater, link).",
             );
         }
         let fields = if kind == "repeater" {
@@ -2023,8 +2035,32 @@ fn valid_sub_scalar(kind: &str, input: &str) -> bool {
         "url" => valid_url(input),
         "boolean" => matches!(input, "" | "true"),
         "media" => input.is_empty() || (input.len() <= 2048 && input.starts_with("/uploads/")),
+        "link_target" => matches!(input, "" | "_self" | "_blank"),
         _ => false,
     }
+}
+
+/// A `link` sub-field stores three scalar keys derived from its key so the
+/// theme can use `{{key_label}}`, `{{key_url}}` and `{{key_target}}`.
+fn link_parts(key: &str) -> [(String, &'static str); 3] {
+    [
+        (format!("{key}_label"), "text"),
+        (format!("{key}_url"), "url"),
+        (format!("{key}_target"), "link_target"),
+    ]
+}
+
+/// Whether `key`/`value` is a valid stored pair for this sub-field.
+fn sub_field_matches(field: &SubFieldDef, key: &str, value: &serde_json::Value) -> bool {
+    if field.kind == "link" {
+        return link_parts(&field.key).iter().any(|(part, kind)| {
+            *part == key
+                && value
+                    .as_str()
+                    .is_some_and(|input| valid_sub_scalar(kind, input))
+        });
+    }
+    field.key == key && valid_sub_value(field, value)
 }
 
 /// Validates one sub-field value; repeaters hold an array of objects.
@@ -2038,14 +2074,9 @@ fn valid_sub_value(def: &SubFieldDef, value: &serde_json::Value) -> bool {
                 let Some(object) = item.as_object() else {
                     return false;
                 };
-                object.iter().all(|(key, value)| {
-                    def.fields.iter().any(|f| {
-                        f.key == *key
-                            && value
-                                .as_str()
-                                .is_some_and(|input| valid_sub_scalar(&f.kind, input))
-                    })
-                })
+                object
+                    .iter()
+                    .all(|(key, value)| def.fields.iter().any(|f| sub_field_matches(f, key, value)))
             });
     }
     value
@@ -2059,7 +2090,7 @@ fn valid_custom_block(block: &serde_json::Map<String, serde_json::Value>, def: &
             || def
                 .fields
                 .iter()
-                .any(|field| field.key == *key && valid_sub_value(field, value))
+                .any(|field| sub_field_matches(field, key, value))
     })
 }
 
@@ -2152,9 +2183,7 @@ fn stored_sub_value(def: &SubFieldDef, value: &serde_json::Value) -> serde_json:
                     let object = item.as_object()?;
                     let mut out = serde_json::Map::new();
                     for field in &def.fields {
-                        if let Some(value) = object.get(&field.key) {
-                            out.insert(field.key.clone(), stored_sub_scalar(&field.kind, value));
-                        }
+                        store_sub_field(object, field, &mut out);
                     }
                     Some(serde_json::Value::Object(out))
                 })
@@ -2162,6 +2191,24 @@ fn stored_sub_value(def: &SubFieldDef, value: &serde_json::Value) -> serde_json:
         );
     }
     stored_sub_scalar(&def.kind, value)
+}
+
+/// Copies one declared sub-field from a block (or repeater item) into `out`,
+/// expanding `link` fields into their `_label`/`_url`/`_target` parts.
+fn store_sub_field(
+    object: &serde_json::Map<String, serde_json::Value>,
+    field: &SubFieldDef,
+    out: &mut serde_json::Map<String, serde_json::Value>,
+) {
+    if field.kind == "link" {
+        for (part, kind) in link_parts(&field.key) {
+            if let Some(value) = object.get(&part) {
+                out.insert(part, stored_sub_scalar(kind, value));
+            }
+        }
+    } else if let Some(value) = object.get(&field.key) {
+        out.insert(field.key.clone(), stored_sub_value(field, value));
+    }
 }
 
 fn stored_blocks(input: &str, defs: &[BlockDef]) -> String {
@@ -2204,9 +2251,7 @@ fn stored_blocks(input: &str, defs: &[BlockDef]) -> String {
                 custom => {
                     let def = defs.iter().find(|def| def.slug == custom)?;
                     for field in &def.fields {
-                        if let Some(value) = block.get(&field.key) {
-                            out.insert(field.key.clone(), stored_sub_value(field, value));
-                        }
+                        store_sub_field(block, field, &mut out);
                     }
                 }
             }
@@ -2770,6 +2815,517 @@ async fn save_entry(
     ))
 }
 
+const CSV_MAX_ROWS: usize = 1000;
+const CSV_MAX_COLUMNS: usize = 64;
+const CSV_MAX_INPUT: usize = 900_000;
+
+/// Parses CSV text with a `,`, `;` or tab delimiter (auto-detected on the first
+/// line), RFC-4180 quoting, `""` escapes and newlines inside quoted cells.
+fn parse_csv(input: &str) -> Result<Vec<Vec<String>>, &'static str> {
+    let input = input.trim_start_matches('\u{feff}');
+    if input.is_empty() {
+        return Err("The CSV file is empty.");
+    }
+    let first = input.lines().next().unwrap_or_default();
+    let delimiter = [',', ';', '\t']
+        .into_iter()
+        .max_by_key(|delimiter| {
+            let mut inside = false;
+            first
+                .chars()
+                .filter(|c| {
+                    if *c == '"' {
+                        inside = !inside;
+                    }
+                    *c == *delimiter && !inside
+                })
+                .count()
+        })
+        .unwrap_or(',');
+    let mut rows = Vec::new();
+    let mut row: Vec<String> = Vec::new();
+    let mut cell = String::new();
+    let mut quoted = false;
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if quoted {
+            match c {
+                '"' if chars.peek() == Some(&'"') => {
+                    chars.next();
+                    cell.push('"');
+                }
+                '"' => quoted = false,
+                _ => cell.push(c),
+            }
+        } else if c == '"' && cell.is_empty() {
+            quoted = true;
+        } else if c == delimiter {
+            row.push(std::mem::take(&mut cell));
+        } else if c == '\n' {
+            row.push(std::mem::take(&mut cell));
+            rows.push(std::mem::take(&mut row));
+            if rows.len() > CSV_MAX_ROWS {
+                return Err("The CSV contains more than 1,000 rows.");
+            }
+        } else if c != '\r' {
+            cell.push(c);
+        }
+        if cell.len() > 10_000 {
+            return Err("A CSV cell exceeds 10,000 characters.");
+        }
+        if row.len() > CSV_MAX_COLUMNS {
+            return Err("The CSV contains more than 64 columns.");
+        }
+    }
+    if quoted {
+        return Err("The CSV contains an unterminated quoted value.");
+    }
+    row.push(cell);
+    if row.iter().any(|c| !c.trim().is_empty()) || rows.is_empty() {
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
+fn csv_cell(row: &[String], column: usize) -> &str {
+    row.get(column)
+        .map(String::as_str)
+        .unwrap_or_default()
+        .trim()
+}
+
+/// Alphanumeric-only lowercase key so `Company Name`, `company-name` and
+/// `company_name` all match the `company_name` field.
+fn column_key(input: &str) -> String {
+    input
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+fn match_column(headers: &[String], candidates: &[&str]) -> Option<usize> {
+    headers.iter().position(|header| {
+        let key = column_key(header);
+        !key.is_empty() && candidates.iter().any(|c| key == column_key(c))
+    })
+}
+
+fn column_select(name: &str, headers: &[String], selected: Option<usize>) -> String {
+    let mut options = String::from(r#"<option value="">— Don't import —</option>"#);
+    for (index, header) in headers.iter().enumerate() {
+        let label = if header.trim().is_empty() {
+            format!("Column {}", index + 1)
+        } else {
+            header.trim().to_owned()
+        };
+        let chosen = if selected == Some(index) {
+            " selected"
+        } else {
+            ""
+        };
+        options.push_str(&format!(
+            r#"<option value="{index}"{chosen}>{}</option>"#,
+            web::escape(&label)
+        ));
+    }
+    format!(r#"<select class="site-select" name="{name}">{options}</select>"#)
+}
+
+async fn import_page(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<u64>,
+) -> PageResult {
+    let ctx = context(&state, &headers).await?;
+    let item = load_collection(&state.pool, ctx.workspace_id, id).await?;
+    let definitions = fields_with_plugins(&state.pool, ctx.workspace_id, id).await?;
+    let name = web::escape(&item.name);
+    let keys = definitions
+        .iter()
+        .map(|field| format!("<code>{}</code>", web::escape(&field.key)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let keys = if keys.is_empty() {
+        String::from("no custom fields yet")
+    } else {
+        format!("field keys {keys}")
+    };
+    let body = format!(
+        r#"<section class="w-full"><div class="mb-6"><p class="mb-2 text-xs font-bold tracking-[.12em] text-slate-500">COLLECTION ENTRIES</p><h1>Import into {name}</h1><a class="text-sm font-semibold text-brand underline-offset-4 hover:underline" href="/ord-manage/content-types/{id}/entries">Back to entries</a></div>
+<section class="card"><h2>Import entries from CSV</h2><p class="field-hint">Upload a <code>.csv</code> file or paste CSV content below. The first row is used as column headers — on the next step you match each column to a field. Comma, semicolon and tab-delimited files are supported (up to 1,000 rows).</p>
+<form method="post" action="/ord-manage/content-types/{id}/import" enctype="multipart/form-data">{hidden}
+<label for="import-file">CSV file</label><input class="site-file" id="import-file" type="file" name="file" accept=".csv,text/csv">
+<div class="content-media-source-divider"><span>or paste CSV content</span></div>
+<textarea class="content-textarea collection-code-input" id="import-csv" name="csv" rows="8" spellcheck="false" placeholder="title,adres,telefoon&#10;Lady Cakery,Baker Street 1,0612345678" aria-label="Paste CSV content"></textarea>
+<p class="field-hint">This collection has {keys}. Columns that match a key are preselected on the next step.</p>
+<button class="site-action" type="submit">Continue</button></form></section></section>"#,
+        hidden = hidden(&state, &headers, &ctx)
+    );
+    Ok(page(
+        &state,
+        &headers,
+        &ctx,
+        "Import entries",
+        &body,
+        Some(id),
+        StatusCode::OK,
+    )
+    .await)
+}
+
+async fn import_upload(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<u64>,
+    mut multipart: Multipart,
+) -> PageResult {
+    let ctx = context(&state, &headers).await?;
+    let mut values = Values::new();
+    let mut csv = String::new();
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|_| failure(StatusCode::BAD_REQUEST, "The upload could not be read."))?
+    {
+        let name = field.name().unwrap_or_default().to_owned();
+        if name == "file" {
+            let bytes = field
+                .bytes()
+                .await
+                .map_err(|_| failure(StatusCode::BAD_REQUEST, "The CSV file could not be read."))?;
+            if bytes.len() > CSV_MAX_INPUT {
+                return Err(failure(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "The CSV file is larger than 900 KB.",
+                ));
+            }
+            if !bytes.is_empty() {
+                csv = String::from_utf8_lossy(&bytes).into_owned();
+            }
+        } else if !name.is_empty() {
+            let text = field
+                .text()
+                .await
+                .map_err(|_| failure(StatusCode::BAD_REQUEST, "The form could not be read."))?;
+            values.insert(name, text);
+        }
+    }
+    verify(&state, &headers, &ctx, &values)?;
+    if csv.trim().is_empty() {
+        csv = values.remove("csv").unwrap_or_default();
+    }
+    let item = load_collection(&state.pool, ctx.workspace_id, id).await?;
+    let definitions = fields_with_plugins(&state.pool, ctx.workspace_id, id).await?;
+    if csv.trim().is_empty() {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "Choose a CSV file or paste CSV content first.",
+        ));
+    }
+    let rows = parse_csv(&csv).map_err(|message| failure(StatusCode::BAD_REQUEST, message))?;
+    if rows.len() < 2 {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "The CSV needs a header row plus at least one data row.",
+        ));
+    }
+    let csv_headers = &rows[0];
+    let preview_rows = rows
+        .iter()
+        .skip(1)
+        .filter(|row| row.iter().any(|c| !c.trim().is_empty()))
+        .take(3)
+        .map(|row| {
+            let cells = csv_headers
+                .iter()
+                .enumerate()
+                .map(|(index, _)| {
+                    let cell = csv_cell(row, index);
+                    let cell = cell.chars().take(80).collect::<String>();
+                    format!("<td>{}</td>", web::escape(&cell))
+                })
+                .collect::<String>();
+            format!("<tr>{cells}</tr>")
+        })
+        .collect::<String>();
+    let head_cells = csv_headers
+        .iter()
+        .enumerate()
+        .map(|(index, header)| {
+            let label = if header.trim().is_empty() {
+                format!("Column {}", index + 1)
+            } else {
+                header.trim().to_owned()
+            };
+            format!("<th>{}</th>", web::escape(&label))
+        })
+        .collect::<String>();
+    let mut map_rows = format!(
+        r#"<div class="import-map-row"><div><span class="import-map-label">Title</span><span class="import-map-meta">required</span></div>{}</div>
+<div class="import-map-row"><div><span class="import-map-label">Slug</span><span class="import-map-meta">optional, generated from the title</span></div>{}</div>"#,
+        column_select(
+            "map_title",
+            csv_headers,
+            match_column(csv_headers, &["title", "name", "titel", "naam", "heading"])
+        ),
+        column_select(
+            "map_slug",
+            csv_headers,
+            match_column(csv_headers, &["slug", "permalink"])
+        )
+    );
+    for field in &definitions {
+        let label = web::escape(&field.label);
+        let key = web::escape(&field.key);
+        map_rows.push_str(&format!(
+            r#"<div class="import-map-row"><div><span class="import-map-label">{label}</span><span class="import-map-meta"><code>{key}</code> · {}</span></div>{}</div>"#,
+            web::escape(&field.kind),
+            column_select(
+                &format!("map_{}", field.key),
+                csv_headers,
+                match_column(csv_headers, &[&field.key, &field.label])
+            )
+        ));
+    }
+    let data_rows = rows
+        .iter()
+        .skip(1)
+        .filter(|row| row.iter().any(|c| !c.trim().is_empty()))
+        .count();
+    let name = web::escape(&item.name);
+    let body = format!(
+        r#"<section class="w-full"><div class="mb-6"><p class="mb-2 text-xs font-bold tracking-[.12em] text-slate-500">COLLECTION ENTRIES</p><h1>Import into {name}</h1><a class="text-sm font-semibold text-brand underline-offset-4 hover:underline" href="/ord-manage/content-types/{id}/import">Start over</a></div>
+<section class="card mb-6"><h2>Preview — {data_rows} rows</h2><div class="collection-table-scroll"><table class="site-table"><thead><tr>{head_cells}</tr></thead><tbody>{preview_rows}</tbody></table></div></section>
+<section class="card"><h2>Match columns to fields</h2><p class="field-hint">Choose which CSV column fills each field. Rows that fail field validation are skipped and reported.</p>
+<form method="post" action="/ord-manage/content-types/{id}/import/run">{hidden}<textarea name="csv" hidden>{csv}</textarea>
+{map_rows}
+<div class="import-map-row"><div><span class="import-map-label">Import as</span><span class="import-map-meta">status for every row</span></div><select class="site-select" name="status"><option value="draft">Draft</option><option value="published">Published</option></select></div>
+<p class="field-hint">Checkbox fields treat <code>yes</code>, <code>true</code> and <code>1</code> as checked; number fields accept comma decimals.</p>
+<button class="site-action" type="submit">Import {data_rows} entries</button></form></section></section>"#,
+        hidden = hidden(&state, &headers, &ctx),
+        csv = web::escape(&csv)
+    );
+    Ok(page(
+        &state,
+        &headers,
+        &ctx,
+        "Import entries",
+        &body,
+        Some(id),
+        StatusCode::OK,
+    )
+    .await)
+}
+
+async fn import_run(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<u64>,
+    Form(values): Form<Values>,
+) -> PageResult {
+    let ctx = context(&state, &headers).await?;
+    verify(&state, &headers, &ctx, &values)?;
+    let item = load_collection(&state.pool, ctx.workspace_id, id).await?;
+    let definitions = fields_with_plugins(&state.pool, ctx.workspace_id, id).await?;
+    let csv = value(&values, "csv");
+    if csv.len() > CSV_MAX_INPUT {
+        return Err(failure(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "The CSV data is too large to import.",
+        ));
+    }
+    let rows = parse_csv(csv).map_err(|message| {
+        failure(
+            StatusCode::BAD_REQUEST,
+            &format!("The CSV could not be parsed: {message}"),
+        )
+    })?;
+    if rows.len() < 2 {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "The CSV data is missing. Start the import again.",
+        ));
+    }
+    let columns = rows[0].len();
+    let pick = |name: &str| {
+        value(&values, name)
+            .parse::<usize>()
+            .ok()
+            .filter(|column| *column < columns)
+    };
+    let Some(title_column) = pick("map_title") else {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "Choose which CSV column contains the entry title.",
+        ));
+    };
+    let slug_column = pick("map_slug");
+    let status = match value(&values, "status") {
+        "published" => "published",
+        _ => "draft",
+    };
+    let mapping: Vec<(&Field, usize)> = definitions
+        .iter()
+        .filter_map(|field| pick(&format!("map_{}", field.key)).map(|column| (field, column)))
+        .collect();
+    let mut tx = database(state.pool.begin().await)?;
+    database(
+        sqlx::query(&crate::db::sql(
+            "SELECT id FROM content_types WHERE id = ? AND workspace_id = ? FOR UPDATE",
+        ))
+        .bind(id)
+        .bind(ctx.workspace_id)
+        .fetch_one(&mut *tx)
+        .await,
+    )?;
+    let mut imported = 0usize;
+    let mut skipped = 0usize;
+    let mut errors: Vec<String> = Vec::new();
+    let mut saved: Vec<(u64, String, String)> = Vec::new();
+    for (index, row) in rows.iter().enumerate().skip(1) {
+        if row.iter().all(|c| c.trim().is_empty()) {
+            continue;
+        }
+        let line = index + 1;
+        let mut entry = Values::new();
+        entry.insert("title".into(), csv_cell(row, title_column).to_owned());
+        entry.insert("status".into(), status.into());
+        let slug_source = slug_column.map(|c| csv_cell(row, c)).unwrap_or_default();
+        let slug = if slug_source.is_empty() {
+            String::new()
+        } else {
+            permalinks::slugify(slug_source)
+        };
+        entry.insert("slug".into(), slug.clone());
+        for (field, column) in &mapping {
+            let cell = csv_cell(row, *column);
+            let cell = match field.kind.as_str() {
+                "boolean" => {
+                    if matches!(
+                        cell.to_ascii_lowercase().as_str(),
+                        "1" | "true" | "yes" | "ja" | "x" | "on"
+                    ) {
+                        "true".to_owned()
+                    } else {
+                        String::new()
+                    }
+                }
+                "number" if cell.contains(',') && !cell.contains('.') => cell.replace(',', "."),
+                _ => cell.to_owned(),
+            };
+            entry.insert(format!("f_{}", field.key), cell);
+        }
+        let data = match validate_entry(&definitions, &entry, item.permalink_pattern.as_deref()) {
+            Ok(data) => data,
+            Err(error) => {
+                skipped += 1;
+                if errors.len() < 20 {
+                    errors.push(format!("Row {line}: {error}"));
+                }
+                continue;
+            }
+        };
+        let payload = serde_json::Value::Object(
+            data.into_iter()
+                .map(|(key, value)| (key, serde_json::Value::String(value)))
+                .collect(),
+        );
+        let payload = super::plugins::transform(
+            &state.pool,
+            ctx.workspace_id,
+            "content.before_save",
+            payload,
+        )
+        .await;
+        let data: Values = payload
+            .as_object()
+            .map(|object| {
+                object
+                    .iter()
+                    .map(|(key, value)| {
+                        (
+                            key.clone(),
+                            value
+                                .as_str()
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| value.to_string()),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let data = serde_json::to_string(&data).map_err(|_| {
+            failure(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not save an imported entry.",
+            )
+        })?;
+        let slug_base = if slug.is_empty() {
+            value(&entry, "title")
+        } else {
+            &slug
+        };
+        let slug = database(permalinks::available_slug(&mut tx, id, slug_base).await)?;
+        let entry_id = database(sqlx::query(&crate::db::sql("INSERT INTO content_entries (content_type_id, title, status, data, slug, created_at, updated_at) VALUES (?, ?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP())"))
+            .bind(id).bind(value(&entry, "title").trim()).bind(status).bind(data).bind(&slug).execute(&mut *tx).await)?.last_insert_id();
+        saved.push((entry_id, value(&entry, "title").trim().to_owned(), slug));
+        imported += 1;
+    }
+    database(tx.commit().await)?;
+    for (entry_id, title, slug) in &saved {
+        let _ = super::plugins::transform(
+            &state.pool,
+            ctx.workspace_id,
+            "content.after_save",
+            serde_json::json!({
+                "id": entry_id,
+                "title": title,
+                "status": status,
+                "slug": slug,
+            }),
+        )
+        .await;
+    }
+    let name = web::escape(&item.name);
+    let summary = if imported == 1 {
+        "1 entry imported".to_owned()
+    } else {
+        format!("{imported} entries imported")
+    };
+    let skipped_html = if skipped == 0 {
+        String::new()
+    } else {
+        let list = errors
+            .iter()
+            .map(|error| format!("<li>{}</li>", web::escape(error)))
+            .collect::<String>();
+        let more = if skipped > errors.len() {
+            format!("<li>… and {} more rows.</li>", skipped - errors.len())
+        } else {
+            String::new()
+        };
+        format!(
+            r#"<div class="mt-5 rounded-md border border-amber-200 bg-amber-50 px-4 py-3"><p class="mb-2 font-semibold text-amber-900">{skipped} rows were skipped:</p><ul class="list-disc pl-5 text-sm text-amber-900">{list}{more}</ul></div>"#
+        )
+    };
+    let body = format!(
+        r#"<section class="w-full"><div class="mb-6"><p class="mb-2 text-xs font-bold tracking-[.12em] text-slate-500">COLLECTION ENTRIES</p><h1>Import into {name}</h1></div>
+<section class="card"><div class="collection-panel-heading"><span class="collection-panel-icon"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="m5 13 4 4L19 7"/></svg></span><div><h2>Import complete</h2><p>{summary}.</p></div></div>{skipped_html}
+<div class="mt-6 flex flex-wrap gap-3"><a class="site-action" href="/ord-manage/content-types/{id}/entries">View entries</a><a class="inline-flex items-center gap-2 rounded-md border border-slate-200 px-4 py-3 text-sm font-semibold text-slate-600 no-underline transition-colors hover:border-slate-300" href="/ord-manage/content-types/{id}/import">Import more</a></div></section></section>"#
+    );
+    Ok(page(
+        &state,
+        &headers,
+        &ctx,
+        "Import complete",
+        &body,
+        Some(id),
+        StatusCode::OK,
+    )
+    .await)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2935,15 +3491,30 @@ mod tests {
 
     #[test]
     fn custom_block_defs_validate_and_store() {
-        let config = r#"{"blocks":[{"type":"cta-banner","label":"CTA banner","fields":[{"key":"heading","label":"Heading","kind":"text"},{"key":"body","label":"Body","kind":"rich_text"},{"key":"links","label":"Links","kind":"repeater","fields":[{"key":"label","label":"Label","kind":"text"},{"key":"url","label":"URL","kind":"url"}]}]}]}"#;
+        let config = r#"{"blocks":[{"type":"cta-banner","label":"CTA banner","fields":[{"key":"heading","label":"Heading","kind":"text"},{"key":"body","label":"Body","kind":"rich_text"},{"key":"cta","label":"Link","kind":"link"},{"key":"links","label":"Links","kind":"repeater","fields":[{"key":"label","label":"Label","kind":"text"},{"key":"url","label":"URL","kind":"url"},{"key":"cta","label":"Item link","kind":"link"}]}]}]}"#;
         let defs = parse_blocks_config(config).unwrap();
         assert_eq!(defs.len(), 1);
-        assert_eq!(defs[0].fields.len(), 3);
-        assert_eq!(defs[0].fields[2].fields.len(), 2);
+        assert_eq!(defs[0].fields.len(), 4);
+        assert_eq!(defs[0].fields[3].fields.len(), 3);
 
-        let valid = r#"[{"type":"cta-banner","heading":"Hi","body":"<p>x</p>","links":[{"label":"A","url":"https://a.nl"}]}]"#;
+        let valid = r#"[{"type":"cta-banner","heading":"Hi","body":"<p>x</p>","cta_label":"Lees","cta_url":"https://x.nl","cta_target":"_blank","links":[{"label":"A","url":"https://a.nl","cta_url":"https://b.nl","cta_target":"_self"}]}]"#;
         assert!(valid_blocks(valid, &defs));
         assert!(!valid_blocks(valid, &[]), "unknown type without defs");
+        assert!(
+            !valid_blocks(r#"[{"type":"cta-banner","cta":"x"}]"#, &defs),
+            "link key itself stores nothing"
+        );
+        assert!(
+            !valid_blocks(r#"[{"type":"cta-banner","cta_target":"_top"}]"#, &defs),
+            "bad link target rejected"
+        );
+        assert!(
+            !valid_blocks(
+                r#"[{"type":"cta-banner","links":[{"cta_url":"javascript:x"}]}]"#,
+                &defs
+            ),
+            "bad repeater link url rejected"
+        );
         assert!(
             !valid_blocks(r#"[{"type":"cta-banner","bad":"x"}]"#, &defs),
             "undeclared key rejected"
@@ -2957,12 +3528,16 @@ mod tests {
         );
 
         let stored = stored_blocks(
-            r#"[{"type":"cta-banner","heading":"Hi","body":"<p>a<script></script></p>","links":[{"label":"A","url":"https://a.nl","drop":"x"}],"drop":"x"}]"#,
+            r#"[{"type":"cta-banner","heading":"Hi","body":"<p>a<script></script></p>","cta_label":"Lees","cta_url":"https://x.nl","cta_target":"_blank","links":[{"label":"A","url":"https://a.nl","cta_label":"B","cta_url":"https://b.nl","drop":"x"}],"drop":"x"}]"#,
             &defs,
         );
         let parsed: serde_json::Value = serde_json::from_str(&stored).unwrap();
         assert_eq!(parsed[0]["body"], "<p>a</p>");
+        assert_eq!(parsed[0]["cta_label"], "Lees");
+        assert_eq!(parsed[0]["cta_target"], "_blank");
         assert_eq!(parsed[0]["links"][0]["url"], "https://a.nl");
+        assert_eq!(parsed[0]["links"][0]["cta_url"], "https://b.nl");
+        assert!(parsed[0]["links"][0].get("cta_target").is_none());
         assert!(parsed[0]["links"][0].get("drop").is_none());
         assert!(parsed[0].get("drop").is_none());
 
@@ -2978,6 +3553,30 @@ mod tests {
         )
         .is_err());
         assert!(parse_blocks_config("[]").is_err());
+    }
+
+    #[test]
+    fn csv_parsing_handles_delimiters_quotes_and_newlines() {
+        let rows =
+            parse_csv("title,adres\nLady Cakery,\"Baker, Street 1\"\nDuo,\"line\nbreak\"").unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0], vec!["title", "adres"]);
+        assert_eq!(rows[1][1], "Baker, Street 1");
+        assert_eq!(rows[2][1], "line\nbreak");
+
+        // Semicolon delimiter auto-detected; "" escape inside quoted cell.
+        let rows = parse_csv("a;b\n\"x\"\"y\";z").unwrap();
+        assert_eq!(rows[1], vec!["x\"y", "z"]);
+
+        // Tab delimiter + CRLF + BOM.
+        let rows = parse_csv("\u{feff}a\tb\r\n1\t2\r\n").unwrap();
+        assert_eq!(rows[1], vec!["1", "2"]);
+
+        // Trailing empty line does not add a row.
+        assert_eq!(parse_csv("a\n1\n").unwrap().len(), 2);
+
+        assert!(parse_csv("").is_err());
+        assert!(parse_csv("a\n\"unterminated").is_err());
     }
 
     #[test]

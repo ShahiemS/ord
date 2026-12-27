@@ -320,7 +320,9 @@
 
     const updateSubImage = (hidden, container) => {
       const preview = container.querySelector('[data-sub-image]');
-      const image = preview.querySelector('img');
+      const image = preview.querySelector('[data-sub-thumb]');
+      const icon = preview.querySelector('[data-sub-icon]');
+      const name = preview.querySelector('[data-sub-name]');
       const clear = container.querySelector('[data-sub-clear]');
       preview.hidden = !hidden.value;
       clear.hidden = !hidden.value;
@@ -328,9 +330,13 @@
       if (thumbnail) {
         image.src = thumbnail;
         image.hidden = false;
+        icon.hidden = true;
       } else {
         image.removeAttribute('src');
+        image.hidden = true;
+        icon.hidden = !hidden.value;
       }
+      name.textContent = hidden.value ? hidden.value.split('/').pop() : '';
     };
 
     const pickMedia = (selected, choose) => {
@@ -368,6 +374,55 @@
           updateSubImage(hidden, container);
           serialize();
         });
+      });
+      scope.querySelectorAll('[data-sub-link]').forEach((wrap) => {
+        if (wrap.dataset.linkBound) return;
+        wrap.dataset.linkBound = 'true';
+        const key = wrap.dataset.subLink;
+        const input = (part) =>
+          wrap.querySelector(`[data-block-field="${key}_${part}"], [data-repeater-field="${key}_${part}"]`);
+        const summary = wrap.querySelector('[data-link-summary]');
+        const summaryText = wrap.querySelector('[data-link-text]');
+        const targetText = wrap.querySelector('[data-link-target-text]');
+        const clear = wrap.querySelector('[data-link-clear]');
+        const dialog = wrap.querySelector('dialog');
+        const sync = () => {
+          const url = input('url').value;
+          const label = input('label').value;
+          const linked = Boolean(url || label);
+          summary.hidden = !linked;
+          clear.hidden = !linked;
+          summaryText.textContent = label || url;
+          targetText.textContent =
+            input('target').value === '_blank' ? `${url} · opens in a new tab` : url;
+        };
+        wrap.querySelector('[data-link-set]').addEventListener('click', () => {
+          dialog.querySelector('[data-link-label]').value = input('label').value;
+          dialog.querySelector('[data-link-url]').value = input('url').value;
+          dialog.querySelector('[data-link-target]').value = input('target').value || '_self';
+          dialog.showModal();
+        });
+        dialog.addEventListener('click', (event) => {
+          if (event.target === dialog) dialog.close();
+        });
+        dialog.querySelector('[data-link-apply]').addEventListener('click', () => {
+          input('label').value = dialog.querySelector('[data-link-label]').value.trim();
+          input('url').value = dialog.querySelector('[data-link-url]').value.trim();
+          input('target').value = dialog.querySelector('[data-link-target]').value;
+          dialog.close();
+          sync();
+          serialize();
+        });
+        dialog.querySelector('[data-link-cancel]').addEventListener('click', () => dialog.close());
+        clear.addEventListener('click', () => {
+          input('label').value = '';
+          input('url').value = '';
+          input('target').value = '';
+          dialog.close();
+          sync();
+          serialize();
+        });
+        sync();
       });
     };
 
@@ -496,7 +551,7 @@
     if (form) form.addEventListener('submit', serialize);
   }
 
-  const SUB_KINDS = ['text', 'long_text', 'number', 'url', 'boolean', 'media', 'rich_text', 'repeater'];
+  const SUB_KINDS = ['text', 'long_text', 'number', 'url', 'boolean', 'media', 'rich_text', 'repeater', 'link'];
 
   function bindDefsEditor(container) {
     const textarea = container.querySelector('textarea[name="blocks_config"]');
@@ -661,7 +716,7 @@
       });
       head.append(
         part('Block label', label),
-        part('Slug — used in block-<slug>.html', type),
+        part('Slug — used in blocks/<slug>.html', type),
         remove
       );
       autoKey(label, type, (text) => {

@@ -273,7 +273,24 @@
   .content-block .content-rich-editor { min-height: 80px; max-height: 220px; padding: 10px 12px; font-size: 13px; }
   .content-block .content-rich-source { min-height: 80px; padding: 10px 12px; font-size: 12px; }
   .content-sub-media .content-block-image img { max-height: 140px; }
+  .content-sub-media .content-media-selection,
+  .content-sub-link .content-media-selection { margin-bottom: 6px; background: white; }
   .content-sub-media .content-block-image-actions { margin-top: 6px; margin-bottom: 0; }
+  .content-link-dialog { width: min(420px, calc(100% - 32px)); padding: 20px; border: 1px solid var(--line); border-radius: 10px; background: white; box-shadow: 0 20px 60px #14182733; }
+  .content-link-dialog::backdrop { background: #14182766; }
+  .content-link-dialog-title { margin: 0 0 14px; font-size: 15px; font-weight: 700; }
+  .content-link-dialog-field { display: block; margin: 0 0 10px; }
+  .content-link-dialog-field > span { display: block; margin-bottom: 4px; color: var(--muted); font-size: 12px; font-weight: 600; }
+  .content-link-dialog-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
+  .import-map-row { display: grid; grid-template-columns: minmax(160px, 1fr) minmax(0, 1.4fr); gap: 12px; align-items: center; padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; background: #fbfcfe; margin-bottom: 8px; }
+  .import-map-label { display: block; font-size: 14px; font-weight: 600; }
+  .import-map-meta { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; }
+  .import-map-row .site-select { min-height: 42px; padding: 8px 12px; font-size: 14px; }
+  .collection-table-scroll { overflow-x: auto; }
+  .site-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .site-table th { padding: 8px 10px; border-bottom: 2px solid var(--line); color: var(--muted); font-size: 11px; font-weight: 700; text-align: left; text-transform: uppercase; letter-spacing: .4px; white-space: nowrap; }
+  .site-table td { padding: 8px 10px; border-bottom: 1px solid var(--line); max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  @media (max-width: 560px) { .import-map-row { grid-template-columns: 1fr; } }
   .content-repeater { padding: 10px; border: 1px dashed var(--line); border-radius: 7px; background: white; }
   .content-repeater-list { display: flex; flex-direction: column; gap: 8px; }
   .content-repeater-list:empty { display: none; }
