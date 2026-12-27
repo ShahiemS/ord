@@ -1,7 +1,84 @@
-<article class="ad-entry" data-slug="{{slug}}">
-  <div class="ad-heading"><div class="ad-container"><a href="/">AlmereDirect</a><h1>{{title}}</h1></div></div>
-  <div class="ad-container ad-copy"><dl>{{content}}</dl></div>
-</article>
-<section class="ad-container ad-related" aria-label="Meer bedrijven"><h2 class="section-title">Meer bedrijven</h2>
-  <div class="ad-list">{{#each entries}}<a href="{{url}}" class="info-card" data-entry="{{slug}}">{{title}}</a>{{/each}}</div>
+<section class="relative isolate overflow-hidden bg-petrol text-white" aria-labelledby="page-title">
+  <div class="mx-auto w-full max-w-[1300px] py-8 sm:py-10 lg:py-12">
+    <div class="relative z-10 flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
+      <div class="max-w-3xl">
+        <p class="mb-3 flex items-center gap-2 text-sm font-bold uppercase tracking-[0.08em] text-mint"><img src="/ord-assets/almeredirect/icons/Store01IconWhite.svg" class="icon size-4" alt="" aria-hidden="true"><span>{{field:categorie}}</span><span class="text-white/40" aria-hidden="true">/</span><span class="font-normal normal-case tracking-normal">{{field:stadsdeel}}</span></p>
+        <h1 id="page-title" class="text-[34px] font-bold leading-[1.14] tracking-[-1px] sm:text-[44px] lg:text-[50px]">{{title}}</h1>
+        <div class="mt-4 flex flex-wrap items-center gap-4 text-[15px] text-mint">
+          <span class="flex items-center gap-1.5"><img src="/ord-assets/almeredirect/icons/Location01Icon.svg" class="icon size-4 brightness-0 invert" alt="" aria-hidden="true"> {{field:adres}}</span>
+        </div>
+      </div>
+      <div class="flex flex-wrap gap-3">
+        <a href="tel:{{field:telefoon_link}}" class="btn-outline border-white/30 bg-white/10 text-white hover:bg-white/20"><img src="/ord-assets/almeredirect/icons/PhoneCheckIcon.svg" class="icon brightness-0 invert" alt="" aria-hidden="true"> {{field:telefoon}}</a>
+        <a href="{{field:website}}" target="_blank" rel="noopener noreferrer" class="btn-primary group transition duration-200 hover:-translate-y-0.5 hover:bg-yellow hover:text-petrol hover:shadow-lg"><img src="/ord-assets/almeredirect/icons/GlobeIcon.svg" class="icon brightness-0 invert group-hover:invert-0" alt="" aria-hidden="true"> Website</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<div class="mx-auto w-full max-w-[1300px]">
+  <nav class="flex min-h-[56px] flex-wrap items-center gap-2.5 text-[13px] text-muted sm:text-sm" aria-label="Broodkruimelnavigatie">
+    <a href="/" class="btn-plain text-[13px] sm:text-sm"><img src="/ord-assets/almeredirect/icons/Home01Icon.svg" class="icon" alt="" aria-hidden="true"> Home</a>
+    <img src="/ord-assets/almeredirect/icons/ArrowRight01Icon.svg" class="icon" alt="" aria-hidden="true">
+    <a href="/companies" class="btn-plain text-[13px] sm:text-sm">Bedrijven</a>
+    <img src="/ord-assets/almeredirect/icons/ArrowRight01Icon.svg" class="icon" alt="" aria-hidden="true">
+    <span aria-current="page" class="font-bold text-petrol">{{title}}</span>
+  </nav>
+</div>
+
+<section class="mx-auto w-full max-w-[1300px] pb-9 pt-6 sm:pb-12 sm:pt-8 lg:pb-14 lg:pt-10">
+  <div class="grid gap-8 lg:grid-cols-[minmax(0,1fr)_340px] lg:gap-10">
+    <div class="min-w-0">
+      <div class="relative overflow-hidden rounded-lg">
+        <img src="{{field:afbeelding}}" class="h-64 w-full object-cover sm:h-80" alt="{{title}}">
+      </div>
+
+      <section class="mt-8 rounded-lg border border-line p-5 sm:p-6">
+        <h2 class="section-title">Over {{title}}</h2>
+        <p class="mt-4 max-w-[68ch] text-base leading-[1.85] text-body">{{field:beschrijving}}</p>
+        <div class="mt-4 max-w-[68ch] text-base leading-[1.85] text-body ad-copy">{{content}}</div>
+      </section>
+    </div>
+
+    <aside class="flex min-w-0 flex-col gap-5">
+      <section class="rounded-lg border border-line p-5 sm:p-6">
+        <h2 class="text-[18px] font-bold text-petrol">Contact</h2>
+        <ul class="mt-4 space-y-4 text-[15px] text-body">
+          <li class="flex items-center gap-3"><img src="/ord-assets/almeredirect/icons/Location01Icon.svg" class="icon text-teal" width="24" height="24" alt="" aria-hidden="true"><span class="font-bold text-petrol">{{field:adres}}</span></li>
+          <li class="flex items-center gap-3"><img src="/ord-assets/almeredirect/icons/Navigation03Icon.svg" class="icon text-teal" width="24" height="24" alt="" aria-hidden="true"><a href="https://maps.google.com/?q={{field:adres}}" target="_blank" rel="noopener noreferrer" class="font-bold text-teal hover:underline">Bekijk op Google Maps</a></li>
+          <li class="flex items-center gap-3"><img src="/ord-assets/almeredirect/icons/GlobeIcon.svg" class="icon text-teal" alt="" aria-hidden="true"><a href="{{field:website}}" target="_blank" rel="noopener noreferrer" class="font-bold text-teal hover:underline">{{field:website_label}}</a></li>
+          <li class="flex items-center gap-3"><img src="/ord-assets/almeredirect/icons/Mail02Icon.svg" class="icon text-teal" width="24" height="24" alt="" aria-hidden="true"><a href="mailto:{{field:email}}" class="font-bold text-teal hover:underline">{{field:email}}</a></li>
+          <li class="flex items-center gap-3"><img src="/ord-assets/almeredirect/icons/PhoneCheckIcon.svg" class="icon text-teal" width="24" height="24" alt="" aria-hidden="true"><a href="tel:{{field:telefoon_link}}" class="font-bold text-teal hover:underline">{{field:telefoon}}</a></li>
+        </ul>
+        <a href="tel:{{field:telefoon_link}}" class="btn-primary mt-5 w-full"><img src="/ord-assets/almeredirect/icons/PhoneCheckIcon.svg" class="icon" alt="" aria-hidden="true"> Bel {{title}}</a>
+      </section>
+
+      <section class="rounded-lg border border-line p-5 sm:p-6">
+        <h2 class="text-[18px] font-bold text-petrol">Openingstijden</h2>
+        <div class="mt-4 text-[15px] leading-[1.8] text-body">{{field:openingstijden}}</div>
+      </section>
+
+      <section class="rounded-lg border border-[#f2e7c7] bg-[#fff7e2] p-5 sm:p-6">
+        <h2 class="text-[18px] font-bold text-petrol">Is dit jouw bedrijf?</h2>
+        <p class="mt-3 text-[15px] leading-[1.65] text-body">Claim dit profiel en beheer je gegevens, foto&rsquo;s en openingstijden.</p>
+        <a href="/claimen" class="btn-primary mt-5 w-full">Profiel claimen <img src="/ord-assets/almeredirect/icons/ArrowRight02Icon.svg" class="icon" alt="" aria-hidden="true"></a>
+      </section>
+    </aside>
+  </div>
+</section>
+
+<section class="mx-auto w-full max-w-[1300px] pb-10 sm:pb-14" aria-labelledby="aanbevolen">
+  <div class="mb-7 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+    <div>
+      <h2 id="aanbevolen" class="section-title">Aanbevolen in Almere</h2>
+      <p class="mt-2 text-[15px] text-body">Meer bedrijven die je misschien leuk vindt.</p>
+    </div>
+    <a href="/companies" class="text-link">Bekijk alle bedrijven <img src="/ord-assets/almeredirect/icons/ArrowRight02Icon.svg" class="icon" alt="" aria-hidden="true"></a>
+  </div>
+  <div class="grid gap-4 md:grid-cols-3 lg:gap-5">
+    {{#each entries}}<a href="{{url}}" class="group overflow-hidden rounded-lg border border-line transition hover:border-teal hover:shadow-sm" data-entry="{{slug}}">
+      <div class="relative h-44 bg-mint/35 bg-cover bg-center transition duration-300 group-hover:scale-[1.03]" style="background-image:url(&quot;{{field:afbeelding}}&quot;)"><span class="absolute bottom-3 left-3 flex size-9 items-center justify-center rounded-lg bg-white"><img src="/ord-assets/almeredirect/icons/GridViewIcon.svg" class="icon size-4" alt="" aria-hidden="true"></span></div>
+      <div class="p-5"><h3 class="card-title">{{title}}</h3><p class="mt-1 text-sm text-muted">{{field:categorie}} · {{field:stadsdeel}}</p></div>
+    </a>{{/each}}
+  </div>
 </section>

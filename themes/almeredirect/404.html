@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#123a3d">
+  <meta name="robots" content="noindex">
+  <title>Pagina niet gevonden · {{site_title}}</title>
+  <link rel="icon" type="image/svg+xml" href="/ord-assets/almeredirect/favicon.svg">
+  <link rel="preload" href="/ord-assets/almeredirect/open-sans.woff2" as="font" type="font/woff2" crossorigin>
+  {{stylesheet}}
+  <script defer src="/ord-assets/almeredirect/gids.js"></script>
+</head>
+<body id="top" class="font-sans text-ink antialiased bg-white">
+  <a href="#main" class="skip-link">Ga naar de inhoud</a>
+  {{header}}
+  <main id="main">
+    <section class="relative isolate overflow-hidden bg-petrol text-white" aria-labelledby="page-title">
+      <div class="mx-auto w-full max-w-[1300px] py-12 sm:py-16 lg:py-20">
+        <div class="relative z-10 max-w-3xl">
+          <p class="mb-3 flex items-center gap-2 text-sm font-bold uppercase tracking-[0.08em] text-mint"><img src="/ord-assets/almeredirect/icons/CompassIconWhite.svg" class="icon size-4" alt="" aria-hidden="true"><span>Foutmelding</span><span class="text-white/40" aria-hidden="true">/</span><span class="font-normal normal-case tracking-normal">404</span></p>
+          <h1 id="page-title" class="text-[38px] font-bold leading-[1.12] tracking-[-1px] sm:text-[52px] lg:text-[62px]">Pagina niet gevonden.</h1>
+          <p class="mt-4 max-w-xl text-[15px] leading-relaxed text-mint sm:text-lg">Deze pagina bestaat niet of is verplaatst. Zoek verder naar lokale bedrijven, categorieën of nieuws uit Almere.</p>
+          <div class="mt-7 flex flex-wrap gap-3">
+            <a href="/" class="btn-primary"><img src="/ord-assets/almeredirect/icons/Home01Icon.svg" class="icon" alt="" aria-hidden="true">Naar homepage</a>
+            <a href="/companies" class="btn-outline !border-white/30 !text-white hover:!border-white hover:!bg-white/10">Bekijk bedrijven</a>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section class="mx-auto w-full max-w-[1300px] py-10 sm:py-14" aria-label="Populaire pagina’s">
+      <h2 class="section-title">Misschien zocht je dit</h2>
+      <div class="mt-6 grid gap-4 sm:grid-cols-3">
+        <a href="/companies" class="info-card transition hover:border-teal"><div class="info-icon"><img src="/ord-assets/almeredirect/icons/Store01Icon.svg" class="icon" alt="" aria-hidden="true"></div><h3 class="card-title">Alle bedrijven</h3><p class="text-[15px] text-body">Lokale ondernemers in Almere.</p></a>
+        <a href="/posts" class="info-card transition hover:border-teal"><div class="info-icon"><img src="/ord-assets/almeredirect/icons/NewsIcon.svg" class="icon" alt="" aria-hidden="true"></div><h3 class="card-title">Nieuws</h3><p class="text-[15px] text-body">Lokale updates en berichten.</p></a>
+        <a href="/" class="info-card transition hover:border-teal"><div class="info-icon"><img src="/ord-assets/almeredirect/icons/GridViewIcon.svg" class="icon" alt="" aria-hidden="true"></div><h3 class="card-title">Categorieën</h3><p class="text-[15px] text-body">Zoek per categorie en stadsdeel.</p></a>
+      </div>
+    </section>
+  </main>
+  {{footer}}
+</body>
+</html>
