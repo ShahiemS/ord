@@ -157,7 +157,19 @@ else:
         );
         executable(
             &root.join("tools/mysqldump"),
-            "#!/bin/sh\nif [ \"$1\" = '--version' ]; then echo 'mysqldump fixture'; else printf '%s\\n' 'DATABASE BACKUP'; fi\n",
+            r#"#!/bin/sh
+if [ "$1" = '--version' ]; then
+    if [ -n "$MARIADB_FIXTURE" ]; then echo 'MariaDB dump fixture'; else echo 'mysqldump fixture'; fi
+    exit 0
+fi
+for arg in "$@"; do
+    case "$arg" in
+        --connect-timeout=*) exit 7 ;;
+        --no-login-paths) if [ -n "$MARIADB_FIXTURE" ]; then exit 7; fi ;;
+    esac
+done
+echo 'DATABASE BACKUP'
+"#,
         );
         executable(
             &root.join("tools/df"),

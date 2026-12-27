@@ -660,8 +660,11 @@ fn database_connection(tool: &str, select_database: bool) -> Result<Command> {
     if !String::from_utf8_lossy(&banner).to_ascii_lowercase().contains("mariadb") {
         command.arg("--no-login-paths");
     }
+    // Dump clients reject --connect-timeout. The backup process has its own deadline.
+    if matches!(tool, "mysql" | "mariadb") {
+        command.arg("--connect-timeout=10");
+    }
     command.args([
-        "--connect-timeout=10",
         "--default-character-set=utf8mb4",
         "--protocol=TCP",
         "--host",
