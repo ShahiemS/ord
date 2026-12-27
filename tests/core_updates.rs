@@ -195,7 +195,7 @@ else:
                 ),
             )
             .env("FIXTURE", &self.root)
-            .env("ORD_UPDATE_MODE", "standalone")
+            .env_remove("ORD_UPDATE_MODE")
             .env("ORD_UPDATE_DEDICATED_DATABASE", "true")
             .env("ORD_UPDATE_REPOSITORY", "test/ord")
             .env("ORD_UPDATE_PUBLIC_KEY", self.root.join("public.pem"))

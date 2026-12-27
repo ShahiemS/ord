@@ -92,23 +92,20 @@ pub fn startup_lock() -> Result<Option<File>> {
             );
         }
     }
-    if env::var("ORD_UPDATE_MODE").as_deref() == Ok("standalone") {
-        let runtime = lock("runtime.lock")?;
-        if !maintenance()
-            && let Ok(_update) = lock("update.lock")
-        {
-            let mut status = status();
-            if matches!(status.phase.as_str(), "queued" | "downloading") {
-                phase(
-                    &mut status,
-                    "failed",
-                    "The previous update was interrupted before installation. No binary or database recovery is needed; check for updates again.",
-                )?;
-            }
+    let runtime = lock("runtime.lock")?;
+    if !maintenance()
+        && let Ok(_update) = lock("update.lock")
+    {
+        let mut status = status();
+        if matches!(status.phase.as_str(), "queued" | "downloading") {
+            phase(
+                &mut status,
+                "failed",
+                "The previous update was interrupted before installation. No binary or database recovery is needed; check for updates again.",
+            )?;
         }
-        return Ok(Some(runtime));
     }
-    Ok(None)
+    Ok(Some(runtime))
 }
 
 pub fn health_probe(headers: &axum::http::HeaderMap) -> bool {
@@ -461,8 +458,8 @@ pub fn configuration() -> Result<()> {
             "In-app updates only work with Ord release builds on macOS and Linux. Update this installation with your deployment tools instead.".into(),
         );
     }
-    if env::var("ORD_UPDATE_MODE").as_deref() != Ok("standalone") {
-        return Err("Updates are turned off. To turn them on, add ORD_UPDATE_MODE=standalone to your .env file and restart Ord. Only do this if you run one copy of Ord yourself. If your hosting provider starts or restarts Ord for you, ask them to update it instead.".into());
+    if env::var("ORD_UPDATE_MODE").as_deref() == Ok("disabled") {
+        return Err("In-app updates are disabled on this installation (ORD_UPDATE_MODE=disabled). Update Ord through your hosting provider or deployment tools instead.".into());
     }
     if env::var("ORD_UPDATE_DEDICATED_DATABASE").as_deref() != Ok("true") {
         return Err("For safe backups and rollback, updates need a database used only by this Ord site. If this database is dedicated to Ord, add ORD_UPDATE_DEDICATED_DATABASE=true to your .env file.".into());
@@ -1119,10 +1116,13 @@ pub fn worker() -> Result<()> {
 }
 
 pub fn recover() -> Result<()> {
-    if env::var("ORD_UPDATE_MODE").as_deref() != Ok("standalone")
+    if env::var("ORD_UPDATE_MODE").as_deref() == Ok("disabled")
         || env::var("ORD_UPDATE_DEDICATED_DATABASE").as_deref() != Ok("true")
     {
-        return Err("Recovery requires the original standalone deployment and dedicated database configuration".into());
+        return Err(
+            "Recovery requires the original installation with dedicated database configuration"
+                .into(),
+        );
     }
     let _update = lock("update.lock")?;
     let runtime = lock("runtime.lock")?;
