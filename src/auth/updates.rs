@@ -45,73 +45,93 @@ fn render(
     let latest = status
         .release
         .as_ref()
-        .map_or("Not checked", |release| release.version.as_str());
+        .map_or("—", |release| release.version.as_str());
     let available = status
         .release
         .as_ref()
         .is_some_and(|release| updates::newer(&release.version));
-    let availability = if available {
+    let active = updates::active(&status);
+    let ready = available && requirements.is_none() && !active;
+    let availability = if status.phase == "recovery_required" {
+        "Needs attention"
+    } else if active {
+        "Updating"
+    } else if available {
         "Update available"
     } else if status.release.is_some() {
         "Up to date"
     } else {
-        "Unknown"
+        "Not checked"
+    };
+    let badge = if active || available {
+        " update-badge-accent"
+    } else {
+        ""
     };
     let checked = status
         .last_checked
         .and_then(|seconds| chrono::DateTime::from_timestamp(seconds as i64, 0))
         .map(|date| date.format("%Y-%m-%d %H:%M:%S UTC").to_string())
         .unwrap_or_else(|| "Never".into());
-    let notes = status.release.as_ref().map_or(String::new(), |release| format!(
-        r#"<section class="card mt-6"><h2>Release notes</h2><p class="field-hint">Released {}</p><pre class="update-release-notes">{}</pre></section>"#,
-        escape(&release.published_at), escape(&release.notes)
-    ));
-    let disabled = if available
-        && requirements.is_none()
-        && matches!(
-            status.phase.as_str(),
-            "checked" | "failed" | "complete" | "rolled_back"
-        ) {
-        ""
-    } else {
-        " disabled"
-    };
-    let blocker = requirements.map_or(String::new(), |error| {
+    let error = error.or(status.error.as_deref()).or_else(|| {
+        matches!(status.phase.as_str(), "failed" | "recovery_required")
+            .then_some(status.message.as_str())
+    });
+    let feedback = if let Some(error) = error {
         format!(
-            r#"<p class="field-hint">Installation unavailable: {}</p>"#,
-            escape(&error)
+            r#"<div class="update-alert update-alert-error" role="alert">{}</div>"#,
+            escape(error)
+        )
+    } else if !matches!(status.phase.as_str(), "idle" | "checked" | "") {
+        format!(
+            r#"<div class="update-alert" role="status" aria-live="polite">{}</div>"#,
+            escape(&status.message)
+        )
+    } else {
+        String::new()
+    };
+    let notes = status.release.as_ref().map_or(String::new(), |release| {
+        let date = chrono::DateTime::parse_from_rfc3339(&release.published_at)
+            .map(|date| date.format("%d %b %Y").to_string()).unwrap_or_else(|_| release.published_at.clone());
+        let notes = if release.notes.trim().is_empty() { "No release notes provided." } else { &release.notes };
+        format!(r#"<section class="card update-notes"><h2>Release notes</h2><p class="update-meta">Released {}</p><pre class="update-release-notes">{}</pre></section>"#, escape(&date), escape(notes))
+    });
+    let setup = requirements.as_ref().map_or(String::new(), |message| {
+        format!(
+            r#"<div class="update-alert update-alert-info"><strong>Updates need a quick setup</strong><br>{}</div>"#,
+            escape(message)
         )
     });
-    let error = error
-        .or(status.error.as_deref())
-        .map_or(String::new(), |error| {
-            format!(
-                r#"<p class="form-error" role="alert">{}</p>"#,
-                escape(error)
-            )
-        });
-    let job = status.job.as_ref().map_or(String::new(), |job| format!(r#"<p class="field-hint">Recovery files: <code>{}</code>. Keep these private; the backup contains the full database.</p>"#, escape(&job.display().to_string())));
-    let poll = if updates::active(&status) {
+    let job = status.job.as_ref().map_or(String::new(), |job| {
+        format!(r#"<p class="update-note">Recovery files: <code>{}</code><br>Keep these private; backups contain the full database.</p>"#, escape(&job.display().to_string()))
+    });
+    let install = if ready {
+        format!(
+            r##"<form class="update-install-form" method="post" action="/ord-manage/updates/install" hx-post="/ord-manage/updates/install" hx-target="#update-panel" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="csrf" value="{token}"><p class="update-note">Ord will briefly go offline. Your content, settings, themes, plugins, and media stay in place.</p><label class="update-confirm"><input type="checkbox" name="confirm" value="yes" required><span>I have an independent backup and approve this update and database recovery if needed.</span></label><button class="site-action" type="submit">Install update</button></form>"##
+        )
+    } else {
+        String::new()
+    };
+    let unavailable_install = if ready {
+        ""
+    } else {
+        r#"<button class="secondary" type="button" disabled>Install update</button>"#
+    };
+    let poll = if active {
         r#" hx-get="/ord-manage/updates/status" hx-trigger="every 5s" hx-swap="outerHTML""#
     } else {
         ""
     };
-    let check_disabled = if updates::active(&status) {
-        " disabled"
-    } else {
-        ""
-    };
+    let check_disabled = if active { " disabled" } else { "" };
     format!(
         r##"<div id="update-panel"{poll}>
-{error}<section class="card profile"><h2>Ord core</h2><dl><dt>Current version</dt><dd>{}</dd><dt>Latest stable version</dt><dd>{}</dd><dt>Availability</dt><dd>{availability}</dd><dt>Last checked</dt><dd>{checked}</dd><dt>Platform</dt><dd>{}</dd></dl>
-<div role="status" aria-live="polite"><strong>{}</strong><p>{}</p></div>{blocker}{job}
-<form method="post" action="/ord-manage/updates/check" hx-post="/ord-manage/updates/check" hx-target="#update-panel" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="csrf" value="{token}"><button class="site-action mt-4" type="submit"{check_disabled}>Check for updates</button></form>
-<form method="post" action="/ord-manage/updates/install" hx-post="/ord-manage/updates/install" hx-target="#update-panel" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="csrf" value="{token}"><p class="field-hint">Installation temporarily stops Ord; this page may briefly lose connection during restart. The updater verifies the release, backs up the binary and dedicated database, and restores them if startup fails. Themes, plugins, media, and configuration are not replaced.</p><label><input type="checkbox" name="confirm" value="yes" required{disabled}> I have an independent backup and approve this update and database recovery if needed.</label><br><button class="site-action mt-4" type="submit"{disabled}>Install update</button></form></section>{notes}</div>"##,
+<section class="card update-card" aria-labelledby="update-card-title"><header class="update-card-heading"><div><h2 id="update-card-title">Ord core</h2><p>Keep your installation up to date.</p></div><span class="update-badge{badge}">{availability}</span></header>
+<dl class="update-versions"><div><dt>Current version</dt><dd>{}</dd></div><div><dt>Latest stable version</dt><dd>{}</dd></div></dl>
+{feedback}{setup}<div class="update-actions"><form method="post" action="/ord-manage/updates/check" hx-post="/ord-manage/updates/check" hx-target="#update-panel" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="csrf" value="{token}"><button class="site-action" type="submit"{check_disabled}>Check for updates</button></form>{unavailable_install}</div><p class="update-meta">Last checked: {checked}</p>{install}</section>
+<details class="update-details"><summary>Technical details</summary><div><p class="update-note">Built for: <code>{}</code></p>{job}</div></details>{notes}</div>"##,
         updates::VERSION,
         escape(latest),
-        updates::TARGET,
-        escape(&status.phase),
-        escape(&status.message)
+        updates::TARGET
     )
 }
 
@@ -121,15 +141,24 @@ async fn page(State(state): State<AppState>, headers: HeaderMap) -> Response {
         Err(response) => return response,
     };
     let token = web::csrf_token(&headers, state.secure_cookies);
+    page_response(&state, &user, &token, None).await
+}
+
+async fn page_response(
+    state: &AppState,
+    user: &User,
+    token: &str,
+    error: Option<&str>,
+) -> Response {
     let body = format!(
-        r#"<section class="dashboard"><div class="dashboard-heading"><div><p class="eyebrow">SYSTEM</p><h1>Updates</h1><p class="intro">Manually manage trusted Ord core releases.</p></div></div>{}</section>"#,
-        panel(&token, None)
+        r#"<section class="dashboard updates-page"><div class="dashboard-heading"><div><p class="eyebrow">SYSTEM</p><h1>Updates</h1><p class="intro">Manage your Ord version.</p></div></div>{}</section>"#,
+        panel(token, error)
     );
-    let content = web::workspace_content(&state, &user, &token, "Updates", &body).await;
+    let content = web::workspace_content(state, user, token, "Updates", &body).await;
     (
         [(
             header::SET_COOKIE,
-            web::csrf_cookie(&token, state.secure_cookies),
+            web::csrf_cookie(token, state.secure_cookies),
         )],
         Html(web::document("Updates", "workspace-page", &content)),
     )
@@ -153,10 +182,27 @@ struct Action {
     confirm: Option<String>,
 }
 
+async fn action_response(
+    state: &AppState,
+    user: &User,
+    headers: &HeaderMap,
+    token: &str,
+    error: Option<&str>,
+    status: StatusCode,
+) -> Response {
+    let response = if web::is_htmx(headers) {
+        Html(panel(token, error)).into_response()
+    } else {
+        page_response(state, user, token, error).await
+    };
+    (status, response).into_response()
+}
+
 async fn action(state: AppState, headers: HeaderMap, input: Action, install: bool) -> Response {
-    if let Err(response) = authenticated_user(&state, &headers).await {
-        return response;
-    }
+    let user = match authenticated_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
     if !web::valid_csrf(&headers, &input.csrf, state.secure_cookies) {
         return (
             StatusCode::FORBIDDEN,
@@ -165,14 +211,15 @@ async fn action(state: AppState, headers: HeaderMap, input: Action, install: boo
             .into_response();
     }
     if install && input.confirm.as_deref() != Some("yes") {
-        return (
+        return action_response(
+            &state,
+            &user,
+            &headers,
+            &input.csrf,
+            Some("Confirm the update and recovery first."),
             StatusCode::BAD_REQUEST,
-            Html(panel(
-                &input.csrf,
-                Some("Confirm the update and recovery first."),
-            )),
         )
-            .into_response();
+        .await;
     }
     let result = if install {
         updates::begin().await
@@ -186,15 +233,19 @@ async fn action(state: AppState, headers: HeaderMap, input: Action, install: boo
         return web::redirect(&headers, "/ord-manage/updates");
     }
     let error = result.err().map(|error| error.to_string());
-    (
+    action_response(
+        &state,
+        &user,
+        &headers,
+        &input.csrf,
+        error.as_deref(),
         if error.is_some() {
             StatusCode::CONFLICT
         } else {
             StatusCode::OK
         },
-        Html(panel(&input.csrf, error.as_deref())),
     )
-        .into_response()
+    .await
 }
 
 async fn check(
@@ -247,8 +298,80 @@ mod tests {
         status.phase = "installing".into();
         let html = render(status, "test-token", None, None);
         assert!(html.contains("hx-trigger=\"every 5s\""));
-        assert!(html.contains("type=\"submit\" disabled>Install update"));
+        assert!(html.contains("type=\"button\" disabled>Install update"));
         assert!(html.contains("type=\"submit\" disabled>Check for updates"));
+    }
+
+    #[test]
+    fn initial_view_is_compact_and_hides_install_confirmation_until_ready() {
+        let html = render(
+            updates::Status {
+                phase: "idle".into(),
+                ..updates::Status::default()
+            },
+            "test-token",
+            None,
+            Some("Set ORD_UPDATE_MODE=standalone".into()),
+        );
+        assert!(html.contains("class=\"update-versions\""));
+        assert!(html.contains(">Not checked</span>"));
+        assert!(html.contains("Updates need a quick setup"));
+        assert!(html.contains("Set ORD_UPDATE_MODE=standalone"));
+        assert!(
+            html.contains("<details class=\"update-details\"><summary>Technical details</summary>")
+        );
+        assert!(!html.contains("name=\"confirm\""));
+        assert!(!html.contains(">idle<"));
+        let styles = include_str!("../assets/css/styles.css");
+        assert!(
+            styles.contains(".update-confirm input[type=checkbox] { flex: 0 0 18px; width: 18px;")
+        );
+    }
+
+    #[tokio::test]
+    async fn non_htmx_errors_keep_the_admin_document_and_navigation() {
+        let pool = MySqlPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(5))
+            .connect_lazy("mysql://unused:unused@127.0.0.1:1/unused")
+            .unwrap();
+        let state = AppState {
+            pool,
+            secure_cookies: false,
+            dummy_hash: String::new(),
+            hashing: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            attempts: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        };
+        let user = User {
+            id: 1,
+            email: "member@example.com".into(),
+            username: "member".into(),
+            registered_at: String::new(),
+            last_login_at: None,
+        };
+        for htmx in [false, true] {
+            let mut headers = HeaderMap::new();
+            if htmx {
+                headers.insert("hx-request", "true".parse().unwrap());
+            }
+            let response = action_response(
+                &state,
+                &user,
+                &headers,
+                "test-token",
+                Some("Test failure"),
+                StatusCode::CONFLICT,
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::CONFLICT);
+            let bytes = axum::body::to_bytes(response.into_body(), 131072)
+                .await
+                .unwrap();
+            let html = String::from_utf8(bytes.to_vec()).unwrap();
+            assert_eq!(html.contains("<!doctype html>"), !htmx);
+            assert_eq!(html.contains("id=\"dashboard-sidebar\""), !htmx);
+            assert!(html.contains("Test failure"));
+            assert!(html.contains("id=\"update-panel\""));
+        }
     }
 
     #[tokio::test]

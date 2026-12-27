@@ -14,6 +14,7 @@ use std::{
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const TARGET: &str = env!("ORD_BUILD_TARGET");
+const DEFAULT_REPOSITORY: &str = "ShahiemS/ord";
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 pub static SHUTDOWN: OnceLock<tokio::sync::Notify> = OnceLock::new();
 
@@ -180,8 +181,12 @@ struct GithubRelease {
 }
 
 fn repository() -> Result<String> {
-    let repository = env::var("ORD_UPDATE_REPOSITORY")
-        .map_err(|_| "Set ORD_UPDATE_REPOSITORY to owner/repository")?;
+    let repository =
+        env::var("ORD_UPDATE_REPOSITORY").unwrap_or_else(|_| DEFAULT_REPOSITORY.into());
+    let repository = repository.trim();
+    if repository.is_empty() {
+        return Err("Set ORD_UPDATE_REPOSITORY in .env to the GitHub project that publishes Ord releases (for example owner/repository)".into());
+    }
     let parts: Vec<_> = repository.split('/').collect();
     if parts.len() != 2
         || parts.iter().any(|p| {
@@ -437,19 +442,19 @@ pub fn configuration() -> Result<()> {
         .contains(&TARGET)
     {
         return Err(
-            "In-app updates support standalone macOS and Linux musl release binaries only".into(),
+            "In-app updates only work with Ord release builds on macOS and Linux. Update this installation with your deployment tools instead.".into(),
         );
     }
     if env::var("ORD_UPDATE_MODE").as_deref() != Ok("standalone") {
-        return Err("Set ORD_UPDATE_MODE=standalone only for a directly launched, single-instance Ord process (not a service/container)".into());
+        return Err("Updates are turned off. To turn them on, add ORD_UPDATE_MODE=standalone to your .env file and restart Ord. Only do this if you run one copy of Ord yourself. If your hosting provider starts or restarts Ord for you, ask them to update it instead.".into());
     }
     if env::var("ORD_UPDATE_DEDICATED_DATABASE").as_deref() != Ok("true") {
-        return Err("Database recovery requires ORD_UPDATE_DEDICATED_DATABASE=true and a database used only by this Ord installation".into());
+        return Err("For safe backups and rollback, updates need a database used only by this Ord site. If this database is dedicated to Ord, add ORD_UPDATE_DEDICATED_DATABASE=true to your .env file.".into());
     }
     repository()?;
     probe_address()?;
     let key = env::var_os("ORD_UPDATE_PUBLIC_KEY")
-        .ok_or("Configure ORD_UPDATE_PUBLIC_KEY with a trusted RSA public-key PEM path")?;
+        .ok_or("Set ORD_UPDATE_PUBLIC_KEY in .env to the file that holds the trusted release signing key supplied with Ord")?;
     File::open(key)?;
     database_command("mysql")?;
     Ok(())
@@ -849,7 +854,9 @@ fn probe_address() -> Result<std::net::SocketAddr> {
     });
     let mut address: std::net::SocketAddr = address
         .parse()
-        .map_err(|_| "BIND_ADDRESS must be a numeric socket address for updates")?;
+        .map_err(|_| {
+            "Set BIND_ADDRESS to a plain IP address and port (for example 127.0.0.1:8080) for updates"
+        })?;
     if address.ip().is_unspecified() {
         address.set_ip(if address.is_ipv4() {
             "127.0.0.1".parse()?
@@ -858,7 +865,7 @@ fn probe_address() -> Result<std::net::SocketAddr> {
         });
     }
     if address.port() < 1024 {
-        return Err("In-app updates require a fixed unprivileged listen port (1024 or above); use a reverse proxy for ports 80/443".into());
+        return Err("Updates need a fixed port of 1024 or higher. If you serve Ord on port 80 or 443, put a reverse proxy in front of it.".into());
     }
     Ok(address)
 }
