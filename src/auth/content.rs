@@ -108,6 +108,10 @@ pub(super) fn routes() -> Router<AppState> {
         )
         .route("/ord-manage/content-types/{id}/entries", get(entries))
         .route(
+            "/ord-manage/content-types/{id}/entries/status",
+            post(bulk_entry_status),
+        )
+        .route(
             "/ord-manage/content-types/{id}/import",
             get(import_page).post(import_upload),
         )
@@ -1119,6 +1123,7 @@ async fn entries(
         let preview = entry_list_preview(&item, &status, row.get("slug"));
         cards.push_str(&format!(
             r#"<section class="flex flex-col gap-5 rounded-xl border border-slate-200 bg-white p-5 shadow-sm transition-colors hover:border-brand/40 sm:flex-row sm:items-center sm:gap-6 sm:p-6">
+<label class="grid size-7 shrink-0 cursor-pointer place-items-center self-start rounded-md border border-slate-300 bg-white has-checked:border-brand has-checked:bg-brand sm:self-center" title="Select entry"><input class="peer sr-only" type="checkbox" name="entry_{entry_id}" value="1" data-entry-check aria-label="Select entry: {title}"><svg class="size-4 text-transparent peer-checked:text-white" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg></label>
 <a class="flex min-w-0 flex-1 items-center gap-4 text-[var(--ink)] no-underline hover:text-brand" href="/ord-manage/content-types/{id}/entries/{entry_id}/edit">
 <span class="hidden h-16 w-14 shrink-0 place-items-center rounded-xl bg-brand/10 text-brand sm:grid" aria-hidden="true"><svg class="size-7" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></svg></span>
 <div class="min-w-0 flex-1"><h2 class="mb-2 text-[21px] leading-snug [overflow-wrap:anywhere]">{title} {permalink}</h2>
@@ -1129,6 +1134,7 @@ async fn entries(
 <a class="inline-flex size-10 shrink-0 items-center justify-center rounded-md border border-red-100 text-red-700 transition-colors hover:bg-red-50 hover:text-red-800" href="/ord-manage/content-types/{id}/entries/{entry_id}/delete" aria-label="Delete entry: {title}" title="Delete entry"><svg class="size-5" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg></a></div></section>"#
         ));
     }
+    let has_entries = !cards.is_empty();
     if cards.is_empty() {
         cards = format!(
             r##"<section class="grid grid-cols-1 items-center gap-5 rounded-xl border border-slate-200 bg-white bg-[radial-gradient(ellipse_at_top_left,#eeedfd_0,transparent_65%)] px-6 py-8 text-center shadow-sm min-[651px]:grid-cols-[144px_minmax(0,1fr)] min-[651px]:gap-8 min-[651px]:p-10 min-[651px]:text-left" aria-labelledby="empty-entries-title">
@@ -1139,14 +1145,27 @@ async fn entries(
 <span class="mt-3 block text-[13px] text-slate-500">Start with a draft. Publish when you're ready.</span></div></section>"##
         );
     }
+    let list = if has_entries {
+        format!(
+            r#"<form method="post" action="/ord-manage/content-types/{id}/entries/status">{hidden}<div class="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3" data-entry-bulk><label class="flex cursor-pointer items-center gap-2 text-sm font-semibold"><input class="size-4 accent-brand" type="checkbox" data-entry-select-all>Select all</label><span class="text-sm text-slate-500" data-entry-bulk-count></span><div class="ml-auto flex flex-wrap items-center gap-2"><button class="inline-flex items-center gap-2 rounded-md border border-emerald-200 bg-white px-3 py-2 text-sm font-semibold text-emerald-800 transition-colors hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50" type="submit" name="status" value="published" data-entry-bulk-apply disabled><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>Publish</button><button class="inline-flex items-center gap-2 rounded-md border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-800 disabled:cursor-not-allowed disabled:opacity-50" type="submit" name="status" value="draft" data-entry-bulk-apply disabled><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></svg>Set to draft</button></div></div><div class="grid gap-4">{cards}</div></form>"#,
+            hidden = hidden(&state, &headers, &ctx)
+        )
+    } else {
+        cards
+    };
     let name = web::escape(&item.name);
     let message = if value(&flags, "deleted") == "1" {
-        r#"<p class="mb-5 rounded-md border border-emerald-200 bg-emerald-50 px-4 py-3 text-base text-emerald-800" role="status">Entry deleted.</p>"#
+        r#"<p class="mb-5 rounded-md border border-emerald-200 bg-emerald-50 px-4 py-3 text-base text-emerald-800" role="status">Entry deleted.</p>"#.to_string()
+    } else if let Ok(count) = value(&flags, "updated").parse::<u64>() {
+        let word = if count == 1 { "entry" } else { "entries" };
+        format!(
+            r#"<p class="mb-5 rounded-md border border-emerald-200 bg-emerald-50 px-4 py-3 text-base text-emerald-800" role="status">{count} {word} updated.</p>"#
+        )
     } else {
-        ""
+        String::new()
     };
     let body = format!(
-        r#"<section class="w-full"><div class="mb-6 flex flex-col items-start justify-between gap-6 sm:flex-row"><div><p class="mb-2 text-xs font-bold tracking-[.12em] text-slate-500">COLLECTION ENTRIES</p><h1>{name}</h1><a class="text-sm font-semibold text-brand underline-offset-4 hover:underline" href="/ord-manage/content-types/{id}">Fields &amp; settings</a></div><div class="flex shrink-0 items-center gap-2"><a class="inline-flex items-center gap-2 rounded-md border border-slate-200 px-4 py-3 text-sm font-semibold text-slate-600 no-underline transition-colors hover:border-slate-300 hover:text-slate-800" href="/ord-manage/content-types/{id}/import"><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 16v5h16v-5"/></svg>Import CSV</a><a class="inline-flex items-center gap-2 rounded-md bg-brand px-4 py-3 text-sm font-semibold text-white no-underline transition-colors hover:bg-brand-dark hover:text-white" href="/ord-manage/content-types/{id}/entries/new"><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add entry</a></div></div>{message}<div class="grid gap-4">{cards}</div></section>"#
+        r#"<section class="w-full"><div class="mb-6 flex flex-col items-start justify-between gap-6 sm:flex-row"><div><p class="mb-2 text-xs font-bold tracking-[.12em] text-slate-500">COLLECTION ENTRIES</p><h1>{name}</h1><a class="text-sm font-semibold text-brand underline-offset-4 hover:underline" href="/ord-manage/content-types/{id}">Fields &amp; settings</a></div><div class="flex shrink-0 items-center gap-2"><a class="inline-flex items-center gap-2 rounded-md border border-slate-200 px-4 py-3 text-sm font-semibold text-slate-600 no-underline transition-colors hover:border-slate-300 hover:text-slate-800" href="/ord-manage/content-types/{id}/import"><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 16v5h16v-5"/></svg>Import CSV</a><a class="inline-flex items-center gap-2 rounded-md bg-brand px-4 py-3 text-sm font-semibold text-white no-underline transition-colors hover:bg-brand-dark hover:text-white" href="/ord-manage/content-types/{id}/entries/new"><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add entry</a></div></div>{message}{list}<script src="/assets/content.js" defer></script></section>"#
     );
     Ok(page(
         &state,
@@ -1173,6 +1192,63 @@ fn entry_list_preview(item: &Collection, status: &str, slug: Option<&str>) -> St
             web::escape(&path)
         ))
         .unwrap_or_default()
+}
+
+async fn bulk_entry_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<u64>,
+    Form(values): Form<Values>,
+) -> PageResult {
+    let ctx = context(&state, &headers).await?;
+    verify(&state, &headers, &ctx, &values)?;
+    load_collection(&state.pool, ctx.workspace_id, id).await?;
+    let status = match value(&values, "status") {
+        "published" => "published",
+        "draft" => "draft",
+        _ => {
+            return Err(failure(
+                StatusCode::BAD_REQUEST,
+                "Choose Publish or Set to draft.",
+            ));
+        }
+    };
+    let mut ids: Vec<u64> = values
+        .keys()
+        .filter_map(|key| key.strip_prefix("entry_")?.parse::<u64>().ok())
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids.truncate(200);
+    if ids.is_empty()
+        || values.keys().any(|key| {
+            !["csrf", "workspace_id", "status"].contains(&key.as_str())
+                && !key.starts_with("entry_")
+        })
+    {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "Select entries to update.",
+        ));
+    }
+    let placeholders = std::iter::repeat_n("?", ids.len())
+        .collect::<Vec<_>>()
+        .join(",");
+    let sql = crate::db::sql(&format!(
+        "UPDATE content_entries SET status = ? WHERE content_type_id = ? AND id IN ({placeholders})"
+    ));
+    let mut query = sqlx::query(&sql).bind(status).bind(id);
+    for entry_id in &ids {
+        query = query.bind(entry_id);
+    }
+    database(query.execute(&state.pool).await)?;
+    Ok(web::redirect(
+        &headers,
+        &format!(
+            "/ord-manage/content-types/{id}/entries?updated={}",
+            ids.len()
+        ),
+    ))
 }
 
 pub(super) fn valid_date(value: &str) -> bool {
@@ -3100,7 +3176,7 @@ async fn import_upload(
 <section class="card"><h2>Match columns to fields</h2><p class="field-hint">Choose which CSV column fills each field. Rows that fail field validation are skipped and reported.</p>
 <form method="post" action="/ord-manage/content-types/{id}/import/run">{hidden}<textarea name="csv" hidden>{csv}</textarea>
 {map_rows}
-<div class="import-map-row"><div><span class="import-map-label">Import as</span><span class="import-map-meta">status for every row</span></div><select class="site-select" name="status"><option value="draft">Draft</option><option value="published">Published</option></select></div>
+<div class="import-map-row"><div><span class="import-map-label">Import as</span><span class="import-map-meta">status for every row</span></div><select class="site-select" name="status"><option value="draft">Draft</option><option value="published" selected>Published</option></select></div>
 <p class="field-hint">Checkbox fields treat <code>yes</code>, <code>true</code> and <code>1</code> as checked; number fields accept comma decimals.</p>
 <button class="site-action" type="submit">Import {data_rows} entries</button></form></section></section>"#,
         hidden = hidden(&state, &headers, &ctx),

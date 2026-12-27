@@ -1081,4 +1081,31 @@
 
   enableContentControls();
   document.addEventListener('htmx:afterSwap', enableContentControls);
+
+  const entryBulk = document.querySelector('[data-entry-bulk]');
+  if (entryBulk) {
+    const form = entryBulk.closest('form');
+    const all = entryBulk.querySelector('[data-entry-select-all]');
+    const buttons = entryBulk.querySelectorAll('[data-entry-bulk-apply]');
+    const count = entryBulk.querySelector('[data-entry-bulk-count]');
+    const boxes = () => [...form.querySelectorAll('[data-entry-check]')];
+    const update = () => {
+      const checked = boxes().filter((box) => box.checked);
+      buttons.forEach((button) => {
+        button.disabled = !checked.length;
+      });
+      count.textContent = checked.length ? `${checked.length} selected` : '';
+      all.checked = checked.length > 0 && checked.length === boxes().length;
+    };
+    all.addEventListener('change', () => {
+      boxes().forEach((box) => {
+        box.checked = all.checked;
+      });
+      update();
+    });
+    form.addEventListener('change', (event) => {
+      if (event.target.matches('[data-entry-check]')) update();
+    });
+    update();
+  }
 })();
