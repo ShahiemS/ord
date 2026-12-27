@@ -14,8 +14,10 @@ Per-entry fields (all optional, shown on every entry form):
   URLs and switches `twitter:card` to `summary_large_image` (falls back to
   the workspace default image)
 
-Workspace settings: default description, default OG image, keywords and a
-Twitter handle — used when an entry leaves its fields empty.
+Workspace settings: default description, Twitter handle, a default OG
+image, an XML sitemap toggle with per-collection include/exclude, and a
+robots.txt toggle with optional custom rules — grouped into General,
+Social, Sitemap and Robots tabs via `section`.
 
 ## Build the WASM module
 
@@ -69,6 +71,13 @@ The host calls each exported function as `fn(ptr, len) -> i64`:
   a JSON object that replaces `data`.
 - `theme.head`, `theme.footer`, `admin.dashboard` return `{"html": "..."}`.
 - `admin.navigation` returns `[{"label": "...", "url": "/ord-manage/..."}]`.
+- `sitemap` is called when the site serves `/sitemap.xml` (domain requests
+  and the `/sites/{id}` preview) with `{"domain": ..., "entries": [{"url",
+  "path", "collection", "title", "updated", "image"}]}`; return
+  `{"xml": "..."}`. The first non-empty output wins; no output means no
+  sitemap (404).
+- `robots` is called for `/robots.txt` with `{"domain": ...}`; return
+  `{"text": "..."}` for the file body (`text/plain`).
 - Any extra `fn_*` export is callable from themes as `{{plugin:name}}` and
   returns a raw string.
 - Optional host import `env.ord_log(ptr, len)` writes to the server log.
@@ -87,9 +96,21 @@ cannot take Ord down, they just skip the plugin output for that call.
   up to 8 `.css`/`.js` filenames inside the plugin's `assets/` folder, loaded
   on the entry editor whenever the plugin's fields are shown — served from
   `/plugins/{id}/assets/{file}`)
-- `[[nav]]` — sidebar links, must point under `/ord-manage/`
+- `[[nav]]` — sidebar links, must point under `/ord-manage/`; items are
+  indented under the Plugins entry and support `[[nav.children]]` for
+  nested links (e.g. `?tab=social` deep-links a settings tab)
 - `[[settings.fields]]` — shown on the plugin's settings page, stored per
-  workspace (`key`, `label`, `kind`, `hint`)
+  workspace (`key`, `label`, `kind`, `hint`); fields with a `section` are
+  grouped into tabs, `?tab=<section>` preselects one. Settings fields may
+  also use `kind = "collections"`, a checkbox list of the workspace's
+  collections stored as a comma-separated list of ids (absent = never
+  saved, `""` = none selected)
+- Within a settings tab, `group` adds a titled, responsive field group.
+  Set `group_hint` on its first field to explain the group.
+- Settings-only `kind = "select"` renders a dropdown using its `options`
+  array. `kind = "opening_hours"` renders opening/closing time inputs
+  for one day, stored under the original field key as `HH:MM-HH:MM`.
+  Both empty means closed; incomplete or invalid times are rejected.
 - `[[fields]]` — extra entry fields added to every collection, stored in the
   entry's data as `plugin_{id}_{key}`. Rendered as a separate card under the
   entry editor, grouped into tabs by `section` (e.g. `section = "Meta"`)

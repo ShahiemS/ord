@@ -236,6 +236,115 @@ pub extern "C" fn theme_head(ptr: i32, len: i32) -> i64 {
             attr(twitter)
         ));
     }
+
+    // LocalBusiness JSON-LD structured data.
+    if matches!(setting(&input, "local_enabled"), "true" | "1" | "on" | "yes") {
+        let local = |key: &str| setting(&input, key).trim();
+        let mut business = serde_json::Map::new();
+        business.insert("@context".into(), json!("https://schema.org"));
+        let kind = local("local_type");
+        business.insert(
+            "@type".into(),
+            json!(if kind.is_empty() { "LocalBusiness" } else { kind }),
+        );
+        let name = local("local_name");
+        let site_title = data["site_title"].as_str().unwrap_or("");
+        business.insert(
+            "name".into(),
+            json!(if !name.is_empty() {
+                name
+            } else if !site_title.is_empty() {
+                site_title
+            } else {
+                title
+            }),
+        );
+        for (key, prop) in [
+            ("local_phone", "telephone"),
+            ("local_email", "email"),
+            ("local_price_range", "priceRange"),
+        ] {
+            let value = local(key);
+            if !value.is_empty() {
+                business.insert(prop.into(), json!(value));
+            }
+        }
+        let site_url = if !domain.is_empty() {
+            format!("https://{}", domain.trim_end_matches('/'))
+        } else {
+            base_url.trim_end_matches('/').to_owned()
+        };
+        if !site_url.is_empty() {
+            business.insert("url".into(), json!(site_url));
+        }
+        let local_image = local("local_image");
+        if !local_image.is_empty() {
+            business.insert(
+                "image".into(),
+                json!(absolute(base_url, domain, local_image)),
+            );
+        }
+        let (street, city, zip, country) = (
+            local("local_street"),
+            local("local_city"),
+            local("local_zip"),
+            local("local_country"),
+        );
+        if !(street.is_empty() && city.is_empty() && zip.is_empty() && country.is_empty()) {
+            let mut address = serde_json::Map::new();
+            address.insert("@type".into(), json!("PostalAddress"));
+            for (prop, value) in [
+                ("streetAddress", street),
+                ("addressLocality", city),
+                ("postalCode", zip),
+                ("addressCountry", country),
+            ] {
+                if !value.is_empty() {
+                    address.insert(prop.into(), json!(value));
+                }
+            }
+            business.insert("address".into(), Value::Object(address));
+        }
+        let mut specs = Vec::new();
+        for (key, day) in [
+            ("local_hours_mo", "Monday"),
+            ("local_hours_tu", "Tuesday"),
+            ("local_hours_we", "Wednesday"),
+            ("local_hours_th", "Thursday"),
+            ("local_hours_fr", "Friday"),
+            ("local_hours_sa", "Saturday"),
+            ("local_hours_su", "Sunday"),
+        ] {
+            let value = local(key);
+            if value.is_empty() {
+                continue;
+            }
+            let mut spec = serde_json::Map::new();
+            spec.insert("@type".into(), json!("OpeningHoursSpecification"));
+            spec.insert(
+                "dayOfWeek".into(),
+                json!(format!("https://schema.org/{day}")),
+            );
+            let (opens, closes) = value
+                .split_once('-')
+                .map_or((value, ""), |(opens, closes)| (opens, closes));
+            let (opens, closes) = (opens.trim(), closes.trim());
+            if !opens.is_empty() {
+                spec.insert("opens".into(), json!(opens));
+            }
+            if !closes.is_empty() {
+                spec.insert("closes".into(), json!(closes));
+            }
+            specs.push(Value::Object(spec));
+        }
+        if !specs.is_empty() {
+            business.insert("openingHoursSpecification".into(), json!(specs));
+        }
+        let ld = Value::Object(business).to_string().replace("</", "<\\/");
+        html.push_str(&format!(
+            "<script type=\"application/ld+json\">{ld}</script>"
+        ));
+    }
     respond(&json!({"html": html}))
 }
 
@@ -349,4 +458,93 @@ pub extern "C" fn fn_word_count(ptr: i32, len: i32) -> i64 {
     let input = input(ptr, len);
     let text = input["data"]["fields"]["content"].as_str().unwrap_or("");
     respond_text(&text.split_whitespace().count().to_string())
+}
+
+/// sitemap — returns `{"xml": ...}` with a `<urlset>` of published entries.
+///
+/// Settings:
+/// - `sitemap_enabled` must be truthy, otherwise the hook stays silent.
+/// - `sitemap_collections` is a comma-separated list of collection ids to
+///   include. Absent means all collections; an empty list excludes all.
+#[no_mangle]
+pub extern "C" fn sitemap(ptr: i32, len: i32) -> i64 {
+    let input = input(ptr, len);
+    if !matches!(setting(&input, "sitemap_enabled"), "true" | "1" | "on" | "yes") {
+        return 0;
+    }
+    let include: Option<Vec<String>> = input["settings"]
+        .get("sitemap_collections")
+        .and_then(Value::as_str)
+        .map(|csv| {
+            csv.split(',')
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+                .collect()
+        });
+    let mut xml = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\" xmlns:image=\"http://www.google.com/schemas/sitemap-image/1.1\">\n",
+    );
+    if let Some(entries) = input["data"]["entries"].as_array() {
+        for entry in entries {
+            let collection = entry["collection"].as_u64().unwrap_or(0).to_string();
+            if let Some(ids) = &include {
+                if !ids.iter().any(|id| *id == collection) {
+                    continue;
+                }
+            }
+            let url = entry["url"].as_str().unwrap_or("").trim();
+            if url.is_empty() {
+                continue;
+            }
+            xml.push_str(&format!("  <url><loc>{}</loc>", attr(url)));
+            let updated = entry["updated"].as_str().unwrap_or("").trim();
+            if !updated.is_empty() {
+                xml.push_str(&format!("<lastmod>{}</lastmod>", attr(updated)));
+            }
+            let image = entry["image"].as_str().unwrap_or("").trim();
+            if !image.is_empty() {
+                xml.push_str(&format!(
+                    "<image:image><image:loc>{}</image:loc></image:image>",
+                    attr(image)
+                ));
+            }
+            xml.push_str("</url>\n");
+        }
+    }
+    xml.push_str("</urlset>\n");
+    respond(&json!({"xml": xml}))
+}
+
+/// robots — returns `{"text": ...}` for the site's robots.txt.
+///
+/// Settings:
+/// - `robots_enabled` must be truthy, otherwise the hook stays silent.
+/// - `robots_content` is an advanced override that replaces the default
+///   body, which disallows the admin dashboard (`/ord-manage/`).
+///   A `Sitemap:` line is appended when the sitemap is enabled and no
+///   `Sitemap:` line is already present.
+#[no_mangle]
+pub extern "C" fn robots(ptr: i32, len: i32) -> i64 {
+    let input = input(ptr, len);
+    if !matches!(setting(&input, "robots_enabled"), "true" | "1" | "on" | "yes") {
+        return 0;
+    }
+    let custom = setting(&input, "robots_content").trim();
+    let mut text = if custom.is_empty() {
+        String::from("User-agent: *\nDisallow: /ord-manage/\nAllow: /\n")
+    } else {
+        format!("{custom}\n")
+    };
+    let domain = input["data"]["domain"]
+        .as_str()
+        .unwrap_or("")
+        .trim_end_matches('/');
+    if matches!(setting(&input, "sitemap_enabled"), "true" | "1" | "on" | "yes")
+        && !domain.is_empty()
+        && !custom.to_lowercase().contains("sitemap:")
+    {
+        text.push_str(&format!("Sitemap: {domain}/sitemap.xml\n"));
+    }
+    respond(&json!({"text": text}))
 }

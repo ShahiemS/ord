@@ -17,6 +17,18 @@ url = "/ord-manage/plugins/ord-seo/settings"
 label = "Social"
 url = "/ord-manage/plugins/ord-seo/settings?tab=social"
 
+[[nav.children]]
+label = "Sitemap"
+url = "/ord-manage/plugins/ord-seo/settings?tab=sitemap"
+
+[[nav.children]]
+label = "Robots"
+url = "/ord-manage/plugins/ord-seo/settings?tab=robots"
+
+[[nav.children]]
+label = "Local"
+url = "/ord-manage/plugins/ord-seo/settings?tab=local"
+
 [[settings.fields]]
 key = "default_description"
 label = "Default description"
@@ -70,3 +82,168 @@ label = "Social image"
 kind = "media"
 section = "Social"
 hint = "Falls back to the entry's featured image, then the default OG image."
+
+[[settings.fields]]
+key = "sitemap_enabled"
+label = "Enable XML sitemap"
+kind = "boolean"
+section = "Sitemap"
+hint = "Serves a sitemap at /sitemap.xml on the site domain."
+
+[[settings.fields]]
+key = "sitemap_collections"
+label = "Content in sitemap"
+kind = "collections"
+section = "Sitemap"
+hint = "Uncheck a content type to exclude its entries."
+
+[[settings.fields]]
+key = "robots_enabled"
+label = "Enable robots.txt"
+kind = "boolean"
+section = "Robots"
+hint = "Serves robots.txt on the site domain and disallows /ord-manage/ by default."
+
+[[settings.fields]]
+key = "robots_content"
+label = "Custom rules"
+kind = "long_text"
+section = "Robots"
+hint = "Advanced override — replaces the default rules. Leave empty to allow crawlers everywhere except /ord-manage/. A Sitemap: line is added automatically when the XML sitemap is enabled."
+
+[[settings.fields]]
+key = "local_enabled"
+label = "Enable LocalBusiness data"
+kind = "boolean"
+section = "Local"
+group = "Business details"
+group_hint = "Your business identity for search engines and local results."
+hint = "Adds a schema.org LocalBusiness JSON-LD block to public pages."
+
+[[settings.fields]]
+key = "local_type"
+label = "Business type"
+kind = "select"
+section = "Local"
+group = "Business details"
+hint = "schema.org type — defaults to LocalBusiness."
+options = ["LocalBusiness", "AnimalShelter", "AutomotiveBusiness", "Bakery", "BarOrPub", "CafeOrCoffeeShop", "ChildCare", "Dentist", "DryCleaningOrLaundry", "EmploymentAgency", "EntertainmentBusiness", "FinancialService", "FoodEstablishment", "HealthAndBeautyBusiness", "HomeAndConstructionBusiness", "LegalService", "Library", "LodgingBusiness", "MedicalBusiness", "ProfessionalService", "RealEstateAgent", "Restaurant", "ShoppingCenter", "SportsActivityLocation", "Store", "TravelAgency"]
+
+[[settings.fields]]
+key = "local_name"
+label = "Business name"
+kind = "text"
+section = "Local"
+group = "Business details"
+hint = "Falls back to the site title."
+
+[[settings.fields]]
+key = "local_phone"
+label = "Phone"
+kind = "text"
+section = "Local"
+group = "Contact details"
+group_hint = "How customers can reach your business."
+
+[[settings.fields]]
+key = "local_email"
+label = "Email"
+kind = "text"
+section = "Local"
+group = "Contact details"
+
+[[settings.fields]]
+key = "local_price_range"
+label = "Price range"
+kind = "text"
+section = "Local"
+group = "Business details"
+hint = "e.g. € or €€€."
+
+[[settings.fields]]
+key = "local_street"
+label = "Street address"
+kind = "text"
+section = "Local"
+group = "Address"
+group_hint = "The physical location customers visit."
+
+[[settings.fields]]
+key = "local_city"
+label = "City"
+kind = "text"
+section = "Local"
+group = "Address"
+
+[[settings.fields]]
+key = "local_zip"
+label = "Postal code"
+kind = "text"
+section = "Local"
+group = "Address"
+
+[[settings.fields]]
+key = "local_country"
+label = "Country"
+kind = "text"
+section = "Local"
+group = "Address"
+hint = "e.g. NL or Netherlands."
+
+[[settings.fields]]
+key = "local_hours_mo"
+label = "Monday"
+kind = "opening_hours"
+section = "Local"
+group = "Opening hours"
+group_hint = "Set an opening and closing time for each day. Leave both empty when closed. Overnight hours are supported."
+
+[[settings.fields]]
+key = "local_hours_tu"
+label = "Tuesday"
+kind = "opening_hours"
+section = "Local"
+group = "Opening hours"
+
+[[settings.fields]]
+key = "local_hours_we"
+label = "Wednesday"
+kind = "opening_hours"
+section = "Local"
+group = "Opening hours"
+
+[[settings.fields]]
+key = "local_hours_th"
+label = "Thursday"
+kind = "opening_hours"
+section = "Local"
+group = "Opening hours"
+
+[[settings.fields]]
+key = "local_hours_fr"
+label = "Friday"
+kind = "opening_hours"
+section = "Local"
+group = "Opening hours"
+
+[[settings.fields]]
+key = "local_hours_sa"
+label = "Saturday"
+kind = "opening_hours"
+section = "Local"
+group = "Opening hours"
+
+[[settings.fields]]
+key = "local_hours_su"
+label = "Sunday"
+kind = "opening_hours"
+section = "Local"
+group = "Opening hours"
+
+[[settings.fields]]
+key = "local_image"
+label = "Business image"
+kind = "media"
+section = "Local"
+group = "Business image"
+group_hint = "Add a representative photo of your business."

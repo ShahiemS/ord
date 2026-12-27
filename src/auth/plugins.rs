@@ -28,6 +28,8 @@ const HOOKS: &[&str] = &[
     "theme.footer",
     "admin.navigation",
     "admin.dashboard",
+    "sitemap",
+    "robots",
 ];
 
 pub(super) fn dir() -> PathBuf {
@@ -103,6 +105,12 @@ struct FieldDecl {
     hint: String,
     #[serde(default)]
     section: String,
+    #[serde(default)]
+    options: Vec<String>,
+    #[serde(default)]
+    group: String,
+    #[serde(default)]
+    group_hint: String,
 }
 
 fn text_kind() -> String {
@@ -152,7 +160,7 @@ fn load_plugin(path: &std::path::Path) -> Option<Plugin> {
     {
         return None;
     }
-    let valid_fields = |fields: &Vec<FieldDecl>| {
+    let valid_fields = |fields: &Vec<FieldDecl>, settings: bool| {
         fields.len() <= 32
             && fields.iter().all(|field| {
                 (1..=60).contains(&field.key.len())
@@ -160,7 +168,23 @@ fn load_plugin(path: &std::path::Path) -> Option<Plugin> {
                         .key
                         .bytes()
                         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
-                    && content::KINDS.iter().any(|(kind, _)| *kind == field.kind)
+                    && match field.kind.as_str() {
+                        "select" => {
+                            settings
+                                && (1..=32).contains(&field.options.len())
+                                && field.options.iter().all(|option| {
+                                    (1..=80).contains(&option.chars().count())
+                                        && !option.chars().any(char::is_control)
+                                })
+                        }
+                        "collections" | "opening_hours" => settings && field.options.is_empty(),
+                        _ => {
+                            field.options.is_empty()
+                                && content::KINDS
+                                    .iter()
+                                    .any(|(kind, _)| *kind == field.kind)
+                        }
+                    }
             })
     };
     let valid_assets = manifest.plugin.editor_assets.len() <= 8
@@ -172,7 +196,9 @@ fn load_plugin(path: &std::path::Path) -> Option<Plugin> {
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
         });
-    if !valid_fields(&manifest.settings.fields) || !valid_fields(&manifest.fields) || !valid_assets
+    if !valid_fields(&manifest.settings.fields, true)
+        || !valid_fields(&manifest.fields, false)
+        || !valid_assets
     {
         return None;
     }
@@ -343,6 +369,50 @@ pub(super) async fn hook_html(
         }
     }
     html
+}
+
+/// First non-empty `sitemap` hook output — the sitemap XML document.
+pub(super) async fn sitemap_xml(
+    pool: &MySqlPool,
+    workspace_id: u64,
+    data: &serde_json::Value,
+) -> Option<String> {
+    for (plugin, settings) in active(pool, workspace_id).await {
+        if !plugin.hooks.contains(&"sitemap") {
+            continue;
+        }
+        if let Some(output) = invoke(&plugin, &settings, "sitemap", data) {
+            let xml = output
+                .as_str()
+                .or_else(|| output.get("xml").and_then(|v| v.as_str()));
+            if let Some(xml) = xml.filter(|xml| !xml.trim().is_empty()) {
+                return Some(xml.to_owned());
+            }
+        }
+    }
+    None
+}
+
+/// First non-empty `robots` hook output — the robots.txt body.
+pub(super) async fn robots_txt(
+    pool: &MySqlPool,
+    workspace_id: u64,
+    data: &serde_json::Value,
+) -> Option<String> {
+    for (plugin, settings) in active(pool, workspace_id).await {
+        if !plugin.hooks.contains(&"robots") {
+            continue;
+        }
+        if let Some(output) = invoke(&plugin, &settings, "robots", data) {
+            let text = output
+                .as_str()
+                .or_else(|| output.get("text").and_then(|v| v.as_str()));
+            if let Some(text) = text.filter(|text| !text.trim().is_empty()) {
+                return Some(text.to_owned());
+            }
+        }
+    }
+    None
 }
 
 /// Values for `{{plugin:name}}` template tokens: every `fn_*` export.
@@ -846,6 +916,74 @@ async fn uninstall(
     Ok(web::redirect(&headers, "/ord-manage/plugins"))
 }
 
+fn opening_hours_value(opens: &str, closes: &str) -> Option<String> {
+    let (opens, closes) = (opens.trim(), closes.trim());
+    let valid_time = |value: &str| {
+        let bytes = value.as_bytes();
+        bytes.len() == 5
+            && bytes[2] == b':'
+            && [bytes[0], bytes[1], bytes[3], bytes[4]]
+                .iter()
+                .all(u8::is_ascii_digit)
+            && &value[..2] < "24"
+            && &value[3..] < "60"
+    };
+    if opens.is_empty() && closes.is_empty() {
+        Some(String::new())
+    } else if valid_time(opens) && valid_time(closes) {
+        Some(format!("{opens}-{closes}"))
+    } else {
+        None
+    }
+}
+
+fn settings_field_groups(
+    fields: &[&FieldDecl],
+    render_field: &impl Fn(&FieldDecl) -> String,
+) -> String {
+    let mut groups = Vec::new();
+    for field in fields {
+        if !groups.contains(&field.group.as_str()) {
+            groups.push(field.group.as_str());
+        }
+    }
+    let mut html = String::new();
+    let mut number = 0;
+    for group in groups {
+        let members = fields
+            .iter()
+            .filter(|field| field.group == group)
+            .collect::<Vec<_>>();
+        if group.is_empty() {
+            for field in members {
+                html.push_str(&render_field(field));
+            }
+            continue;
+        }
+        number += 1;
+        let hint = members
+            .iter()
+            .find(|field| !field.group_hint.is_empty())
+            .map_or("", |field| field.group_hint.as_str());
+        let inputs = members
+            .iter()
+            .map(|field| {
+                format!(
+                    r#"<div class="settings-field settings-field-{}">{}</div>"#,
+                    web::escape(&field.kind),
+                    render_field(field)
+                )
+            })
+            .collect::<String>();
+        html.push_str(&format!(
+            r#"<fieldset class="settings-group"><legend><span class="settings-group-number" aria-hidden="true">{number:02}</span>{}</legend><p class="settings-group-hint">{}</p><div class="settings-field-grid">{inputs}</div></fieldset>"#,
+            web::escape(group),
+            web::escape(hint),
+        ));
+    }
+    html
+}
+
 async fn settings(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -871,16 +1009,87 @@ async fn settings(
     } else {
         Vec::new()
     };
+    let collections = if plugin
+        .settings_fields
+        .iter()
+        .any(|field| field.kind == "collections")
+    {
+        content::navigation(&state.pool, ctx.workspace_id)
+            .await
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let render_field = |field: &FieldDecl| {
+        let hint = if field.hint.is_empty() {
+            String::new()
+        } else {
+            format!(r#"<p class="field-hint">{}</p>"#, web::escape(&field.hint))
+        };
+        if field.kind == "collections" {
+            let selected = saved.get(&field.key);
+            let items = collections
+                .iter()
+                .map(|(id, name)| {
+                    let checked = selected.map_or(true, |csv| {
+                        csv.split(',').any(|part| part.trim() == id.to_string())
+                    });
+                    format!(
+                        r#"<label class="content-checkbox" for="{key}-{id}"><input id="{key}-{id}" type="checkbox" name="{key}_{id}" value="true"{}> {}</label>"#,
+                        if checked { " checked" } else { "" },
+                        web::escape(name),
+                        key = field.key,
+                        id = id,
+                    )
+                })
+                .collect::<String>();
+            let items = if items.is_empty() {
+                r#"<p class="field-hint">No collections yet.</p>"#.to_owned()
+            } else {
+                format!(r#"<div class="settings-checklist">{items}</div>"#)
+            };
+            let label = web::escape(&field.label);
+            let key = &field.key;
+            return format!(
+                r#"<p class="content-media-label" id="{key}-label">{label} <span>Optional</span></p><div role="group" aria-labelledby="{key}-label">{items}</div>{hint}"#
+            );
+        }
+        if field.kind == "select" {
+            let value = saved.get(&field.key).map_or("", String::as_str);
+            let options = field
+                .options
+                .iter()
+                .map(|option| {
+                    format!(
+                        r#"<option value="{}"{}>{}</option>"#,
+                        web::escape(option),
+                        if option == value { " selected" } else { "" },
+                        web::escape(option),
+                    )
+                })
+                .collect::<String>();
+            let label = web::escape(&field.label);
+            let key = &field.key;
+            return format!(
+                r#"<label for="{key}">{label} (Optional)</label><div class="settings-select-wrap"><select class="settings-select" id="{key}" name="{key}"><option value="">Choose an option</option>{options}</select><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></div>{hint}"#
+            );
+        }
+        if field.kind == "opening_hours" {
+            let value = saved.get(&field.key).map_or("", String::as_str);
+            let (opens, closes) = value.split_once('-').unwrap_or((value, ""));
+            let label = web::escape(&field.label);
+            let key = &field.key;
+            return format!(
+                r#"<div class="settings-hours" role="group" aria-label="{label} opening hours"><span class="settings-hours-day">{label}</span><label for="{key}_opens"><span>Opens</span><input type="time" id="{key}_opens" name="{key}_opens" value="{}" aria-label="{label} opens"></label><label for="{key}_closes"><span>Closes</span><input type="time" id="{key}_closes" name="{key}_closes" value="{}" aria-label="{label} closes"></label></div>{hint}"#,
+                web::escape(opens.trim()),
+                web::escape(closes.trim()),
+            );
+        }
         let value = saved.get(&field.key).map_or("", String::as_str);
         format!(
             "{}{}",
             content::field_input(&field.key, &field.label, &field.kind, value, false, &media),
-            if field.hint.is_empty() {
-                String::new()
-            } else {
-                format!(r#"<p class="field-hint">{}</p>"#, web::escape(&field.hint))
-            }
+            hint
         )
     };
     let mut sections: Vec<&str> = Vec::new();
@@ -890,10 +1099,25 @@ async fn settings(
         }
     }
     sections.truncate(5);
+    let mut view_links = String::new();
+    for (hook, path) in [("sitemap", "/sitemap.xml"), ("robots", "/robots.txt")] {
+        if plugin.hooks.contains(&hook) {
+            view_links.push_str(&format!(
+                r#"<a class="settings-sitemap-link" href="{path}" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3h7v7M21 3 10 14M21 14v6H3V3h6"/></svg>View {path}</a>"#
+            ));
+        }
+    }
+    let mut tab_rail = String::new();
     let fields = if sections.is_empty()
         || (sections.len() == 1 && sections[0].is_empty())
     {
-        plugin.settings_fields.iter().map(&render_field).collect()
+        format!(
+            "{}{view_links}",
+            settings_field_groups(
+                &plugin.settings_fields.iter().collect::<Vec<_>>(),
+                &render_field,
+            )
+        )
     } else {
         let selected = query.get("tab").map_or(0, |tab| {
             sections
@@ -906,32 +1130,46 @@ async fn settings(
         let mut panels = String::new();
         for (i, section) in sections.iter().enumerate() {
             let tab = if section.is_empty() { "General" } else { section };
+            let icon = if tab.eq_ignore_ascii_case("social") {
+                r#"<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 10.5 6.8-4M8.6 13.5l6.8 4"/>"#
+            } else {
+                r#"<path d="M4 7h9m4 0h3M4 17h3m4 0h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>"#
+            };
             radios.push_str(&format!(
-                r#"<input class="sr-only" type="radio" name="settings-tabs" id="settings-tabs-{i}" form="_plugin-tabs"{}>"#,
+                r#"<input class="sr-only" type="radio" name="tab" id="settings-tabs-{i}" value="{}" form="settings-form"{}>"#,
+                web::escape(section),
                 if i == selected { " checked" } else { "" }
             ));
             bar.push_str(&format!(
-                r#"<label for="settings-tabs-{i}" role="tab">{}</label>"#,
+                r#"<label for="settings-tabs-{i}"><svg class="settings-tab-icon" viewBox="0 0 24 24" aria-hidden="true">{icon}</svg><span>{}</span><svg class="settings-tab-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></label>"#,
                 web::escape(tab)
             ));
             let section_fields = plugin
                 .settings_fields
                 .iter()
                 .filter(|field| field.section == *section)
-                .map(&render_field)
-                .collect::<String>();
-            panels.push_str(&format!(r#"<section class="plugin-tab-panel">{section_fields}</section>"#));
+                .collect::<Vec<_>>();
+            let section_fields = settings_field_groups(&section_fields, &render_field);
+            panels.push_str(&format!(r#"<section class="settings-tab-panel">{section_fields}</section>"#));
         }
-        format!(
-            r#"<div class="plugin-tabs">{radios}<div class="plugin-tab-bar" role="tablist">{bar}</div>{panels}</div>"#
-        )
+        tab_rail = format!(
+            r#"{radios}<nav class="settings-tab-bar" aria-label="{} settings"><div class="settings-tab-heading"><span class="settings-plugin-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v4m0 10v4M3 12h4m10 0h4M5.6 5.6l2.8 2.8m7.2 7.2 2.8 2.8M5.6 18.4l2.8-2.8m7.2-7.2 2.8-2.8"/><circle cx="12" cy="12" r="3"/></svg></span><div><strong>{}</strong><span>Plugin settings</span></div></div>{bar}{view_links}</nav>"#,
+            web::escape(&plugin.name),
+            web::escape(&plugin.name)
+        );
+        format!(r#"<div class="settings-tab-panels">{panels}</div>"#)
     };
     let token = ctx.csrf.clone();
     let name = web::escape(&plugin.name);
     let workspace_id = ctx.workspace_id;
-    let mut body = format!(
-        r#"<section class="card w-full"><p class="eyebrow">PLUGIN SETTINGS</p><h1>{name}</h1><form method="post" action="/ord-manage/plugins/{id}/settings"><input type="hidden" name="csrf" value="{token}"><input type="hidden" name="workspace_id" value="{workspace_id}">{fields}<button class="primary" type="submit">Save settings</button><p class="alternate"><a href="/ord-manage/plugins">Back to plugins</a></p></form></section>"#
+    let card = format!(
+        r#"<section class="card w-full plugin-settings-card"><p class="eyebrow">PLUGIN SETTINGS</p><h1>{name}</h1><form id="settings-form" method="post" action="/ord-manage/plugins/{id}/settings"><input type="hidden" name="csrf" value="{token}"><input type="hidden" name="workspace_id" value="{workspace_id}">{fields}<div class="settings-form-actions"><button class="primary" type="submit">Save settings</button></div></form></section>"#
     );
+    let mut body = if tab_rail.is_empty() {
+        card
+    } else {
+        format!(r#"<div class="settings-layout">{tab_rail}{card}</div>"#)
+    };
     if has_media {
         body.push_str(content::media_picker_dialog());
         body.push_str(r#"<script src="/assets/content.js" defer></script>"#);
@@ -950,8 +1188,56 @@ async fn save_settings(
     let Some(plugin) = discover().into_iter().find(|p| p.id == id) else {
         return Err(failure(StatusCode::NOT_FOUND, "Plugin not found."));
     };
+    let collections = if plugin
+        .settings_fields
+        .iter()
+        .any(|field| field.kind == "collections")
+    {
+        content::navigation(&state.pool, ctx.workspace_id)
+            .await
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let mut settings = serde_json::Map::new();
     for field in &plugin.settings_fields {
+        if field.kind == "opening_hours" {
+            let opens = values
+                .get(&format!("{}_opens", field.key))
+                .map_or("", String::as_str);
+            let closes = values
+                .get(&format!("{}_closes", field.key))
+                .map_or("", String::as_str);
+            let value = opening_hours_value(opens, closes).ok_or_else(|| {
+                failure(
+                    StatusCode::BAD_REQUEST,
+                    &format!(
+                        "Enter both opening and closing times for {}, or leave both empty for a closed day.",
+                        field.label
+                    ),
+                )
+            })?;
+            settings.insert(field.key.clone(), serde_json::Value::String(value));
+            continue;
+        }
+        if field.kind == "collections" {
+            let picked = collections
+                .iter()
+                .filter(|(id, _)| values.contains_key(&format!("{}_{id}", field.key)))
+                .map(|(id, _)| id.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            settings.insert(field.key.clone(), serde_json::Value::String(picked));
+            continue;
+        }
+        if field.kind == "select" {
+            if let Some(input) = values.get(&field.key)
+                && (input.is_empty() || field.options.iter().any(|option| option == input))
+            {
+                settings.insert(field.key.clone(), serde_json::Value::String(input.clone()));
+            }
+            continue;
+        }
         if let Some(input) = values.get(&field.key)
             && content::valid_field_value(&field.kind, input)
         {
@@ -964,10 +1250,29 @@ async fn save_settings(
     sqlx::query(&crate::db::sql("INSERT INTO workspace_plugins (workspace_id, plugin_id, active, settings) VALUES (?, ?, 1, ?) ON DUPLICATE KEY UPDATE settings = VALUES(settings)"))
         .bind(ctx.workspace_id).bind(&id).bind(serde_json::Value::Object(settings).to_string()).execute(&state.pool).await
         .map_err(|_| failure(StatusCode::INTERNAL_SERVER_ERROR, "Could not save settings."))?;
-    Ok(web::redirect(
-        &headers,
-        &format!("/ord-manage/plugins/{id}/settings?saved=1"),
-    ))
+    let tab = values.get("tab").map_or("", String::as_str);
+    let tab = plugin
+        .settings_fields
+        .iter()
+        .map(|field| field.section.as_str())
+        .any(|section| section == tab)
+        .then_some(tab)
+        .unwrap_or("");
+    let mut target = format!("/ord-manage/plugins/{id}/settings?saved=1");
+    if !tab.is_empty() {
+        let encoded: String = tab
+            .bytes()
+            .flat_map(|b| {
+                if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_') {
+                    vec![b as char]
+                } else {
+                    format!("%{b:02X}").chars().collect()
+                }
+            })
+            .collect();
+        target.push_str(&format!("&tab={encoded}"));
+    }
+    Ok(web::redirect(&headers, &target))
 }
 
 // ---------- public assets ----------
@@ -1049,6 +1354,31 @@ mod tests {
         assert!(!compatible("99.0.0"));
         assert!(compatible(""));
         assert!(!compatible("not-a-version"));
+    }
+
+    #[test]
+    fn opening_hours_preserve_ranges_and_reject_incomplete_times() {
+        assert_eq!(opening_hours_value("", ""), Some(String::new()));
+        assert_eq!(
+            opening_hours_value(" 09:00 ", "18:30"),
+            Some("09:00-18:30".into())
+        );
+        assert_eq!(
+            opening_hours_value("22:00", "02:00"),
+            Some("22:00-02:00".into())
+        );
+        for (opens, closes) in [
+            ("09:00", ""),
+            ("", "18:00"),
+            ("24:00", "18:00"),
+            ("09:60", "18:00"),
+            ("9:00", "18:00"),
+            ("09:00:00", "18:00"),
+            ("hello", "18:00"),
+            ("09:00", "18:99"),
+        ] {
+            assert_eq!(opening_hours_value(opens, closes), None);
+        }
     }
 
     #[test]
