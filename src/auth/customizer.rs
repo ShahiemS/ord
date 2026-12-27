@@ -42,6 +42,10 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/ord-manage/customizer", get(show).post(save))
         .route("/ord-manage/customizer/fields", post(add_field))
         .route(
+            "/ord-manage/customizer/fields/{id}/edit",
+            get(edit_field).post(update_field),
+        )
+        .route(
             "/ord-manage/customizer/fields/{id}/delete",
             get(confirm_delete_field).post(delete_field),
         )
@@ -133,8 +137,9 @@ async fn show(
             .find(|(code, _)| *code == field.kind)
             .map_or("Unknown", |(_, label)| *label);
         rows.push_str(&format!(
-            r#"<li class="collection-field"><div class="collection-field-name"><strong>{label}</strong><code>{{{{site:{}}}}}</code></div><span class="collection-field-kind">{kind}</span><a class="collection-icon-delete" href="/ord-manage/customizer/fields/{}/delete" aria-label="Delete field: {label}" title="Delete field"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg></a></li>"#,
+            r#"<li class="collection-field"><div class="collection-field-name"><strong>{label}</strong><code>{{{{site:{}}}}}</code></div><span class="collection-field-kind">{kind}</span><div class="collection-field-actions"><a class="collection-field-action" href="/ord-manage/customizer/fields/{}/edit" aria-label="Field settings: {label}" title="Field settings"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82-.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0-1.51 1h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1H3a2 2 0 1 1 0 4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1.51 1Z"/></svg></a><a class="collection-icon-delete" href="/ord-manage/customizer/fields/{}/delete" aria-label="Delete field: {label}" title="Delete field"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg></a></div></li>"#,
             web::escape(&field.key),
+            field.id,
             field.id
         ));
         inputs.push_str(&content::field_input(
@@ -151,7 +156,7 @@ async fn show(
         r#"<section class="card collection-fields-card"><div class="collection-fields-heading"><div><h2>Custom fields <span class="collection-field-count">0 / 32</span></h2><p>Site-wide values your theme renders with <code>{{site:key}}</code>.</p></div></div><ul class="collection-field-list"><li class="collection-fields-empty"><span class="collection-empty-icon"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8M8 15h4"/></svg></span><h3>No custom fields yet</h3><p>Add a field for a tagline, a footer note, or anything every page should share.</p></li></ul></section>"#.to_owned()
     } else {
         format!(
-            r#"<section class="card collection-fields-card"><div class="collection-fields-heading"><div><h2>Custom fields <span class="collection-field-count">{} / {MAX_FIELDS}</span></h2><p>Site-wide values your theme renders with <code>{{{{site:key}}}}</code>.</p></div></div><ul class="collection-field-list">{rows}</ul><form method="post" action="/ord-manage/customizer">{hidden}{inputs}<button class="primary" type="submit"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>Save fields</button></form></section>"#,
+            r#"<section class="card collection-fields-card"><div class="collection-fields-heading"><div><h2>Custom fields <span class="collection-field-count">{} / {MAX_FIELDS}</span></h2><p>Site-wide values your theme renders with <code>{{{{site:key}}}}</code>.</p></div></div><ul class="collection-field-list">{rows}</ul><form class="collection-fields-form" method="post" action="/ord-manage/customizer">{hidden}{inputs}<button class="primary" type="submit"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>Save fields</button></form></section>"#,
             custom.len()
         )
     };
@@ -299,6 +304,93 @@ async fn add_field(
     }
     database(result)?;
     Ok(web::redirect(&headers, "/ord-manage/customizer"))
+}
+
+async fn edit_field(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<u64>,
+) -> PageResult {
+    let ctx = context(&state, &headers).await?;
+    let field = load_field(&state, &ctx, id).await?;
+    if field.key == LOGO_KEY {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "The default logo cannot be edited.",
+        ));
+    }
+    let label = web::escape(&field.label);
+    let hidden = hidden(&state, &headers, &ctx);
+    let options = content::KINDS
+        .iter()
+        .map(|(code, name)| {
+            let selected = if *code == field.kind { " selected" } else { "" };
+            format!(r#"<option value="{code}"{selected}>{name}</option>"#)
+        })
+        .collect::<String>();
+    let body = format!(
+        r#"<section class="collection-settings"><header class="collection-settings-heading"><div><p class="eyebrow">FIELD SETTINGS</p><h1>{label}</h1><p class="content-description">Site field / <code>{{{{site:{}}}}}</code></p></div><div class="collection-heading-actions"><a class="collection-secondary-action" href="/ord-manage/customizer">Back to customizer</a><a class="collection-secondary-action collection-danger" href="/ord-manage/customizer/fields/{id}/delete">Delete field</a></div></header>
+<section class="card collection-settings-panel" aria-labelledby="site-field-settings-heading"><div class="collection-panel-heading"><div><h2 id="site-field-settings-heading">Field settings</h2></div></div>
+<form method="post" action="/ord-manage/customizer/fields/{id}/edit">{hidden}
+<div class="collection-form-field"><label for="site-field-label">Field label</label><input id="site-field-label" name="label" maxlength="100" value="{label}" required></div>
+<div class="collection-form-field"><label for="site-field-kind">Field type</label><select class="site-select" id="site-field-kind" name="kind">{options}</select><p class="field-hint">Changing the type clears the saved value.</p></div>
+<button class="primary" type="submit"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>Save field</button></form></section></section>"#,
+        web::escape(&field.key)
+    );
+    Ok(page(
+        &state,
+        &headers,
+        &ctx,
+        "Field settings",
+        &body,
+        StatusCode::OK,
+    )
+    .await)
+}
+
+async fn update_field(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<u64>,
+    Form(values): Form<Values>,
+) -> PageResult {
+    let ctx = context(&state, &headers).await?;
+    verify(&state, &headers, &ctx, &values)?;
+    let field = load_field(&state, &ctx, id).await?;
+    if field.key == LOGO_KEY {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "The default logo cannot be edited.",
+        ));
+    }
+    let label = value(&values, "label").trim();
+    let kind = value(&values, "kind");
+    if !content::valid_label(label, 100)
+        || !content::KINDS.iter().any(|(code, _)| *code == kind)
+    {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "Provide a valid field label and type.",
+        ));
+    }
+    let stored = if kind == field.kind {
+        field.value
+    } else {
+        String::new()
+    };
+    database(
+        sqlx::query(&crate::db::sql(
+            "UPDATE site_fields SET label = ?, kind = ?, field_value = ? WHERE id = ? AND workspace_id = ?",
+        ))
+        .bind(label)
+        .bind(kind)
+        .bind(stored)
+        .bind(field.id)
+        .bind(ctx.workspace_id)
+        .execute(&state.pool)
+        .await,
+    )?;
+    Ok(web::redirect(&headers, "/ord-manage/customizer?saved=1"))
 }
 
 async fn load_field(state: &AppState, ctx: &Context, id: u64) -> Result<SiteField, Response> {

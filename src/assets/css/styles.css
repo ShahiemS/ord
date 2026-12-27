@@ -12,6 +12,7 @@
 @source "../../auth/plugins.rs";
 @source "../../auth/not_found.rs";
 @source "../../auth/updates.rs";
+@source "../../auth/customizer.rs";
 
 .update-release-notes { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 
@@ -454,6 +455,10 @@
   .collection-icon-delete { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--muted); }
   .collection-icon-delete:hover { border-color: #eac4c0; background: #fff1f0; color: #b42318; }
   .collection-icon-delete svg { width: 18px; height: 18px; }
+  .collection-field-actions { display: flex; align-items: center; gap: 8px; }
+  .collection-field-action { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--muted); }
+  .collection-field-action:hover { border-color: #c9c6ef; background: var(--lav); color: var(--accent-dark); }
+  .collection-field-action svg { width: 18px; height: 18px; }
   @media (max-width: 700px) {
     .collection-card { flex-wrap: wrap; gap: 14px; padding: 18px; }
     .collection-card-body { flex-basis: calc(100% - 64px); }
@@ -485,6 +490,7 @@
   .collection-fields-empty h3 { margin: 0 0 8px; font-size: 17px; font-weight: 600; letter-spacing: -.3px; }
   .collection-fields-empty p { max-width: 320px; margin: 0; color: var(--muted); font-size: 13px; line-height: 1.8; }
   .collection-fields-note { margin: 0; padding: 16px 24px; border-top: 1px solid var(--line); background: #fafbfd; color: var(--muted); font-size: 12px; }
+  .collection-fields-form { padding: 6px 24px 24px; border-top: 1px solid var(--line); }
   .collection-settings-sidebar { display: grid; gap: 20px; min-width: 0; }
   .card.collection-settings-panel { min-width: 0; padding: 24px; }
   .collection-panel-heading { display: flex; align-items: center; gap: 12px; margin-bottom: 22px; }
@@ -529,6 +535,7 @@
     .collection-field-kind { justify-self: start; }
     .collection-fields-empty { padding: 32px 0; }
     .collection-fields-note { padding: 16px 20px; }
+    .collection-fields-form { padding-inline: 20px; }
   }
 
   .menu-overview { width: 100%; max-width: none; }

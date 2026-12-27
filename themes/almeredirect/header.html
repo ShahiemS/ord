@@ -35,7 +35,7 @@
           <nav class="absolute left-0 right-0 top-full z-30 border-b border-line bg-white shadow-sm" aria-label="Alle categorieën">
             <div class="mx-auto w-full max-w-[1300px] py-5">
               <div class="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                {{#each collection:categories where:show_homepage sort:title}}<a href="{{url}}" class="menu-item">{{title}}</a>{{/each}}
+                {{#each collection:categories sort:title}}<a href="{{url}}" class="menu-item">{{title}}</a>{{/each}}
               </div>
             </div>
           </nav>

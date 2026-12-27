@@ -810,6 +810,14 @@ async fn public_entry(
         Ok(fields) => fields,
         Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
+    let theme = super::themes::resolved_theme(
+        pool,
+        workspace_id,
+        row.get::<Option<String>, _>("collection_theme"),
+    )
+    .await;
+    let fallback_blocks = HashMap::new();
+    let block_templates = theme.as_ref().map_or(&fallback_blocks, |theme| &theme.blocks);
     let mut body = String::new();
     let mut html_fields = std::collections::HashSet::new();
     let mut block_fields = Vec::new();
@@ -824,6 +832,13 @@ async fn public_entry(
         let Some(value) = values.get(key).filter(|value| !value.is_empty()) else {
             continue;
         };
+        if kind == "blocks" {
+            let rendered = super::themes::render_blocks(value, block_templates);
+            body.push_str(&format!("<div><dd class=\"entry-blocks\">{rendered}</dd></div>"));
+            values.insert(key.to_owned(), rendered);
+            html_fields.insert(key.to_owned());
+            continue;
+        }
         let label = web::escape(field.get::<&str, _>("label"));
         let value = if kind == "boolean" {
             if value == "true" {
@@ -833,8 +848,6 @@ async fn public_entry(
             }
         } else if kind == "rich_text" {
             value.clone()
-        } else if kind == "blocks" {
-            web::escape(&super::themes::blocks_plain_text(value))
         } else {
             web::escape(value)
         };
@@ -848,25 +861,7 @@ async fn public_entry(
     } else {
         ""
     };
-    let page = if let Some(theme) = super::themes::resolved_theme(
-        pool,
-        workspace_id,
-        row.get::<Option<String>, _>("collection_theme"),
-    )
-    .await
-    {
-        for key in &block_fields {
-            if let Some(data) = values.get(key) {
-                if data.trim().is_empty() {
-                    continue;
-                }
-                html_fields.insert(key.clone());
-                values.insert(
-                    key.clone(),
-                    super::themes::render_blocks(data, &theme.blocks),
-                );
-            }
-        }
+    let page = if let Some(theme) = theme {
         let siblings = sqlx::query(&crate::db::sql("SELECT title, slug, CAST(data AS CHAR) AS data FROM content_entries WHERE content_type_id = ? AND status = 'published' ORDER BY updated_at DESC, id DESC LIMIT 50"))
             .bind(row.get::<u64, _>("collection_id"))
             .fetch_all(pool)

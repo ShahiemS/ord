@@ -24,6 +24,7 @@
           <h2 id="populaire-categorieen" class="section-title">Populaire categorieën</h2>
           <p class="mt-2 text-[15px] text-body">De meest gezochte ondernemingen in Almere.</p>
         </div>
+        <a href="/categorieen" class="text-link">Bekijk alle categorieën <img src="/ord-assets/almeredirect/icons/ArrowRight02Icon.svg" class="icon" alt="" aria-hidden="true"></a>
       </div>
       <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {{#each collection:categories where:show_homepage sort:title}}<a href="{{url}}" class="info-card transition hover:border-teal hover:shadow-sm"><div class="info-icon"><img src="/ord-assets/almeredirect/icons/GridViewIcon.svg" class="icon" alt="" aria-hidden="true"></div><h3 class="card-title">{{title}}</h3><p class="text-[15px] leading-[1.7] text-body">{{field:beschrijving}}</p></a>{{/each}}
