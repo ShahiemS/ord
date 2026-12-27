@@ -651,9 +651,16 @@ fn database_connection(tool: &str, select_database: bool) -> Result<Command> {
         return Err("Updater requires an explicit database username".into());
     }
     let mut command = Command::new(tool);
+    // MariaDB clients do not implement MySQL's login-path file or its opt-out.
+    // Keep --no-defaults first and preserve the MySQL opt-out for MySQL binaries.
+    let mut identify = Command::new(tool);
+    identify.arg("--version");
+    let banner = output(identify)?;
+    command.arg("--no-defaults");
+    if !String::from_utf8_lossy(&banner).to_ascii_lowercase().contains("mariadb") {
+        command.arg("--no-login-paths");
+    }
     command.args([
-        "--no-defaults",
-        "--no-login-paths",
         "--connect-timeout=10",
         "--default-character-set=utf8mb4",
         "--protocol=TCP",

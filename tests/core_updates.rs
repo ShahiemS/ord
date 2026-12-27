@@ -144,10 +144,11 @@ else:
 import os, pathlib, sys
 args = sys.argv[1:]
 if '--version' in args:
-    print('mysql fixture')
+    print('MariaDB fixture' if os.environ.get('MARIADB_FIXTURE') else 'mysql fixture')
 elif '--execute' in args:
+    if bool(os.environ.get('MARIADB_FIXTURE')) == ('--no-login-paths' in args): sys.exit(2)
     query = args[args.index('--execute') + 1]
-    print('8.0.40' if query == 'SELECT VERSION()' else 'ord_users\tBASE TABLE\tInnoDB\t1024')
+    print(('10.6.28-MariaDB' if os.environ.get('MARIADB_FIXTURE') else '8.0.40') if query == 'SELECT VERSION()' else 'ord_users\tBASE TABLE\tInnoDB\t1024')
 else:
     root = pathlib.Path(os.environ['FIXTURE'])
     if os.environ.get('FAIL_RESTORE') == 'yes': sys.exit(1)
@@ -390,4 +391,13 @@ fn invalid_signature_and_missing_compatibility_fail_closed() {
             .unwrap()
             .contains("Compatibility")
     );
+}
+
+#[test]
+fn mariadb_uses_supported_client_flags() {
+    let Some(fixture) = Fixture::new(false) else {
+        return;
+    };
+    successful(fixture.worker().env("MARIADB_FIXTURE", "1"));
+    assert_eq!(fixture.status()["phase"], "complete");
 }

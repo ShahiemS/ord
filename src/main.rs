@@ -53,6 +53,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(_) => "127.0.0.1:18765".into(),
     });
     if env::var("DATABASE_URL").is_err() {
+        if env::var("ORD_REQUIRE_CONFIG").as_deref() == Ok("true") {
+            return Err("Production configuration missing. Refusing to open the installer.".into());
+        }
         let listener = tokio::net::TcpListener::bind(&address).await?;
         let (app, installed) = install::router();
         println!("ORD installer is running on {address} — open http://{address}/install");
@@ -115,7 +118,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .merge(auth::router(pool, secure_cookies).await?)
         .layer(axum::middleware::from_fn(maintenance));
+    // A single-domain reverse proxy may replace Host with the loopback address.
+    let app = if let Ok(host) = env::var("ORD_PUBLIC_HOST") {
+        let authority = host.parse::<axum::http::uri::Authority>()?;
+        let host = axum::http::HeaderValue::from_str(authority.as_str())?;
+        app.layer(axum::middleware::from_fn(
+            move |mut req: axum::extract::Request, next: axum::middleware::Next| {
+                req.headers_mut()
+                    .insert(axum::http::header::HOST, host.clone());
+                next.run(req)
+            },
+        ))
+    } else {
+        app
+    };
     let listener = tokio::net::TcpListener::bind(&address).await?;
+    if let Some(path) = env::var_os("ORD_PID_FILE") {
+        std::fs::write(path, format!("{}\n", std::process::id()))?;
+    }
     println!("ORD is running on {address}");
     axum::serve(
         listener,
