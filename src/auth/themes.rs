@@ -1,4 +1,4 @@
-use super::{AppState, User, web, workspaces};
+use super::{AppState, User, content, web, workspaces};
 use axum::{
     Form, Json, Router,
     extract::{Path, Query, State},
@@ -342,6 +342,7 @@ pub(super) struct CollectionQuery {
     pub(super) slug: String,
     pub(super) alphabetical: bool,
     pub(super) limit: u8,
+    pub(super) filter: Option<String>,
 }
 
 impl CollectionQuery {
@@ -350,6 +351,7 @@ impl CollectionQuery {
         let slug = parts.next()?;
         let mut alphabetical = false;
         let mut limit = 50;
+        let mut filter = None;
         for option in parts {
             if option == "sort:title" && !alphabetical {
                 alphabetical = true;
@@ -360,13 +362,18 @@ impl CollectionQuery {
                 }
                 limit = parsed;
             } else {
-                return None;
+                let key = option.strip_prefix("where:")?;
+                if filter.is_some() || !content::valid_key(key, b'_') {
+                    return None;
+                }
+                filter = Some(key.into());
             }
         }
         Some(Self {
             slug: slug.into(),
             alphabetical,
             limit,
+            filter,
         })
     }
 
@@ -1073,7 +1080,7 @@ async fn show(
     let body = format!(
         r#"<section class="dashboard menu-overview">
 <div class="menu-overview-heading"><div><p class="eyebrow">THEME</p><h1>{name}{badge}</h1><p class="menu-overview-description"><code>{path}</code></p></div><div class="menu-overview-actions"><a class="collection-secondary-action" href="/ord-manage/customizer">Customizer</a>{activate}</div></div>{notice}
-<div class="menu-overview-layout"><div class="menu-editor-main"><section class="card"><h2>Files</h2><ul class="content-fields">{files}</ul><p class="field-hint mt-4">Edit these files on disk to change the theme. Use <code>post-collection-slug.html</code> to give one collection its own entry template; <code>post.html</code> remains the fallback. Use <code>block-text.html</code>, <code>block-heading.html</code>, <code>block-image.html</code>, <code>block-quote.html</code>, <code>block-button.html</code>, or <code>block-divider.html</code> to style each Content blocks type; their values fill <code>{{{{type}}}}</code>, <code>{{{{text}}}}</code>, <code>{{{{html}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{alt}}}}</code>, <code>{{{{caption}}}}</code>, <code>{{{{cite}}}}</code>, <code>{{{{label}}}}</code>, and <code>{{{{level}}}}</code>. A field's custom block types render with <code>blocks/&lt;your-slug&gt;.html</code> (or the flat <code>block-&lt;slug&gt;.html</code>); its fields fill <code>{{{{key}}}}</code> tokens (<code>{{{{key:raw}}}}</code> renders a value unescaped, for sanitized rich text) and repeater fields loop with <code>{{{{#each key}}}}…{{{{/each}}}}</code>. Templates support <code>{{{{title}}}}</code>, <code>{{{{site_title}}}}</code>, <code>{{{{content}}}}</code>, <code>{{{{header}}}}</code>, <code>{{{{footer}}}}</code>, <code>{{{{stylesheet}}}}</code>, <code>{{{{language}}}}</code>, <code>{{{{slug}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{domain}}}}</code>, <code>{{{{robots}}}}</code>, and <code>{{{{field:key}}}}</code>. Render menus with <code>{{{{menu:slug}}}}</code>, loop sibling published entries with <code>{{{{#each entries}}}}…{{{{/each}}}}</code>, or a collection with <code>{{{{#each collection:slug}}}}…{{{{/each}}}}</code>. Add <code>sort:title</code> or <code>limit:3</code> inside the opening tag to sort or shorten the list. Rich text fields render their saved HTML through <code>{{{{field:key}}}}</code>. Site values from the <a href="/ord-manage/customizer">Customizer</a> render with <code>{{{{site:key}}}}</code>, such as <code>{{{{site:logo}}}}</code>.</p>{used_by}</section></div>
+<div class="menu-overview-layout"><div class="menu-editor-main"><section class="card"><h2>Files</h2><ul class="content-fields">{files}</ul><p class="field-hint mt-4">Edit these files on disk to change the theme. Use <code>post-collection-slug.html</code> to give one collection its own entry template; <code>post.html</code> remains the fallback. Use <code>block-text.html</code>, <code>block-heading.html</code>, <code>block-image.html</code>, <code>block-quote.html</code>, <code>block-button.html</code>, or <code>block-divider.html</code> to style each Content blocks type; their values fill <code>{{{{type}}}}</code>, <code>{{{{text}}}}</code>, <code>{{{{html}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{alt}}}}</code>, <code>{{{{caption}}}}</code>, <code>{{{{cite}}}}</code>, <code>{{{{label}}}}</code>, and <code>{{{{level}}}}</code>. A field's custom block types render with <code>blocks/&lt;your-slug&gt;.html</code> (or the flat <code>block-&lt;slug&gt;.html</code>); its fields fill <code>{{{{key}}}}</code> tokens (<code>{{{{key:raw}}}}</code> renders a value unescaped, for sanitized rich text) and repeater fields loop with <code>{{{{#each key}}}}…{{{{/each}}}}</code>. Templates support <code>{{{{title}}}}</code>, <code>{{{{site_title}}}}</code>, <code>{{{{content}}}}</code>, <code>{{{{header}}}}</code>, <code>{{{{footer}}}}</code>, <code>{{{{stylesheet}}}}</code>, <code>{{{{language}}}}</code>, <code>{{{{slug}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{domain}}}}</code>, <code>{{{{robots}}}}</code>, and <code>{{{{field:key}}}}</code>. Render menus with <code>{{{{menu:slug}}}}</code>, loop sibling published entries with <code>{{{{#each entries}}}}…{{{{/each}}}}</code>, or a collection with <code>{{{{#each collection:slug}}}}…{{{{/each}}}}</code>. Add <code>sort:title</code>, <code>limit:3</code>, or <code>where:key</code> inside the opening tag to sort, shorten, or only list entries whose <code>key</code> field has a value (a checked checkbox counts; empty, <code>false</code>, and <code>0</code> do not). Rich text fields render their saved HTML through <code>{{{{field:key}}}}</code>. Site values from the <a href="/ord-manage/customizer">Customizer</a> render with <code>{{{{site:key}}}}</code>, such as <code>{{{{site:logo}}}}</code>.</p>{used_by}</section></div>
 <aside class="card menu-overview-theme" aria-labelledby="theme-rename-heading"><span class="menu-overview-theme-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg></span><h2 id="theme-rename-heading">Rename theme</h2><p>Shown in the theme list. Saved as the “Theme Name” header in <code>style.css</code>.</p><form method="post" action="/ord-manage/themes/{slug_escaped}/rename">{hidden}<label for="theme-name">Name</label><input id="theme-name" name="name" value="{name}" maxlength="80" required><button class="site-action mt-4" type="submit">Rename theme</button></form></aside></div></section>"#
     );
     Ok(page(&state, &headers, &ctx, "Theme", &body, StatusCode::OK).await)
@@ -1358,7 +1365,7 @@ mod tests {
             name: "T".into(),
             page: "{{#each collection:news}}{{title}}{{/each}}{{header}}{{content}}{{footer}}"
                 .into(),
-            post: "{{#each collection:categories}}{{title}}{{/each}}{{#each collection:categories sort:title}}{{title}}{{/each}}".into(),
+            post: "{{#each collection:categories}}{{title}}{{/each}}{{#each collection:categories sort:title}}{{title}}{{/each}}{{#each collection:categories where:show_homepage}}{{title}}{{/each}}".into(),
             posts: HashMap::from([(
                 "custom".into(),
                 "{{#each collection:custom}}{{title}}{{/each}}".into(),
@@ -1376,6 +1383,7 @@ mod tests {
                 CollectionQuery::parse("collection:news").unwrap(),
                 CollectionQuery::parse("collection:custom").unwrap(),
                 CollectionQuery::parse("collection:categories sort:title").unwrap(),
+                CollectionQuery::parse("collection:categories where:show_homepage").unwrap(),
             ])
         );
         let entries = vec![Entry {
@@ -1486,12 +1494,18 @@ mod tests {
         let recent = CollectionQuery::parse("collection:city").unwrap();
         let alphabetical = CollectionQuery::parse("collection:city sort:title").unwrap();
         let limited = CollectionQuery::parse("collection:city limit:3 sort:title").unwrap();
+        let filtered = CollectionQuery::parse("collection:city where:show_homepage sort:title limit:3")
+            .unwrap();
         assert_eq!(recent.slug, "city");
         assert_eq!(alphabetical.slug, "city");
         assert_eq!(limited.slug, "city");
+        assert_eq!(filtered.slug, "city");
         assert_eq!(recent.limit, 50);
         assert_eq!(alphabetical.limit, 50);
         assert_eq!(limited.limit, 3);
+        assert_eq!(filtered.limit, 3);
+        assert!(filtered.alphabetical);
+        assert_eq!(filtered.filter.as_deref(), Some("show_homepage"));
         assert_eq!(recent.order_by(), "e.updated_at DESC, e.id DESC");
         assert_eq!(alphabetical.order_by(), "e.title ASC, e.id ASC");
         for invalid in [
@@ -1502,6 +1516,11 @@ mod tests {
             "collection:city limit:51",
             "collection:city limit:abc",
             "collection:city limit:3 limit:4",
+            "collection:city where:",
+            "collection:city where:Show",
+            "collection:city where:a.b",
+            "collection:city where:ke-y",
+            "collection:city where:a where:b",
         ] {
             assert!(CollectionQuery::parse(invalid).is_none());
         }
@@ -1516,9 +1535,14 @@ mod tests {
                 fields: Values::new(),
                 collection: Some(alphabetical),
             },
+            Entry {
+                vars: Values::from([("title".into(), "Getoond".into())]),
+                fields: Values::new(),
+                collection: Some(filtered),
+            },
         ];
         let html = fill(
-            "{{#each collection:city}}{{title}}{{/each}}|{{#each collection:city sort:title}}{{title}}{{/each}}",
+            "{{#each collection:city}}{{title}}{{/each}}|{{#each collection:city sort:title}}{{title}}{{/each}}|{{#each collection:city where:show_homepage sort:title limit:3}}{{title}}{{/each}}",
             &Values::new(),
             &Values::new(),
             &Default::default(),
@@ -1528,7 +1552,7 @@ mod tests {
             &Default::default(),
             &Values::new(),
         );
-        assert_eq!(html, "Stad|Buiten");
+        assert_eq!(html, "Stad|Buiten|Getoond");
     }
 
     #[test]
