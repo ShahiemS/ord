@@ -252,6 +252,7 @@ fn fill(
     menus: &Values,
     site: &Values,
     site_html: &std::collections::HashSet<String>,
+    plugins: &Values,
 ) -> String {
     let mut output = String::with_capacity(template.len() + 256);
     let mut rest = template;
@@ -282,6 +283,7 @@ fn fill(
                         menus,
                         site,
                         site_html,
+                        plugins,
                     ));
                 }
             }
@@ -305,6 +307,10 @@ fn fill(
                 output.push_str(value);
             } else {
                 output.push_str(&web::escape(value));
+            }
+        } else if let Some(key) = token.strip_prefix("plugin:") {
+            if let Some(html) = plugins.get(key) {
+                output.push_str(html);
             }
         } else if let Some(key) = token.strip_prefix("menu:") {
             if let Some(html) = menus.get(key) {
@@ -330,6 +336,7 @@ pub(super) fn render_entry(
     menus: &Values,
     site: &Values,
     site_html: &std::collections::HashSet<String>,
+    plugins: &Values,
 ) -> String {
     let mut post_vars = vars.clone();
     post_vars.insert("content".into(), content.to_owned());
@@ -342,6 +349,7 @@ pub(super) fn render_entry(
         menus,
         site,
         site_html,
+        plugins,
     );
     let header = fill(
         &theme.header,
@@ -352,6 +360,7 @@ pub(super) fn render_entry(
         menus,
         site,
         site_html,
+        plugins,
     );
     let footer = fill(
         &theme.footer,
@@ -362,6 +371,7 @@ pub(super) fn render_entry(
         menus,
         site,
         site_html,
+        plugins,
     );
     let mut page_vars = vars.clone();
     page_vars.insert("content".into(), article);
@@ -387,6 +397,7 @@ pub(super) fn render_entry(
         menus,
         site,
         site_html,
+        plugins,
     )
 }
 
@@ -725,6 +736,7 @@ mod tests {
             &Values::new(),
             &site,
             &Default::default(),
+            &Values::new(),
         );
         assert!(html.contains("<header>Site<img src=\"/uploads/k/logo.png\"></header>"));
         assert!(html.contains("<footer>f</footer>"));
@@ -746,7 +758,8 @@ mod tests {
                 &[],
                 &Values::new(),
                 &site,
-                &Default::default()
+                &Default::default(),
+                &Values::new()
             )
             .contains("style.css")
         );
@@ -791,6 +804,7 @@ mod tests {
             &Values::new(),
             &Values::from([("tagline".into(), "T<em>".into())]),
             &Default::default(),
+            &Values::new(),
         );
         assert!(html.contains("T&lt;em&gt;"));
         assert!(html.contains(

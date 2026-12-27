@@ -447,6 +447,7 @@ fn dashboard_sidebar(
     site: Option<&super::workspaces::WorkspaceSummary>,
     collections: &[(u64, String)],
     selected_collection: Option<u64>,
+    plugin_items: &[(String, String)],
 ) -> String {
     let dashboard_active = if section == "Dashboard" {
         " active"
@@ -556,6 +557,22 @@ fn dashboard_sidebar(
     } else {
         ""
     };
+    let plugins_icon =
+        sidebar_icon("M12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M5 19l3-3M16 8l3-3");
+    let plugins_active = if section == "Plugins" { " active" } else { "" };
+    let plugins_current = if section == "Plugins" {
+        " aria-current=\"page\""
+    } else {
+        ""
+    };
+    let mut plugin_links = String::new();
+    for (label, url) in plugin_items {
+        plugin_links.push_str(&format!(
+            r#"<a class="workspace-nav-item" href="{}">{plugins_icon}<span class="collection-nav-name">{}</span></a>"#,
+            escape(url),
+            escape(label)
+        ));
+    }
     let mut collection_links = String::new();
     for (id, name) in collections {
         let name = escape(name);
@@ -579,7 +596,7 @@ fn dashboard_sidebar(
         r##"<aside id="dashboard-sidebar" class="workspace-sidebar" aria-label="Workspace sidebar">
 <div class="workspace-brand"><a href="/ord-manage/" aria-label="ORD dashboard"><img src="/assets/ord-logo.webp" width="124" height="42" alt="ORD"></a><button class="sidebar-close" type="button" data-sidebar-close aria-label="Close navigation">{}</button></div>
 <a class="workspace-switcher" href="/ord-manage/workspaces" title="Switch workspace"><span class="workspace-avatar">O</span><div><strong class="block text-white">{site_name}</strong><span>{site_subtext}</span></div></a>
-<nav aria-label="Main navigation"><p class="workspace-nav-label">Workspace</p><a class="workspace-nav-item{dashboard_active}" href="/ord-manage/"{dashboard_current}>{dashboard_icon}<span>Dashboard</span></a><a class="workspace-nav-item{account_active}" href="/ord-manage/account"{account_current}>{account_icon}<span>My account</span></a><a class="workspace-nav-item{sites_active}" href="/ord-manage/workspaces"{sites_current}>{dashboard_icon}<span>Workspaces</span></a><a class="workspace-nav-item{types_active}" href="/ord-manage/content-types"{types_current}>{content_icon}<span>Content types</span></a>{collection_links}<p class="workspace-nav-label mt-7">Manage website</p><a class="workspace-nav-item{media_active}" href="/ord-manage/media"{media_current}>{media_icon}<span>Media</span></a><a class="workspace-nav-item{themes_active}" href="/ord-manage/themes"{themes_current}>{themes_icon}<span>Themes</span></a><a class="workspace-nav-item{customizer_active}" href="/ord-manage/customizer"{customizer_current}>{customizer_icon}<span>Customizer</span></a><a class="workspace-nav-item{menus_active}" href="/ord-manage/menus"{menus_current}>{menus_icon}<span>Menus</span></a>{upcoming}</nav>
+<nav aria-label="Main navigation"><p class="workspace-nav-label">Workspace</p><a class="workspace-nav-item{dashboard_active}" href="/ord-manage/"{dashboard_current}>{dashboard_icon}<span>Dashboard</span></a><a class="workspace-nav-item{account_active}" href="/ord-manage/account"{account_current}>{account_icon}<span>My account</span></a><a class="workspace-nav-item{sites_active}" href="/ord-manage/workspaces"{sites_current}>{dashboard_icon}<span>Workspaces</span></a><a class="workspace-nav-item{types_active}" href="/ord-manage/content-types"{types_current}>{content_icon}<span>Content types</span></a>{collection_links}<p class="workspace-nav-label mt-7">Manage website</p><a class="workspace-nav-item{media_active}" href="/ord-manage/media"{media_current}>{media_icon}<span>Media</span></a><a class="workspace-nav-item{themes_active}" href="/ord-manage/themes"{themes_current}>{themes_icon}<span>Themes</span></a><a class="workspace-nav-item{customizer_active}" href="/ord-manage/customizer"{customizer_current}>{customizer_icon}<span>Customizer</span></a><a class="workspace-nav-item{menus_active}" href="/ord-manage/menus"{menus_current}>{menus_icon}<span>Menus</span></a><a class="workspace-nav-item{plugins_active}" href="/ord-manage/plugins"{plugins_current}>{plugins_icon}<span>Plugins</span></a>{plugin_links}{upcoming}</nav>
 <div class="workspace-sidebar-bottom"><a class="workspace-user" href="/ord-manage/account"><span class="workspace-avatar">{initial}</span><span><strong>{username}</strong><small>{email}</small></span></a>
 <form method="post" action="/ord-manage/logout" hx-post="/ord-manage/logout" hx-target="#logout-message" hx-disabled-elt="find button"><input type="hidden" name="csrf" value="{token}"><button class="workspace-nav-item sidebar-signout" type="submit">{}<span>Sign out</span></button><div id="logout-message" role="status"></div></form>
 </div>
@@ -616,6 +633,11 @@ pub(super) async fn workspace_content_for_collection(
     } else {
         Vec::new()
     };
+    let plugin_items = if let Some(site) = &site {
+        super::plugins::navigation_items(&state.pool, site.id).await
+    } else {
+        Vec::new()
+    };
     let sidebar = dashboard_sidebar(
         user,
         token,
@@ -623,6 +645,7 @@ pub(super) async fn workspace_content_for_collection(
         site.as_ref(),
         &collections,
         selected_collection,
+        &plugin_items,
     );
     let crumb = escape(crumb);
     let menu_icon = sidebar_icon("M4 6h16M4 12h16M4 18h16");
@@ -645,6 +668,10 @@ async fn dashboard_content(state: &AppState, user: &User, token: &str) -> String
     let registered = escape(&user.registered_at);
     let login = escape(user.last_login_at.as_deref().unwrap_or("Not yet"));
     let site = super::workspaces::current_workspace(state, user.id).await;
+    let widgets = match &site {
+        Some(site) => super::plugins::dashboard_widgets(&state.pool, site.id).await,
+        None => String::new(),
+    };
     let site_card = site.map_or(
         r#"<section class="card empty-state"><span class="badge">A FRESH START</span><h2>No workspace selected.</h2><p>Create your first site or choose one from the workspace list.</p><a class="site-action mt-4" href="/ord-manage/workspaces">Choose a workspace</a></section>"#.to_owned(),
         |site| format!(r##"<section class="card empty-state"><span class="badge">ACTIVE WORKSPACE</span><h2>{}</h2><p>Manage your collections and entries from the sidebar.</p><a class="site-action mt-4" href="/ord-manage/workspaces/{}">Workspace settings</a></section>"##, escape(&site.title), site.id),
@@ -654,7 +681,7 @@ async fn dashboard_content(state: &AppState, user: &User, token: &str) -> String
 <div class="dashboard-heading"><div><p class="eyebrow">YOUR WORKSPACE</p><h1>Welcome, {username}.</h1><p class="intro">A clean slate for your next great idea.</p></div>
 </div>
 <div class="dashboard-grid"><section class="card profile" aria-labelledby="profile-title"><p class="eyebrow">THE ESSENTIALS</p><h2 id="profile-title">Your account</h2><dl><dt>Username</dt><dd>{username}</dd><dt>Email</dt><dd>{email}</dd><dt>Registered (UTC)</dt><dd><time>{registered}</time></dd><dt>Last sign in (UTC)</dt><dd><time>{login}</time></dd></dl></section>
-{site_card}</div>
+{site_card}{widgets}</div>
 </section>"##
     );
     workspace_content(state, user, token, "Dashboard", &body).await
@@ -1404,7 +1431,8 @@ mod tests {
                 "My account",
                 None,
                 &[],
-                None
+                None,
+                &[]
             )
             .contains("workspace-credit")
         );

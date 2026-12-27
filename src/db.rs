@@ -11,6 +11,7 @@ const TABLES: &[&str] = &[
     "media_assets",
     "media_filenames",
     "site_fields",
+    "workspace_plugins",
 ];
 
 const CONSTRAINTS: &[&str] = &["fk_current_workspace", "workspace_homepage_entry"];

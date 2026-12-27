@@ -1,6 +1,7 @@
 mod auth;
 mod db;
 mod install;
+mod wasm;
 
 use axum::{Router, routing::get};
 use sqlx::mysql::MySqlPoolOptions;

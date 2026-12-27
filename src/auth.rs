@@ -4,6 +4,7 @@ mod customizer;
 mod media;
 mod menus;
 mod permalinks;
+mod plugins;
 mod themes;
 mod web;
 mod workspaces;
@@ -130,6 +131,7 @@ pub async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
     permalinks::initialize(pool).await?;
     themes::initialize(pool).await?;
     menus::initialize(pool).await?;
+    plugins::initialize(pool).await?;
     let has_column: i64 = sqlx::query_scalar(&crate::db::sql(
         "SELECT COUNT(*) FROM information_schema.COLUMNS
         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' AND COLUMN_NAME = 'current_workspace_id'",
@@ -214,6 +216,7 @@ pub async fn router(
         .merge(customizer::routes())
         .merge(media::routes())
         .merge(permalinks::routes())
+        .merge(plugins::routes())
         .merge(themes::routes())
         .merge(menus::routes())
         .fallback_service(get(permalinks::public_by_domain).with_state(state.clone()))

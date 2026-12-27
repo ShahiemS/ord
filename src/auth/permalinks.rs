@@ -223,6 +223,7 @@ fn host(headers: &HeaderMap, uri: &Uri) -> Option<String> {
 
 pub(super) const RESERVED_ROOT_SLUGS: &[&str] = &[
     "ord-manage",
+    "plugins",
     "health",
     "dashboard",
     "account",
@@ -377,10 +378,40 @@ async fn public_entry(
         };
         (row, pattern)
     };
-    let values: HashMap<String, String> = match serde_json::from_str(row.get::<&str, _>("data")) {
+    let mut values: HashMap<String, String> = match serde_json::from_str(row.get::<&str, _>("data"))
+    {
         Ok(values) => values,
         Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
+    let mut title_raw = row.get::<String, _>("title");
+    let plugin_payload = super::plugins::transform(
+        pool,
+        workspace_id,
+        "content.before_render",
+        serde_json::json!({
+            "title": title_raw,
+            "slug": row.get::<&str, _>("slug"),
+            "data": values.clone(),
+        }),
+    )
+    .await;
+    if let Some(data) = plugin_payload.get("data").and_then(|d| d.as_object()) {
+        values = data
+            .iter()
+            .map(|(key, value)| {
+                (
+                    key.clone(),
+                    value
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| value.to_string()),
+                )
+            })
+            .collect();
+    }
+    if let Some(title) = plugin_payload.get("title").and_then(|t| t.as_str()) {
+        title_raw = title.to_owned();
+    }
     let fields = match sqlx::query(&crate::db::sql(
         "SELECT label, field_key, kind FROM content_fields WHERE content_type_id = ? ORDER BY id",
     ))
@@ -416,7 +447,7 @@ async fn public_entry(
         };
         body.push_str(&format!("<div><dt>{label}</dt><dd>{value}</dd></div>"));
     }
-    let title = web::escape(row.get::<&str, _>("title"));
+    let title = web::escape(&title_raw);
     let site = web::escape(row.get::<&str, _>("site_title"));
     let language = web::escape(row.get::<&str, _>("site_language"));
     let robots = if row.get::<i32, _>("noindex") != 0 {
@@ -467,6 +498,17 @@ async fn public_entry(
         let menus = super::menus::rendered_menus(pool, workspace_id).await;
         let (site_values, site_html_fields) =
             super::customizer::site_values(pool, workspace_id).await;
+        let plugin_vars = super::plugins::template_vars(
+            pool,
+            workspace_id,
+            &serde_json::json!({
+                "title": title_raw,
+                "slug": row.get::<&str, _>("slug"),
+                "url": path,
+                "fields": values,
+            }),
+        )
+        .await;
         super::themes::render_entry(
             &theme,
             &vars,
@@ -477,11 +519,34 @@ async fn public_entry(
             &menus,
             &site_values,
             &site_html_fields,
+            &plugin_vars,
         )
     } else {
         format!(
             r#"<!doctype html><html lang="{language}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">{robots}<title>{title} · {site}</title><link rel="stylesheet" href="/assets/site.css"></head><body><main class="public-main"><article class="card public-article"><p class="eyebrow">{site}</p><h1>{title}</h1><dl>{body}</dl></article></main></body></html>"#
         )
+    };
+    let page = {
+        let meta = serde_json::json!({
+            "title": title_raw,
+            "slug": row.get::<&str, _>("slug"),
+            "url": path,
+            "fields": values,
+        });
+        let head = super::plugins::hook_html(pool, workspace_id, "theme.head", &meta).await;
+        let footer = super::plugins::hook_html(pool, workspace_id, "theme.footer", &meta).await;
+        let mut page = page;
+        if !head.is_empty()
+            && let Some(index) = page.find("</head>")
+        {
+            page.insert_str(index, &head);
+        }
+        if !footer.is_empty()
+            && let Some(index) = page.rfind("</body>")
+        {
+            page.insert_str(index, &footer);
+        }
+        page
     };
     let page = match admin_bar(pool, headers, workspace_id, &site, &row).await {
         Some(bar) => inject_admin_bar(&page, &bar),

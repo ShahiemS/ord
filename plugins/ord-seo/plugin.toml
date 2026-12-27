@@ -1,0 +1,39 @@
+[plugin]
+id = "ord-seo"
+name = "Ord SEO"
+description = "Meta description, keywords and Open Graph tags, plus a word-count helper."
+version = "1.0.0"
+author = "Ord"
+min_ord_version = "0.1.0"
+entrypoint = "plugin.wasm"
+
+[[nav]]
+label = "SEO tips"
+url = "/ord-manage/plugins/ord-seo/settings"
+
+[[settings.fields]]
+key = "default_description"
+label = "Default description"
+kind = "long_text"
+hint = "Used when an entry does not set its own meta description."
+
+[[settings.fields]]
+key = "keywords"
+label = "Keywords"
+kind = "text"
+
+[[settings.fields]]
+key = "twitter"
+label = "Twitter handle"
+kind = "text"
+hint = "With or without the leading @."
+
+[[fields]]
+key = "seo_title"
+label = "SEO title"
+kind = "text"
+
+[[fields]]
+key = "seo_description"
+label = "Meta description"
+kind = "long_text"

@@ -430,11 +430,11 @@ async fn list(
     .await)
 }
 
-struct Field {
-    label: String,
-    key: String,
-    kind: String,
-    required: bool,
+pub(super) struct Field {
+    pub(super) label: String,
+    pub(super) key: String,
+    pub(super) kind: String,
+    pub(super) required: bool,
 }
 
 async fn fields<'a>(
@@ -447,6 +447,17 @@ async fn fields<'a>(
         }).collect())
 }
 
+/// Collection fields plus fields contributed by active plugins.
+async fn fields_with_plugins(
+    pool: &MySqlPool,
+    workspace_id: u64,
+    id: u64,
+) -> Result<Vec<Field>, Response> {
+    let mut definitions = fields(pool, id).await?;
+    definitions.extend(super::plugins::content_fields(pool, workspace_id).await);
+    Ok(definitions)
+}
+
 async fn collection(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -454,7 +465,7 @@ async fn collection(
 ) -> PageResult {
     let ctx = context(&state, &headers).await?;
     let item = load_collection(&state.pool, ctx.workspace_id, id).await?;
-    let definitions = fields(&state.pool, id).await?;
+    let definitions = fields_with_plugins(&state.pool, ctx.workspace_id, id).await?;
     let field_count = definitions.len();
     let name = web::escape(&item.name);
     let slug = web::escape(&item.slug);
@@ -1223,7 +1234,7 @@ async fn entry_page(
         Some(EntryFeedback::Error(error)) => Some(error),
         _ => None,
     };
-    let definitions = match fields(&state.pool, item.id).await {
+    let definitions = match fields_with_plugins(&state.pool, ctx.workspace_id, item.id).await {
         Ok(fields) => fields,
         Err(response) => return response,
     };
@@ -1546,14 +1557,45 @@ async fn save_entry(
     } else {
         None
     };
-    let definitions = fields(&mut *tx, id).await?;
+    let definitions = fields_with_plugins(&state.pool, ctx.workspace_id, id).await?;
     let data = match validate_entry(&definitions, &values, item.permalink_pattern.as_deref()) {
-        Ok(data) => serde_json::to_string(&data).map_err(|_| {
-            failure(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Could not save this entry.",
+        Ok(data) => {
+            let payload = serde_json::Value::Object(
+                data.into_iter()
+                    .map(|(key, value)| (key, serde_json::Value::String(value)))
+                    .collect(),
+            );
+            let payload = super::plugins::transform(
+                &state.pool,
+                ctx.workspace_id,
+                "content.before_save",
+                payload,
             )
-        })?,
+            .await;
+            let data: Values = payload
+                .as_object()
+                .map(|object| {
+                    object
+                        .iter()
+                        .map(|(key, value)| {
+                            (
+                                key.clone(),
+                                value
+                                    .as_str()
+                                    .map(str::to_owned)
+                                    .unwrap_or_else(|| value.to_string()),
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            serde_json::to_string(&data).map_err(|_| {
+                failure(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Could not save this entry.",
+                )
+            })?
+        }
         Err(error) => {
             database(tx.rollback().await)?;
             return Ok(entry_page(
@@ -1604,6 +1646,18 @@ async fn save_entry(
             .bind(id).bind(value(&values, "title").trim()).bind(value(&values, "status")).bind(data).bind(&slug).execute(&mut *tx).await)?.last_insert_id()
     };
     database(tx.commit().await)?;
+    let _ = super::plugins::transform(
+        &state.pool,
+        ctx.workspace_id,
+        "content.after_save",
+        serde_json::json!({
+            "id": saved_id,
+            "title": value(&values, "title").trim(),
+            "status": value(&values, "status"),
+            "slug": slug,
+        }),
+    )
+    .await;
     Ok(web::redirect(
         headers,
         &format!("/ord-manage/content-types/{id}/entries/{saved_id}/edit?saved=1"),
