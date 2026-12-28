@@ -22,6 +22,11 @@ pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
             "ALTER TABLE content_entries ADD COLUMN slug VARCHAR(120) CHARACTER SET ascii NULL",
         ),
         (
+            "content_types",
+            "permalink_slash",
+            "ALTER TABLE content_types ADD COLUMN permalink_slash TINYINT(1) NOT NULL DEFAULT 0",
+        ),
+        (
             "workspaces",
             "homepage_entry_id",
             "ALTER TABLE workspaces ADD COLUMN homepage_entry_id BIGINT UNSIGNED NULL, ADD CONSTRAINT workspace_homepage_entry FOREIGN KEY (homepage_entry_id) REFERENCES content_entries(id) ON DELETE SET NULL",
@@ -186,8 +191,18 @@ pub(super) fn entry_path(pattern: &str, slug: &str) -> Option<String> {
     (valid_pattern(pattern) && valid_slug(slug)).then(|| pattern.replace("{slug}", slug))
 }
 
-pub(super) fn preview_path(workspace_id: u64, pattern: &str, slug: &str) -> Option<String> {
-    entry_path(pattern, slug).map(|path| format!("/sites/{workspace_id}{path}"))
+/// The public entry URL including the collection's trailing-slash preference.
+pub(super) fn entry_url(pattern: &str, slug: &str, slash: bool) -> Option<String> {
+    entry_path(pattern, slug).map(|path| if slash { format!("{path}/") } else { path })
+}
+
+pub(super) fn preview_path(
+    workspace_id: u64,
+    pattern: &str,
+    slug: &str,
+    slash: bool,
+) -> Option<String> {
+    entry_url(pattern, slug, slash).map(|path| format!("/sites/{workspace_id}{path}"))
 }
 
 pub(super) fn routes() -> Router<AppState> {
@@ -366,7 +381,7 @@ pub(super) async fn public_by_domain(
     };
     if uri.path() != "/"
         && !matches!(uri.path(), "/sitemap.xml" | "/robots.txt" | "/llms.txt")
-        && split_path(uri.path()).is_none()
+        && split_path(uri.path().trim_end_matches('/')).is_none()
     {
         return not_found();
     }
@@ -429,7 +444,7 @@ pub(super) async fn public_by_domain(
 /// The plugin receives its settings plus every published entry's URL and can
 /// decide what to include.
 async fn sitemap(pool: &MySqlPool, workspace_id: u64, request_base: &str) -> Response {
-    let rows = match sqlx::query(&crate::db::sql("SELECT e.id AS entry_id, e.title, e.slug, DATE_FORMAT(e.updated_at, '%Y-%m-%d') AS updated, CAST(e.data AS CHAR) AS data, t.id AS collection_id, t.permalink_pattern, w.homepage_entry_id, w.domain FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE t.workspace_id = ? AND e.status = 'published' ORDER BY e.updated_at DESC LIMIT 10000"))
+    let rows = match sqlx::query(&crate::db::sql("SELECT e.id AS entry_id, e.title, e.slug, DATE_FORMAT(e.updated_at, '%Y-%m-%d') AS updated, CAST(e.data AS CHAR) AS data, t.id AS collection_id, t.permalink_pattern, t.permalink_slash, w.homepage_entry_id, w.domain FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE t.workspace_id = ? AND e.status = 'published' ORDER BY e.updated_at DESC LIMIT 10000"))
         .bind(workspace_id).fetch_all(pool).await {
         Ok(rows) => rows,
         Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -457,7 +472,11 @@ async fn sitemap(pool: &MySqlPool, workspace_id: u64, request_base: &str) -> Res
             let path = if Some(entry_id) == homepage {
                 "/".to_owned()
             } else {
-                pattern.replace("{slug}", &slug)
+                let mut path = pattern.replace("{slug}", &slug);
+                if row.get::<i32, _>("permalink_slash") != 0 {
+                    path.push('/');
+                }
+                path
             };
             if path.is_empty() {
                 return None;
@@ -537,7 +556,7 @@ async fn llms(pool: &MySqlPool, workspace_id: u64, request_base: &str) -> Respon
         format!("https://{domain}")
     };
     let rows = match sqlx::query(&crate::db::sql(
-        "SELECT e.id, e.title, e.slug, t.permalink_pattern FROM content_entries e JOIN content_types t ON t.id = e.content_type_id WHERE t.workspace_id = ? AND e.status = 'published' ORDER BY e.title, e.id LIMIT 100",
+        "SELECT e.id, e.title, e.slug, t.permalink_pattern, t.permalink_slash FROM content_entries e JOIN content_types t ON t.id = e.content_type_id WHERE t.workspace_id = ? AND e.status = 'published' ORDER BY e.title, e.id LIMIT 100",
     ))
     .bind(workspace_id)
     .fetch_all(pool)
@@ -553,8 +572,13 @@ async fn llms(pool: &MySqlPool, workspace_id: u64, request_base: &str) -> Respon
             let path = if Some(row.get::<u64, _>("id")) == homepage {
                 "/".to_owned()
             } else {
-                row.get::<Option<String>, _>("permalink_pattern")?
-                    .replace("{slug}", row.get::<&str, _>("slug"))
+                let mut path = row
+                    .get::<Option<String>, _>("permalink_pattern")?
+                    .replace("{slug}", row.get::<&str, _>("slug"));
+                if row.get::<i32, _>("permalink_slash") != 0 {
+                    path.push('/');
+                }
+                path
             };
             if path.is_empty() {
                 return None;
@@ -695,7 +719,7 @@ async fn schema_breadcrumbs(
     title: &str,
 ) -> Vec<serde_json::Value> {
     let rows = sqlx::query(&crate::db::sql(
-        "SELECT e.id, e.title, e.slug, t.permalink_pattern, w.homepage_entry_id FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE t.workspace_id = ? AND e.status = 'published' AND (e.id = w.homepage_entry_id OR LOCATE(CONCAT(REPLACE(t.permalink_pattern, '{slug}', e.slug), '/'), ?) = 1)",
+        "SELECT e.id, e.title, e.slug, t.permalink_pattern, t.permalink_slash, w.homepage_entry_id FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE t.workspace_id = ? AND e.status = 'published' AND (e.id = w.homepage_entry_id OR LOCATE(CONCAT(REPLACE(t.permalink_pattern, '{slug}', e.slug), '/'), ?) = 1)",
     ))
     .bind(workspace_id)
     .bind(path)
@@ -711,7 +735,11 @@ async fn schema_breadcrumbs(
                 "/".to_owned()
             } else {
                 let pattern = row.get::<Option<String>, _>("permalink_pattern")?;
-                pattern.replace("{slug}", row.get::<&str, _>("slug"))
+                let mut url = pattern.replace("{slug}", row.get::<&str, _>("slug"));
+                if row.get::<i32, _>("permalink_slash") != 0 {
+                    url.push('/');
+                }
+                url
             };
             if url == path || !path.starts_with(&url) || url.is_empty() {
                 return None;
@@ -853,7 +881,7 @@ fn collection_query<'a>(
     let columns = if count {
         "COUNT(*)"
     } else {
-        "e.title, e.slug, CAST(e.data AS CHAR) AS data, DATE_FORMAT(e.created_at, '%Y-%m-%dT%H:%i:%sZ') AS created, t.permalink_pattern"
+        "e.title, e.slug, CAST(e.data AS CHAR) AS data, DATE_FORMAT(e.created_at, '%Y-%m-%dT%H:%i:%sZ') AS created, t.permalink_pattern, t.permalink_slash"
     };
     let mut query = QueryBuilder::new(crate::db::sql(&format!(
         "SELECT {columns} FROM content_entries e JOIN content_types t ON t.id = e.content_type_id WHERE t.workspace_id = "
@@ -905,7 +933,7 @@ async fn public_entry(
         let Some(entry_id) = homepage else {
             return themed_not_found(pool, workspace_id, path, base_url).await;
         };
-        let row = match sqlx::query(&crate::db::sql("SELECT e.id AS entry_id, e.title, CAST(e.data AS CHAR) AS data, e.slug, DATE_FORMAT(e.created_at, '%Y-%m-%dT%H:%i:%sZ') AS created, DATE_FORMAT(e.updated_at, '%Y-%m-%dT%H:%i:%sZ') AS updated, t.id AS collection_id, t.theme AS collection_theme, t.slug AS collection_slug, t.permalink_pattern, w.site_title, w.site_language, w.noindex, w.domain, w.timezone, w.date_format FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE e.id = ? AND t.workspace_id = ? AND e.status = 'published'"))
+        let row = match sqlx::query(&crate::db::sql("SELECT e.id AS entry_id, e.title, CAST(e.data AS CHAR) AS data, e.slug, DATE_FORMAT(e.created_at, '%Y-%m-%dT%H:%i:%sZ') AS created, DATE_FORMAT(e.updated_at, '%Y-%m-%dT%H:%i:%sZ') AS updated, t.id AS collection_id, t.theme AS collection_theme, t.slug AS collection_slug, t.permalink_pattern, t.permalink_slash, w.site_title, w.site_language, w.noindex, w.domain, w.timezone, w.date_format FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE e.id = ? AND t.workspace_id = ? AND e.status = 'published'"))
             .bind(entry_id).bind(workspace_id).fetch_optional(pool).await {
             Ok(Some(row)) => row,
             Ok(None) => return themed_not_found(pool, workspace_id, path, base_url).await,
@@ -916,15 +944,33 @@ async fn public_entry(
             .unwrap_or_default();
         (row, pattern)
     } else {
-        let Some((pattern, slug)) = split_path(path) else {
+        let trimmed = path.trim_end_matches('/');
+        let Some((pattern, slug)) = split_path(trimmed) else {
             return themed_not_found(pool, workspace_id, path, base_url).await;
         };
-        let row = match sqlx::query(&crate::db::sql("SELECT e.id AS entry_id, e.title, CAST(e.data AS CHAR) AS data, e.slug, DATE_FORMAT(e.created_at, '%Y-%m-%dT%H:%i:%sZ') AS created, DATE_FORMAT(e.updated_at, '%Y-%m-%dT%H:%i:%sZ') AS updated, t.id AS collection_id, t.theme AS collection_theme, t.slug AS collection_slug, w.site_title, w.site_language, w.noindex, w.domain, w.timezone, w.date_format FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE w.id = ? AND t.permalink_pattern = ? AND e.slug = ? AND e.status = 'published'"))
+        let row = match sqlx::query(&crate::db::sql("SELECT e.id AS entry_id, e.title, CAST(e.data AS CHAR) AS data, e.slug, DATE_FORMAT(e.created_at, '%Y-%m-%dT%H:%i:%sZ') AS created, DATE_FORMAT(e.updated_at, '%Y-%m-%dT%H:%i:%sZ') AS updated, t.id AS collection_id, t.theme AS collection_theme, t.slug AS collection_slug, t.permalink_slash, w.site_title, w.site_language, w.noindex, w.domain, w.timezone, w.date_format FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE w.id = ? AND t.permalink_pattern = ? AND e.slug = ? AND e.status = 'published'"))
             .bind(workspace_id).bind(&pattern).bind(slug).fetch_optional(pool).await {
             Ok(Some(row)) => row,
             Ok(None) => return themed_not_found(pool, workspace_id, path, base_url).await,
             Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         };
+        let canonical = if row.get::<i32, _>("permalink_slash") != 0 {
+            format!("{trimmed}/")
+        } else {
+            trimmed.to_owned()
+        };
+        if path != canonical {
+            let canonical = format!(
+                "{}{}",
+                &uri.path()[..uri.path().len() - path.len()],
+                canonical
+            );
+            let target = match uri.query() {
+                Some(query) => format!("{canonical}?{query}"),
+                None => canonical,
+            };
+            return Redirect::permanent(&target).into_response();
+        }
         (row, pattern)
     };
     let mut values: HashMap<String, String> = match serde_json::from_str(row.get::<&str, _>("data"))
@@ -1091,7 +1137,14 @@ async fn public_entry(
                         ("slug".into(), web::escape(slug)),
                         (
                             "url".into(),
-                            web::escape(&entry_path(&pattern, slug).unwrap_or_default()),
+                            web::escape(
+                                &entry_url(
+                                    &pattern,
+                                    slug,
+                                    row.get::<i32, _>("permalink_slash") != 0,
+                                )
+                                .unwrap_or_default(),
+                            ),
                         ),
                         ("date".into(), web::escape(&entry_date_for_row(entry, &row))),
                     ]),
@@ -1133,7 +1186,11 @@ async fn public_entry(
             };
             entries.extend(rows.iter().filter_map(|entry| {
                 let slug = entry.get::<Option<&str>, _>("slug")?;
-                let url = entry_path(entry.get::<&str, _>("permalink_pattern"), slug)?;
+                let url = entry_url(
+                    entry.get::<&str, _>("permalink_pattern"),
+                    slug,
+                    entry.get::<i32, _>("permalink_slash") != 0,
+                )?;
                 let fields = serde_json::from_str(entry.get::<&str, _>("data")).ok()?;
                 Some(super::themes::Entry {
                     vars: HashMap::from([
@@ -1512,7 +1569,7 @@ mod tests {
             assert!(!valid_slug(slug));
         }
         assert_eq!(
-            preview_path(4, "/blog/{slug}", "first-post"),
+            preview_path(4, "/blog/{slug}", "first-post", false),
             Some("/sites/4/blog/first-post".into())
         );
     }

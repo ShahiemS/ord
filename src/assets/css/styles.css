@@ -348,7 +348,7 @@
   .content-sub-media .content-media-selection,
   .content-sub-link .content-media-selection { margin-bottom: 6px; background: white; }
   .content-sub-media .content-block-image-actions { margin-top: 6px; margin-bottom: 0; }
-  .content-link-dialog { width: min(420px, calc(100% - 32px)); padding: 20px; border: 1px solid var(--line); border-radius: 10px; background: white; box-shadow: 0 20px 60px #14182733; }
+  .content-link-dialog { inset: 0; margin: auto; width: min(420px, calc(100% - 32px)); padding: 20px; border: 1px solid var(--line); border-radius: 10px; background: white; box-shadow: 0 20px 60px #14182733; }
   .content-link-dialog::backdrop { background: #14182766; }
   .content-link-dialog-title { margin: 0 0 14px; font-size: 15px; font-weight: 700; }
   .content-link-dialog-field { display: block; margin: 0 0 10px; }

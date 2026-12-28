@@ -31,7 +31,8 @@
     const previous = dialog.querySelector('[data-content-picker-previous]');
     const next = dialog.querySelector('[data-content-picker-next]');
     const pageLabel = dialog.querySelector('[data-content-picker-page]');
-    const replaceInput = dialog.querySelector('[data-content-picker-replace]');
+    const fileInput = dialog.querySelector('[data-content-picker-file]');
+    const uploadButton = dialog.querySelector('[data-content-picker-upload]');
     let active = null;
     let replacing = null;
     let page = 1;
@@ -106,15 +107,16 @@
             replace.title = `Replace ${asset.name}`;
             replace.addEventListener('click', () => {
               replacing = asset;
-              replaceInput.value = '';
-              replaceInput.click();
+              fileInput.accept = '.png,.jpg,.jpeg,.webp,.gif';
+              fileInput.value = '';
+              fileInput.click();
             });
             item.append(replace);
           }
           grid.append(item);
         });
         status.textContent = data.assets.length ? 'Choose a file below.'
-          : search.value.trim() ? 'No files match your search.' : 'Your library is empty. Close this window and drop a file into the field to upload it.';
+          : search.value.trim() ? 'No files match your search.' : 'Your library is empty. Upload a new file to get started.';
         status.dataset.state = 'ready';
         previous.disabled = page <= 1;
         next.disabled = data.has_more !== true;
@@ -128,54 +130,78 @@
       }
     }
 
-    replaceInput.addEventListener('change', async () => {
-      const file = replaceInput.files[0];
+    fileInput.addEventListener('change', async () => {
+      const file = fileInput.files[0];
       const asset = replacing;
-      if (!file || !asset || !active) return;
       replacing = null;
+      fileInput.value = '';
+      if (!file || !active) return;
       if (file.size > 10 * 1024 * 1024) {
         status.textContent = 'Each file must be 10 MB or smaller.';
         status.dataset.state = 'error';
-        replaceInput.value = '';
         return;
       }
-      status.textContent = `Replacing ${asset.name}...`;
-      status.dataset.state = 'loading';
       grid.setAttribute('aria-busy', 'true');
       try {
         const body = new FormData();
         body.append('csrf', active.csrf);
         body.append('workspace_id', active.workspace);
         body.append('file', file);
-        const data = await mediaResponse(await fetch(`/ord-manage/media/${asset.id}/replace`, {
-          method: 'POST',
-          headers: { Accept: 'application/json' },
-          credentials: 'same-origin',
-          body,
-        }));
-        const updated = data.asset;
-        if (!updated || !validMediaUrl(updated.url) || typeof updated.name !== 'string') {
-          throw new Error('Could not confirm the replacement.');
-        }
-        if (!dialog.open || !active) return;
-        if (active.selected === asset.url) {
-          active.selected = updated.url;
-          active.choose(updated);
-        }
-        await load(page);
-        if (dialog.open) {
-          status.textContent = `${updated.name} replaced.`;
-          status.dataset.state = 'ready';
+        if (asset) {
+          status.textContent = `Replacing ${asset.name}...`;
+          status.dataset.state = 'loading';
+          const data = await mediaResponse(await fetch(`/ord-manage/media/${asset.id}/replace`, {
+            method: 'POST',
+            headers: { Accept: 'application/json' },
+            credentials: 'same-origin',
+            body,
+          }));
+          const updated = data.asset;
+          if (!updated || !validMediaUrl(updated.url) || typeof updated.name !== 'string') {
+            throw new Error('Could not confirm the replacement.');
+          }
+          if (!dialog.open || !active) return;
+          if (active.selected === asset.url) {
+            active.selected = updated.url;
+            active.choose(updated);
+          }
+          await load(page);
+          if (dialog.open) {
+            status.textContent = `${updated.name} replaced.`;
+            status.dataset.state = 'ready';
+          }
+        } else {
+          status.textContent = `Uploading ${file.name}...`;
+          status.dataset.state = 'loading';
+          const data = await mediaResponse(await fetch('/ord-manage/media/upload', {
+            method: 'POST',
+            headers: { Accept: 'application/json' },
+            credentials: 'same-origin',
+            body,
+          }));
+          const uploaded = data.assets?.[0];
+          if (!uploaded || !validMediaUrl(uploaded.url) || typeof uploaded.name !== 'string') {
+            throw new Error('Could not confirm the uploaded file.');
+          }
+          if (!dialog.open || !active) return;
+          active.choose(uploaded);
+          dialog.close();
         }
       } catch (error) {
         if (dialog.open) {
-          status.textContent = error.message || 'Could not replace the image. Please try again.';
+          status.textContent = error.message || (asset ? 'Could not replace the image. Please try again.' : 'Could not upload the file. Please try again.');
           status.dataset.state = 'error';
         }
       } finally {
         if (dialog.open) grid.setAttribute('aria-busy', 'false');
-        replaceInput.value = '';
       }
+    });
+
+    uploadButton.addEventListener('click', () => {
+      replacing = null;
+      fileInput.accept = '.png,.jpg,.jpeg,.webp,.gif,.pdf,.txt,.csv,.zip,.docx,.xlsx,.pptx';
+      fileInput.value = '';
+      fileInput.click();
     });
 
     search.addEventListener('input', () => {

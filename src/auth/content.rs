@@ -410,6 +410,7 @@ struct Collection {
     id: u64,
     workspace_id: u64,
     permalink_pattern: Option<String>,
+    permalink_slash: bool,
     name: String,
     slug: String,
     description: String,
@@ -421,13 +422,14 @@ async fn load_collection(
     workspace_id: u64,
     id: u64,
 ) -> Result<Collection, Response> {
-    let row = database(sqlx::query(&crate::db::sql("SELECT id, name, slug, description, permalink_pattern, theme FROM content_types WHERE id = ? AND workspace_id = ?"))
+    let row = database(sqlx::query(&crate::db::sql("SELECT id, name, slug, description, permalink_pattern, permalink_slash, theme FROM content_types WHERE id = ? AND workspace_id = ?"))
         .bind(id).bind(workspace_id).fetch_optional(pool).await)?
         .ok_or_else(|| failure(StatusCode::NOT_FOUND, "Collection not found in the active workspace."))?;
     Ok(Collection {
         id: row.get("id"),
         workspace_id,
         permalink_pattern: row.get("permalink_pattern"),
+        permalink_slash: row.get::<i32, _>("permalink_slash") != 0,
         theme: row.get("theme"),
         name: row.get("name"),
         slug: row.get("slug"),
@@ -644,10 +646,11 @@ fn permalink_form(item: &Collection, hidden: &str, themes: &[(String, String)]) 
     let example = web::escape(&format!("/{}/{{slug}}", item.slug));
     let enabled = item.permalink_pattern.is_some();
     let status = if enabled { "Enabled" } else { "Not enabled" };
+    let slash_checked = if item.permalink_slash { " checked" } else { "" };
     let preview = item
         .permalink_pattern
         .as_deref()
-        .and_then(|pattern| permalinks::entry_path(pattern, "example-entry"))
+        .and_then(|pattern| permalinks::entry_url(pattern, "example-entry", item.permalink_slash))
         .map(|path| {
             format!(
                 r#"<div class="collection-url-preview"><span>Saved URL example</span><code>{}</code></div>"#,
@@ -681,7 +684,7 @@ fn permalink_form(item: &Collection, hidden: &str, themes: &[(String, String)]) 
         r#"<section class="card collection-settings-panel" aria-labelledby="permalinks-heading">
 <div class="collection-panel-heading"><span class="collection-panel-icon"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7 .5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg></span><div><h2 id="permalinks-heading">Permalinks</h2><p>Decide where your content lives.</p></div></div>
 <div class="collection-permalink-status" data-enabled="{enabled}"><span></span>Public pages <strong>{status}</strong></div>
-<form method="post" action="/ord-manage/content-types/{id}/permalink">{hidden}<div class="collection-form-field"><label for="permalink-pattern">URL pattern</label><input class="collection-code-input" id="permalink-pattern" name="permalink_pattern" value="{pattern}" maxlength="180" placeholder="{example}" aria-describedby="permalink-pattern-hint"><p class="field-hint" id="permalink-pattern-hint">End with <code>{{slug}}</code>, e.g. <code>{example}</code> — or just <code>/{{slug}}</code> for pages at the site root. Leave blank to disable public pages.</p></div>{preview}{theme_select}
+<form method="post" action="/ord-manage/content-types/{id}/permalink">{hidden}<div class="collection-form-field"><label for="permalink-pattern">URL pattern</label><input class="collection-code-input" id="permalink-pattern" name="permalink_pattern" value="{pattern}" maxlength="180" placeholder="{example}" aria-describedby="permalink-pattern-hint"><p class="field-hint" id="permalink-pattern-hint">End with <code>{{slug}}</code>, e.g. <code>{example}</code> — or just <code>/{{slug}}</code> for pages at the site root. Leave blank to disable public pages.</p></div><div class="collection-form-field"><label class="content-checkbox" for="permalink-slash"><input id="permalink-slash" type="checkbox" name="permalink_slash" value="1"{slash_checked}> Use trailing slashes in URLs</label><p class="field-hint">Entry URLs end with a slash, such as <code>/blog/post/</code>. Other versions redirect to the canonical URL.</p></div>{preview}{theme_select}
 <p class="collection-panel-note">Enabling public pages makes all Published entries public. Drafts stay private.</p>
 <details class="collection-permalink-help"><summary>Before changing URLs</summary><p>Changing the pattern changes all entry URLs. Old URLs do not redirect. Domain URLs require a unique workspace domain pointing to this app; public preview links work without DNS changes.</p></details>
 <button class="primary" type="submit">Save permalinks</button></form></section>"#
@@ -761,9 +764,10 @@ async fn save_permalink(
         }
     };
     let result = sqlx::query(&crate::db::sql(
-        "UPDATE content_types SET permalink_pattern = ?, theme = ? WHERE id = ? AND workspace_id = ?",
+        "UPDATE content_types SET permalink_pattern = ?, permalink_slash = ?, theme = ? WHERE id = ? AND workspace_id = ?",
     ))
     .bind((!pattern.is_empty()).then_some(pattern))
+    .bind(i32::from(!value(&values, "permalink_slash").is_empty()))
     .bind(theme)
     .bind(id)
     .bind(ctx.workspace_id)
@@ -1107,7 +1111,7 @@ async fn entries(
             .permalink_pattern
             .as_deref()
             .zip(row.get::<Option<&str>, _>("slug"))
-            .and_then(|(pattern, slug)| permalinks::entry_path(pattern, slug))
+            .and_then(|(pattern, slug)| permalinks::entry_url(pattern, slug, item.permalink_slash))
             .map(|path| {
                 format!(
                     "<code class=\"rounded bg-slate-50 px-2 py-0.5 align-middle text-sm font-normal text-slate-500 [overflow-wrap:anywhere]\">{}</code>",
@@ -1142,7 +1146,7 @@ async fn entries(
 <div class="min-w-0"><h2 class="mb-2 text-[clamp(23px,2.2vw,30px)] leading-tight tracking-tight" id="empty-entries-title">No entries yet. Plenty of possibilities.</h2>
 <p class="mb-5 text-base leading-relaxed text-slate-500">A quick thought, a big idea, or something worth sharing. Give your collection its first entry.</p>
 <a class="inline-flex items-center gap-2 rounded-md bg-brand px-4 py-3 text-base font-semibold text-white no-underline transition-colors hover:bg-brand-dark hover:text-white" href="/ord-manage/content-types/{id}/entries/new"><svg class="size-5" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add first entry</a>
-<span class="mt-3 block text-[13px] text-slate-500">Start with a draft. Publish when you're ready.</span></div></section>"##
+<span class="mt-3 block text-[13px] text-slate-500">New entries publish right away. Switch to Draft to keep one private.</span></div></section>"##
         );
     }
     let list = if has_entries {
@@ -1186,7 +1190,9 @@ fn entry_list_preview(item: &Collection, status: &str, slug: Option<&str>) -> St
     item.permalink_pattern
         .as_deref()
         .zip(slug)
-        .and_then(|(pattern, slug)| permalinks::preview_path(item.workspace_id, pattern, slug))
+        .and_then(|(pattern, slug)| {
+            permalinks::preview_path(item.workspace_id, pattern, slug, item.permalink_slash)
+        })
         .map(|path| format!(
             r#"<a class="inline-flex h-10 items-center gap-2 rounded-md border border-slate-200 px-3 text-sm font-semibold text-brand no-underline transition-colors hover:bg-brand/5 hover:text-brand-dark" href="{}" target="_blank" rel="noopener noreferrer"><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>Preview</a>"#,
             web::escape(&path)
@@ -1600,6 +1606,7 @@ fn serp_preview(
     values: &Values,
     site: (&str, &str, &str),
     pattern: Option<&str>,
+    slash: bool,
 ) -> String {
     let input_id = |suffix: &str| -> String {
         fields
@@ -1638,7 +1645,7 @@ fn serp_preview(
     let empty = if empty { " serp-empty" } else { "" };
     let path = pattern
         .map(|pattern| {
-            permalinks::entry_path(pattern, value(values, "slug"))
+            permalinks::entry_url(pattern, value(values, "slug"), slash)
                 .unwrap_or_else(|| pattern.to_owned())
         })
         .unwrap_or_else(|| "/".into());
@@ -1757,13 +1764,13 @@ fn entry_form(
         .permalink_pattern
         .as_deref()
         .map(|pattern| {
-            permalinks::entry_path(pattern, value(values, "slug"))
+            permalinks::entry_url(pattern, value(values, "slug"), item.permalink_slash)
                 .unwrap_or_else(|| pattern.to_owned())
         })
         .unwrap_or_else(|| "Not configured".into());
     let path = web::escape(&path);
     let path = if entry_id.is_some() && error.is_none() && value(values, "status") == "published" {
-        item.permalink_pattern.as_deref().and_then(|pattern| permalinks::preview_path(item.workspace_id, pattern, value(values, "slug")))
+        item.permalink_pattern.as_deref().and_then(|pattern| permalinks::preview_path(item.workspace_id, pattern, value(values, "slug"), item.permalink_slash))
             .map(|preview| format!(r#"<a class="entry-permalink-value" href="{preview}" target="_blank" rel="noopener noreferrer"><code>{path}</code></a>"#))
             .unwrap_or_else(|| format!(r#"<code class="entry-permalink-value">{path}</code>"#))
     } else {
@@ -1909,7 +1916,7 @@ fn entry_form(
             )
         };
         let preview = if has_preview("serp") {
-            serp_preview(&fields, values, site, item.permalink_pattern.as_deref())
+            serp_preview(&fields, values, site, item.permalink_pattern.as_deref(), item.permalink_slash)
         } else {
             String::new()
         };
@@ -2668,8 +2675,8 @@ pub(super) fn media_picker_dialog() -> &'static str {
 <header class="content-picker-heading"><div><p class="eyebrow">WORKSPACE MEDIA</p><h2 id="content-picker-heading">Choose from library</h2><p>Select a file to use in this field.</p></div><button type="button" data-content-picker-close aria-label="Close media library"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
 <div class="content-picker-search"><label class="sr-only" for="content-picker-search">Search media by file name</label><input id="content-picker-search" type="search" placeholder="Search by file name..." maxlength="100" data-content-picker-search></div>
 <p class="content-picker-status" data-content-picker-status role="status" aria-live="polite"></p><div class="content-picker-grid" data-content-picker-grid></div>
-<input type="file" accept=".png,.jpg,.jpeg,.webp,.gif" data-content-picker-replace hidden>
-<div class="content-picker-footer"><a href="/ord-manage/media" target="_blank" rel="noopener noreferrer">Manage media library</a><div><button class="secondary" type="button" data-content-picker-previous>Previous</button><span data-content-picker-page>Page 1</span><button class="secondary" type="button" data-content-picker-next>Next</button></div></div></dialog>"#
+<input type="file" data-content-picker-file hidden>
+<div class="content-picker-footer"><div><a href="/ord-manage/media" target="_blank" rel="noopener noreferrer">Manage media library</a><button class="secondary" type="button" data-content-picker-upload>Upload new</button></div><div><button class="secondary" type="button" data-content-picker-previous>Previous</button><span data-content-picker-page>Page 1</span><button class="secondary" type="button" data-content-picker-next>Next</button></div></div></dialog>"#
 }
 
 fn permalink_links(item: &Collection, values: &Values, saved: bool) -> String {
@@ -2680,7 +2687,7 @@ fn permalink_links(item: &Collection, values: &Values, saved: bool) -> String {
         );
     };
     let links = if saved && value(values, "status") == "published" {
-        permalinks::preview_path(item.workspace_id, pattern, value(values, "slug").trim())
+        permalinks::preview_path(item.workspace_id, pattern, value(values, "slug").trim(), item.permalink_slash)
             .map(|preview| format!(r#"<div class="content-actions"><a href="{preview}" target="_blank" rel="noopener noreferrer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg><span>Preview</span></a></div>"#))
             .unwrap_or_default()
     } else {
@@ -2815,7 +2822,8 @@ async fn new_entry(
 ) -> PageResult {
     let ctx = context(&state, &headers).await?;
     let item = load_collection(&state.pool, ctx.workspace_id, id).await?;
-    Ok(entry_page(&state, &headers, &ctx, &item, None, &Values::new(), None).await)
+    let values = Values::from([("status".into(), "published".into())]);
+    Ok(entry_page(&state, &headers, &ctx, &item, None, &values, None).await)
 }
 
 async fn edit_entry(
@@ -3774,6 +3782,7 @@ mod tests {
             id: 7,
             workspace_id: 2,
             permalink_pattern: None,
+            permalink_slash: false,
             name: "Fish & Chips".into(),
             slug: "fish-chips".into(),
             description: String::new(),
@@ -4075,6 +4084,7 @@ mod tests {
             id: 1,
             workspace_id: 7,
             permalink_pattern: Some("/post/{slug}".into()),
+            permalink_slash: false,
             name: "Posts".into(),
             slug: "posts".into(),
             description: String::new(),
@@ -4103,6 +4113,7 @@ mod tests {
             id: 1,
             workspace_id: 1,
             permalink_pattern: Some("/post/{slug}".into()),
+            permalink_slash: false,
             name: "Posts".into(),
             slug: "posts".into(),
             description: String::new(),
@@ -4150,6 +4161,7 @@ mod tests {
             id: 1,
             workspace_id: 1,
             permalink_pattern: None,
+            permalink_slash: false,
             name: "Posts".into(),
             slug: "posts".into(),
             description: String::new(),
@@ -4187,6 +4199,7 @@ mod tests {
             id: 1,
             workspace_id: 1,
             permalink_pattern: None,
+            permalink_slash: false,
             name: "Posts".into(),
             slug: "posts".into(),
             description: String::new(),
@@ -4235,6 +4248,7 @@ mod tests {
             id: 1,
             workspace_id: 1,
             permalink_pattern: None,
+            permalink_slash: false,
             name: malicious.into(),
             slug: "posts".into(),
             description: "".into(),

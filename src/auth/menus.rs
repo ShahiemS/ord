@@ -59,7 +59,7 @@ pub(super) fn routes() -> Router<AppState> {
 }
 
 async fn entry_links(pool: &MySqlPool, workspace_id: u64) -> HashMap<u64, String> {
-    sqlx::query(&crate::db::sql("SELECT e.id, e.slug, t.permalink_pattern FROM content_entries e JOIN content_types t ON t.id = e.content_type_id WHERE t.workspace_id = ? AND e.status = 'published'"))
+    sqlx::query(&crate::db::sql("SELECT e.id, e.slug, t.permalink_pattern, t.permalink_slash FROM content_entries e JOIN content_types t ON t.id = e.content_type_id WHERE t.workspace_id = ? AND e.status = 'published'"))
         .bind(workspace_id)
         .fetch_all(pool)
         .await
@@ -68,7 +68,10 @@ async fn entry_links(pool: &MySqlPool, workspace_id: u64) -> HashMap<u64, String
         .filter_map(|row| {
             let pattern = row.get::<Option<String>, _>("permalink_pattern")?;
             let slug = row.get::<Option<String>, _>("slug")?;
-            Some((row.get("id"), permalinks::entry_path(&pattern, &slug)?))
+            Some((
+                row.get("id"),
+                permalinks::entry_url(&pattern, &slug, row.get::<i32, _>("permalink_slash") != 0)?,
+            ))
         })
         .collect()
 }

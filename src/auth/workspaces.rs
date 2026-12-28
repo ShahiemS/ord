@@ -304,7 +304,7 @@ fn format_options(options: &[(&str, &str, &str)], selected: &str) -> String {
 }
 
 async fn homepage_options(pool: &MySqlPool, workspace_id: u64) -> Vec<(u64, String)> {
-    sqlx::query(&crate::db::sql("SELECT e.id, e.title, t.name AS collection, t.permalink_pattern, e.slug FROM content_entries e JOIN content_types t ON t.id = e.content_type_id WHERE t.workspace_id = ? AND e.status = 'published' ORDER BY t.name, e.title, e.id"))
+    sqlx::query(&crate::db::sql("SELECT e.id, e.title, t.name AS collection, t.permalink_pattern, t.permalink_slash, e.slug FROM content_entries e JOIN content_types t ON t.id = e.content_type_id WHERE t.workspace_id = ? AND e.status = 'published' ORDER BY t.name, e.title, e.id"))
         .bind(workspace_id)
         .fetch_all(pool)
         .await
@@ -314,7 +314,13 @@ async fn homepage_options(pool: &MySqlPool, workspace_id: u64) -> Vec<(u64, Stri
             let path = row
                 .get::<Option<&str>, _>("permalink_pattern")
                 .zip(row.get::<Option<&str>, _>("slug"))
-                .and_then(|(pattern, slug)| permalinks::entry_path(pattern, slug));
+                .and_then(|(pattern, slug)| {
+                    permalinks::entry_url(
+                        pattern,
+                        slug,
+                        row.get::<i32, _>("permalink_slash") != 0,
+                    )
+                });
             let label = format!(
                 "{} — {}{}",
                 row.get::<&str, _>("collection"),
