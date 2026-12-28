@@ -1,0 +1,29 @@
+[plugin]
+id = "ord-forms"
+name = "Forms"
+description = "Build custom forms, receive notifications, and manage private submissions."
+version = "1.0.0"
+author = "Ord"
+min_ord_version = "0.1.25"
+ord_version = ">=0.1.25, <0.2.0"
+entrypoint = "ord:forms"
+
+[[nav]]
+label = "Forms"
+url = "/ord-manage/forms"
+
+[[nav.children]]
+label = "All Forms"
+url = "/ord-manage/forms"
+
+[[nav.children]]
+label = "Add Form"
+url = "/ord-manage/forms/new"
+
+[[nav.children]]
+label = "Submissions"
+url = "/ord-manage/forms/submissions"
+
+[[nav.children]]
+label = "Settings"
+url = "/ord-manage/plugins/ord-forms/settings"

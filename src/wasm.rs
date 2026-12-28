@@ -193,6 +193,25 @@ mod tests {
     }
 
     #[test]
+    fn consent_plugin_renders_with_the_host_fuel_limit() {
+        let plugin =
+            load(Path::new("plugins/ord-consent/plugin.wasm")).expect("Ord Consent should compile");
+        assert!(plugin.has_hook("theme.footer"));
+        let output = plugin
+            .call("theme.footer", r#"{"settings":{},"data":{}}"#)
+            .expect("theme.footer should not trap");
+        let output: Value = serde_json::from_str(&output).unwrap();
+        assert!(output["html"].as_str().unwrap().contains("ordc-banner"));
+        assert_eq!(
+            plugin.call(
+                "theme.footer",
+                r#"{"settings":{"banner_enabled":"false"},"data":{}}"#
+            ),
+            Some(String::new())
+        );
+    }
+
+    #[test]
     fn example_plugin_smoke() {
         let path = Path::new("plugins/ord-seo/plugin.wasm");
         if !path.exists() {

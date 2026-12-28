@@ -331,6 +331,7 @@ pub(super) fn host(headers: &HeaderMap, uri: &Uri) -> Option<String> {
 
 pub(super) const RESERVED_ROOT_SLUGS: &[&str] = &[
     "ord-manage",
+    "ord-forms",
     "plugins",
     "health",
     "dashboard",
@@ -1308,7 +1309,7 @@ async fn public_entry(
         Some(bar) => inject_admin_bar(&page, &bar),
         None => page,
     };
-    Html(page).into_response()
+    super::plugins::forms::embed(pool, workspace_id, headers, base_url.starts_with("https://"), page).await
 }
 
 async fn admin_bar(

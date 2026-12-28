@@ -191,6 +191,7 @@ pub async fn router(
         hashing: Arc::new(Semaphore::new(4)),
         attempts: Arc::new(Mutex::new(HashMap::new())),
     };
+    plugins::forms::start_cleanup(state.pool.clone());
     let credentials = Router::new()
         .route("/ord-manage/auth/register", post(register))
         .route("/ord-manage/auth/login", post(login))

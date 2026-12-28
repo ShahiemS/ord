@@ -7,6 +7,7 @@ edition = "2024"
 ammonia = "=4.2.7"
 argon2 = "=0.5.3"
 axum = { version = "0.8.9", features = ["multipart"] }
+base64 = "=0.22.1"
 chrono = { version = "=0.4.46", default-features = false, features = ["std"] }
 chrono-tz = { version = "=0.10.4", default-features = false, features = ["std"] }
 dotenvy = "0.15.7"

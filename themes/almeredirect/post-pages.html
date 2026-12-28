@@ -53,7 +53,7 @@
           <h2 id="nieuws" class="section-title">Nieuws uit Almere</h2>
           <p class="mt-2 text-[15px] text-body">Lokale updates, nieuwe ondernemers en evenementen in de stad.</p>
         </div>
-        <a href="/posts" class="text-link">Al het nieuws <img src="/themes/almeredirect/assets/icons/ArrowRight02Icon.svg" class="icon" alt="" aria-hidden="true"></a>
+        <a href="/nieuws/" class="text-link">Al het nieuws <img src="/themes/almeredirect/assets/icons/ArrowRight02Icon.svg" class="icon" alt="" aria-hidden="true"></a>
       </div>
       <div class="grid gap-4 md:grid-cols-3 lg:gap-5">
         {{#each collection:posts where:!gesponsord limit:1}}<article class="group overflow-hidden rounded-lg border {{#if gesponsord}}border-[#f2e7c7] bg-[#fffaf0]{{else}}{{#if afbeelding}}border-line{{else}}border-line bg-mint/50{{/if}}{{/if}} transition hover:border-teal">

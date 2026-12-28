@@ -13,7 +13,7 @@
   <nav class="ad-crumbs flex min-h-[56px] flex-wrap items-center gap-2.5 text-[13px] text-muted sm:text-sm" aria-label="Broodkruimelnavigatie">
     <a href="/" class="btn-plain text-[13px] sm:text-sm"><img src="/themes/almeredirect/assets/icons/Home01Icon.svg" class="icon" alt="" aria-hidden="true"> Home</a>
     <img src="/themes/almeredirect/assets/icons/ArrowRight01Icon.svg" class="icon" alt="" aria-hidden="true">
-    <a href="/posts" class="btn-plain text-[13px] sm:text-sm">Nieuws</a>
+    <a href="/nieuws/" class="btn-plain text-[13px] sm:text-sm">Nieuws</a>
     <img src="/themes/almeredirect/assets/icons/ArrowRight01Icon.svg" class="icon" alt="" aria-hidden="true">
     <span aria-current="page" class="min-w-0 max-w-full truncate font-bold text-petrol">{{title}}</span>
   </nav>
@@ -34,7 +34,7 @@
         <h2 class="card-title">Aanbevolen artikelen</h2>
         <div class="mt-5 grid gap-3">
           {{#each entries}}<a href="{{url}}" class="group flex gap-3 rounded-md p-2 -m-2 transition hover:bg-surface">{{#if afbeelding}}<img src="{{field:afbeelding}}" loading="lazy" decoding="async" class="size-16 shrink-0 rounded-md bg-mint/50 object-cover" alt="{{title}}">{{else}}<div class="flex size-16 shrink-0 items-center justify-center rounded-md bg-mint/50"><img src="/themes/almeredirect/assets/mark.svg" class="size-8" alt="" aria-hidden="true"></div>{{/if}}<span class="min-w-0"><span class="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wide text-teal"><img src="/themes/almeredirect/assets/icons/NewsIcon.svg" class="icon size-3.5" alt="" aria-hidden="true">Nieuws</span><h3 class="mt-1.5 text-sm font-bold leading-snug text-ink group-hover:text-teal">{{title}}</h3></span></a>{{/each}}
-          <a href="/posts" class="group flex gap-3 rounded-md p-2 -m-2 transition hover:bg-surface"><div class="flex size-16 shrink-0 items-center justify-center rounded-md bg-mint/50"><img src="/themes/almeredirect/assets/mark.svg" class="size-8" alt="AlmereDirect"></div><span class="min-w-0"><span class="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wide text-teal"><img src="/themes/almeredirect/assets/icons/NewsIcon.svg" class="icon size-3.5" alt="" aria-hidden="true">AlmereDirect</span><h3 class="mt-1.5 text-sm font-bold leading-snug text-ink group-hover:text-teal">Terug naar alle nieuwsberichten</h3></span></a>
+          <a href="/nieuws/" class="group flex gap-3 rounded-md p-2 -m-2 transition hover:bg-surface"><div class="flex size-16 shrink-0 items-center justify-center rounded-md bg-mint/50"><img src="/themes/almeredirect/assets/mark.svg" class="size-8" alt="AlmereDirect"></div><span class="min-w-0"><span class="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wide text-teal"><img src="/themes/almeredirect/assets/icons/NewsIcon.svg" class="icon size-3.5" alt="" aria-hidden="true">AlmereDirect</span><h3 class="mt-1.5 text-sm font-bold leading-snug text-ink group-hover:text-teal">Terug naar alle nieuwsberichten</h3></span></a>
         </div>
       </div>
       <div class="rounded-lg border border-line bg-white p-5">

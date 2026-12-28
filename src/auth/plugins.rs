@@ -19,6 +19,8 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc};
 mod ai;
 #[path = "business_importer.rs"]
 mod business_importer;
+#[path = "forms.rs"]
+pub(super) mod forms;
 
 const MAX_UPLOAD: usize = 8 * 1024 * 1024;
 const MAX_FILE: u64 = 2 * 1024 * 1024;
@@ -110,6 +112,8 @@ struct FieldDecl {
     #[serde(default = "text_kind")]
     kind: String,
     #[serde(default)]
+    default: String,
+    #[serde(default)]
     hint: String,
     #[serde(default)]
     section: String,
@@ -121,6 +125,12 @@ struct FieldDecl {
     group: String,
     #[serde(default)]
     group_hint: String,
+}
+
+impl FieldDecl {
+    fn setting_value<'a>(&'a self, saved: &'a HashMap<String, String>) -> &'a str {
+        saved.get(&self.key).map_or(&self.default, String::as_str)
+    }
 }
 
 fn text_kind() -> String {
@@ -144,11 +154,12 @@ pub(super) struct Plugin {
     editor_assets: Vec<String>,
     native_ai: bool,
     native_importer: bool,
+    native_forms: bool,
 }
 
 impl Plugin {
     fn ready(&self) -> bool {
-        self.wasm.is_some() || self.native_ai || self.native_importer
+        self.wasm.is_some() || self.native_ai || self.native_importer || self.native_forms
     }
 }
 
@@ -223,7 +234,8 @@ fn load_plugin(path: &std::path::Path) -> Option<Plugin> {
     let native_ai = manifest.plugin.id == "ord-ai" && manifest.plugin.entrypoint == "ord:ai";
     let native_importer = manifest.plugin.id == "business-importer"
         && manifest.plugin.entrypoint == "ord:business-importer";
-    let wasm = if native_ai || native_importer {
+    let native_forms = manifest.plugin.id == "ord-forms" && manifest.plugin.entrypoint == "ord:forms";
+    let wasm = if native_ai || native_importer || native_forms {
         None
     } else {
         crate::wasm::load(&path.join(&manifest.plugin.entrypoint))
@@ -268,6 +280,7 @@ fn load_plugin(path: &std::path::Path) -> Option<Plugin> {
         editor_assets: manifest.plugin.editor_assets,
         native_ai,
         native_importer,
+        native_forms,
     })
 }
 
@@ -307,6 +320,7 @@ pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
     .execute(pool)
     .await?;
     business_importer::initialize(pool).await?;
+    forms::initialize(pool).await?;
     super::not_found::initialize(pool).await?;
     Ok(())
 }
@@ -1149,6 +1163,9 @@ async fn settings(
     if plugin.native_ai {
         return ai::settings_page(&state, &ctx, &query).await;
     }
+    if plugin.native_forms {
+        return forms::settings_page(&state, &ctx).await;
+    }
     let saved: HashMap<String, String> = states(&state.pool, ctx.workspace_id)
         .await
         .ok()
@@ -1265,7 +1282,7 @@ async fn settings(
                 web::escape(closes.trim()),
             );
         }
-        let value = saved.get(&field.key).map_or("", String::as_str);
+        let value = field.setting_value(&saved);
         format!(
             "{}{}",
             content::field_input(
@@ -1433,6 +1450,9 @@ async fn save_settings(
     if plugin.native_ai {
         return ai::save_settings(&state, &headers, &ctx, &values).await;
     }
+    if plugin.native_forms {
+        return forms::save_settings(&state, &headers, &ctx, &values).await;
+    }
     let collections = if plugin
         .settings_fields
         .iter()
@@ -1484,6 +1504,14 @@ async fn save_settings(
             {
                 settings.insert(field.key.clone(), serde_json::Value::String(input.clone()));
             }
+            continue;
+        }
+        if field.kind == "boolean" {
+            let input = values.get(&field.key).map_or("", String::as_str);
+            settings.insert(
+                field.key.clone(),
+                serde_json::Value::String(content::field_stored_value("boolean", input, &[])),
+            );
             continue;
         }
         if let Some(input) = values.get(&field.key)
@@ -1569,6 +1597,7 @@ pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .merge(ai::routes())
         .merge(business_importer::routes())
+        .merge(forms::routes())
         .route("/ord-manage/plugins", get(list))
         .route(
             "/ord-manage/plugins/install",
@@ -1591,6 +1620,35 @@ pub(super) fn routes() -> Router<AppState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn consent_settings_defaults_match_the_banner_and_preserve_explicit_choices() {
+        let plugin = load_plugin(std::path::Path::new("plugins/ord-consent")).expect("Ord Consent");
+        for key in ["banner_enabled", "reopen_enabled"] {
+            let field = plugin
+                .settings_fields
+                .iter()
+                .find(|field| field.key == key)
+                .unwrap();
+            let mut saved = HashMap::new();
+            let input = |saved: &HashMap<String, String>| {
+                content::field_input(
+                    &field.key,
+                    &field.label,
+                    &field.kind,
+                    field.setting_value(saved),
+                    false,
+                    &[],
+                    &[],
+                )
+            };
+            assert!(input(&saved).contains(" checked"));
+            saved.insert(key.to_owned(), "false".to_owned());
+            assert!(!input(&saved).contains(" checked"));
+            saved.insert(key.to_owned(), "true".to_owned());
+            assert!(input(&saved).contains(" checked"));
+        }
+    }
 
     #[test]
     fn bundled_seo_plugin_loads_and_registers_hooks() {

@@ -1,0 +1,15 @@
+/* Structure only: typography, colors, inputs and buttons belong to the theme. */
+.ord-form-fields { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1em; }
+.ord-form-field { min-width: 0; grid-column: span 4; }
+.ord-form-width-25 { grid-column: span 1; }
+.ord-form-width-50 { grid-column: span 2; }
+.ord-form-field > label:not(.ord-form-choice) { display: block; }
+.ord-form-field > input:not([type="checkbox"]):not([type="radio"]),
+.ord-form-field > select, .ord-form-field > textarea { width: 100%; box-sizing: border-box; }
+.ord-form-choice { display: flex; align-items: baseline; gap: .5em; }
+.ord-form-help, .ord-form-error { margin-block: .4em; }
+.ord-form-honeypot[hidden] { display: none !important; }
+.ord-form-submit { margin-block-start: 1em; }
+.ord-form-status:empty { display: none; }
+.ord-form [aria-invalid="true"] { outline: 2px solid currentColor; outline-offset: 2px; }
+@media (max-width: 600px) { .ord-form-field { grid-column: span 4; } }

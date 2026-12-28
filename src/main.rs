@@ -1,6 +1,7 @@
 mod auth;
 mod db;
 mod install;
+mod mail;
 mod updates;
 mod wasm;
 

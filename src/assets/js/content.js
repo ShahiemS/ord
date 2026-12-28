@@ -376,6 +376,12 @@
     root.querySelectorAll('template[data-block-template]').forEach((template) => {
       templates[template.dataset.blockTemplate] = template;
     });
+    const formOptions = document.querySelector('template[data-ord-form-options]');
+    if (formOptions && templates.form) {
+      templates.form.content.querySelector('[data-block-field="form_id"]')
+        .replaceChildren(formOptions.content.cloneNode(true));
+      root.querySelector('[data-blocks-add="form"]').hidden = false;
+    }
 
     const readFields = (scope, attr) => {
       const data = {};
@@ -572,6 +578,12 @@
       const template = templates[type];
       if (!template) return;
       const block = template.content.firstElementChild.cloneNode(true);
+      if (type === 'form' && values.form_id) {
+        const select = block.querySelector('[data-block-field="form_id"]');
+        if (![...select.options].some(option => option.value === values.form_id)) {
+          select.add(new Option(`Unavailable form #${values.form_id}`, values.form_id));
+        }
+      }
       const repeaters = {};
       block.querySelectorAll('[data-block-repeater]').forEach((repeater) => {
         repeaters[repeater.dataset.blockRepeater] = bindRepeater(repeater);

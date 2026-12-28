@@ -574,7 +574,9 @@ fn fill(
             }
             continue;
         }
-        if let Some(key) = token.strip_prefix("field:") {
+        if let Some(id) = token.strip_prefix("form:") {
+            output.push_str(&super::plugins::forms::placeholder(id));
+        } else if let Some(key) = token.strip_prefix("field:") {
             let value = fields.get(key).map_or("", String::as_str);
             if html_fields.contains(key) {
                 output.push_str(value);
@@ -718,6 +720,12 @@ fn fill_block(
             }
             continue;
         }
+        if let Some(id) = token.strip_prefix("form:") {
+            let id = block.get(id).and_then(|v| v.as_str()).unwrap_or(id);
+            output.push_str(&super::plugins::forms::placeholder(id));
+            rest = after;
+            continue;
+        }
         let (key, raw) = match token.split_once(':') {
             Some((key, "raw")) => (key.trim(), true),
             _ => (token, token == "html"),
@@ -810,6 +818,7 @@ fn default_block(block: &serde_json::Map<String, serde_json::Value>) -> String {
             )
         }
         "divider" => "<hr>".into(),
+        "form" => super::plugins::forms::placeholder(text("form_id")),
         _ => String::new(),
     }
 }
@@ -1745,6 +1754,21 @@ mod tests {
     }
 
     #[test]
+    fn form_helpers_and_form_blocks_share_workspace_resolved_markers() {
+        let (menus, site, site_html, plugins) = empty_block_scope();
+        let scope = BlockScope {
+            entries: &[], menus: &menus, site: &site, site_html: &site_html, plugins: &plugins,
+        };
+        let data = r#"[{"type":"form","form_id":"12"}]"#;
+        assert_eq!(render_blocks(data, &HashMap::new(), &scope), "<!--ord-form:12-->");
+        let templates = HashMap::from([("form".into(), "<section>{{form:form_id}}</section>".into())]);
+        assert_eq!(render_blocks(data, &templates, &scope), "<section><!--ord-form:12--></section>");
+        let html = fill("{{form:12}}{{form:not-an-id}}", &Values::new(), &Values::new(),
+            &Default::default(), &[], &menus, &site, &site_html, &plugins);
+        assert_eq!(html, "<!--ord-form:12-->");
+    }
+
+    #[test]
     fn block_partials_support_if_else_conditionals() {
         let (menus, site, site_html, plugins) = empty_block_scope();
         let scope = BlockScope {
@@ -1786,7 +1810,7 @@ mod tests {
             Entry {
                 vars: Values::from([
                     ("title".into(), "Eerste".into()),
-                    ("url".into(), "/posts/eerste".into()),
+                    ("url".into(), "/nieuws/eerste".into()),
                 ]),
                 fields: Values::from([("bron".into(), "1Almere".into())]),
                 collection: Some(query.clone()),
@@ -1794,7 +1818,7 @@ mod tests {
             Entry {
                 vars: Values::from([
                     ("title".into(), "Tweede".into()),
-                    ("url".into(), "/posts/tweede".into()),
+                    ("url".into(), "/nieuws/tweede".into()),
                 ]),
                 fields: Values::new(),
                 collection: Some(query),
@@ -1817,8 +1841,8 @@ mod tests {
             "{{#each collection:posts limit:2}}<a href=\"{{url}}\">{{title}} — {{field:bron}}{{#if gesponsord}} (ad){{/if}}</a>{{/each}}".into(),
         )]);
         let html = render_blocks(r#"[{"type":"nieuws","heading":"x"}]"#, &templates, &scope);
-        assert!(html.contains(r#"<a href="/posts/eerste">Eerste — 1Almere</a>"#));
-        assert!(html.contains(r#"<a href="/posts/tweede">Tweede — </a>"#));
+        assert!(html.contains(r#"<a href="/nieuws/eerste">Eerste — 1Almere</a>"#));
+        assert!(html.contains(r#"<a href="/nieuws/tweede">Tweede — </a>"#));
         assert!(!html.contains("Sibling"));
     }
 

@@ -2063,7 +2063,7 @@ fn rich_editor(hidden_input: &str, labelledby: &str) -> String {
 /// `<template>` markup for each `blocks` field block type. Inner inputs never
 /// carry a `name`, so only the serialized JSON hidden input reaches the server.
 fn block_add_buttons(defs: &[BlockDef]) -> String {
-    let mut html = String::new();
+    let mut html = String::from(r#"<button type="button" class="content-blocks-menu-item" role="menuitem" data-blocks-add="form" hidden>Form</button>"#);
     if defs.is_empty() {
         for (slug, label) in [
             ("text", "Text"),
@@ -2169,6 +2169,11 @@ fn block_templates(text_editor: &str, defs: &[BlockDef]) -> String {
         "Divider",
         r#"<hr class="content-block-divider">"#,
     ));
+    html.push_str(&block(
+        "form",
+        "Form",
+        r#"<label class="content-sub-label">Choose a form<select class="site-select" data-block-field="form_id"><option value="">Choose a form</option></select></label><p class="field-hint">Only published forms appear on your website and accept submissions.</p>"#,
+    ));
     for def in defs {
         let mut body = String::new();
         for field in &def.fields {
@@ -2179,7 +2184,7 @@ fn block_templates(text_editor: &str, defs: &[BlockDef]) -> String {
     html
 }
 
-const BUILTIN_BLOCKS: &[&str] = &["text", "heading", "image", "quote", "button", "divider"];
+const BUILTIN_BLOCKS: &[&str] = &["text", "heading", "image", "quote", "button", "divider", "form"];
 const SUB_KINDS: &[&str] = &[
     "text",
     "long_text",
@@ -2516,6 +2521,8 @@ fn valid_block(block: &serde_json::Map<String, serde_json::Value>, defs: &[Block
                 && block_str(block, "url").is_none_or(valid_url)
         }
         "divider" => keys_ok(&["type"]),
+        "form" => keys_ok(&["type", "form_id"])
+            && block_str(block, "form_id").is_some_and(|id| id.parse::<u64>().is_ok_and(|id| id > 0)),
         custom => defs
             .iter()
             .find(|def| def.slug == custom)
@@ -2620,6 +2627,7 @@ fn stored_blocks(input: &str, defs: &[BlockDef]) -> String {
                     out.insert("url".into(), text("url").into());
                 }
                 "divider" => {}
+                "form" => { out.insert("form_id".into(), text("form_id").into()); }
                 custom => {
                     let def = defs.iter().find(|def| def.slug == custom)?;
                     for field in &def.fields {
@@ -2788,7 +2796,7 @@ async fn entry_page(
     } else {
         Vec::new()
     };
-    let body = entry_form(
+    let mut body = entry_form(
         item,
         &definitions,
         values,
@@ -2799,6 +2807,9 @@ async fn entry_page(
         &media,
         (&ctx.site_title, &ctx.domain, &favicon_url(&ctx)),
     );
+    if definitions.iter().any(|field| field.kind == "blocks") {
+        body.push_str(&super::plugins::forms::selector(&state.pool, ctx.workspace_id).await);
+    }
     page(
         state,
         headers,
@@ -3865,6 +3876,21 @@ mod tests {
             validate_entry(&[required_blocks], &values("[]"), None).is_err(),
             "required blocks reject an empty list"
         );
+    }
+
+    #[test]
+    fn form_blocks_preserve_selected_ids_without_accepting_extra_data() {
+        let input = r#"[{"type":"form","form_id":"42"}]"#;
+        assert!(valid_blocks(input, &[]));
+        let saved: serde_json::Value = serde_json::from_str(&stored_blocks(input, &[])).unwrap();
+        assert_eq!(saved[0]["form_id"], "42");
+        for invalid in [
+            r#"[{"type":"form","form_id":"0"}]"#,
+            r#"[{"type":"form","form_id":"<script>"}]"#,
+            r#"[{"type":"form","form_id":"42","workspace_id":"7"}]"#,
+        ] {
+            assert!(!valid_blocks(invalid, &[]));
+        }
     }
 
     #[test]
