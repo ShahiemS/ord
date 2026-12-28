@@ -1,0 +1,115 @@
+[plugin]
+id = "ord-consent"
+name = "Ord Consent"
+description = "Cookie consent banner with functional, analytics and marketing categories."
+version = "1.0.0"
+author = "Ord"
+min_ord_version = "0.1.0"
+ord_version = ">=0.1.4, <0.2.0"
+entrypoint = "plugin.wasm"
+
+[[nav]]
+label = "Ord Consent"
+url = "/ord-manage/plugins/ord-consent/settings"
+
+[[settings.fields]]
+key = "banner_enabled"
+label = "Show cookie banner"
+kind = "boolean"
+section = "Banner"
+category = "Consent"
+group = "Banner"
+group_hint = "The banner appears on every public page until the visitor saves a choice."
+hint = "Uncheck to keep consent choices stored but stop showing the banner."
+
+[[settings.fields]]
+key = "banner_title"
+label = "Title"
+kind = "text"
+section = "Banner"
+group = "Banner"
+hint = "Defaults to \"Wij gebruiken cookies\"."
+
+[[settings.fields]]
+key = "banner_text"
+label = "Intro text"
+kind = "long_text"
+section = "Banner"
+group = "Banner"
+hint = "Shown under the title on the Cookies tab."
+
+[[settings.fields]]
+key = "uitleg_text"
+label = "Uitleg tab text"
+kind = "long_text"
+section = "Banner"
+group = "Tabs"
+group_hint = "Content for the second and third tab of the banner."
+
+[[settings.fields]]
+key = "about_text"
+label = "Over cookies tab text"
+kind = "long_text"
+section = "Banner"
+group = "Tabs"
+
+[[settings.fields]]
+key = "privacy_url"
+label = "Privacy policy URL"
+kind = "url"
+section = "Banner"
+group = "Links"
+group_hint = "Optional link shown under the category toggles."
+hint = "Leave empty to hide the link."
+
+[[settings.fields]]
+key = "privacy_label"
+label = "Privacy link label"
+kind = "text"
+section = "Banner"
+group = "Links"
+hint = "Defaults to \"Privacybeleid\"."
+
+[[settings.fields]]
+key = "accent_color"
+label = "Accent color"
+kind = "text"
+section = "Banner"
+group = "Appearance"
+group_hint = "Color used for toggles, tabs, buttons and links."
+hint = "Hex color, e.g. #17a398."
+
+[[settings.fields]]
+key = "analytics_cookie"
+label = "Analytics cookie"
+kind = "text"
+section = "Cookies"
+category = "Consent"
+group = "Consent cookies"
+group_hint = "First-party cookie names that store each category's choice (1 or 0). Other plugins — such as Ord SEO's gated Google Analytics — read these names."
+hint = "Defaults to ord_analytics_consent. Letters, digits, - _ . only."
+
+[[settings.fields]]
+key = "marketing_cookie"
+label = "Marketing cookie"
+kind = "text"
+section = "Cookies"
+group = "Consent cookies"
+hint = "Defaults to ord_marketing_consent."
+
+[[settings.fields]]
+key = "expiry_days"
+label = "Consent expiry (days)"
+kind = "number"
+section = "Cookies"
+group = "Consent cookies"
+hint = "How long a saved choice is remembered, 1–3650 days. Defaults to 365."
+
+[[settings.fields]]
+key = "reopen_enabled"
+label = "Show reopen button"
+kind = "boolean"
+section = "Cookies"
+group = "Reopen"
+group_hint = "A small floating Cookies button lets visitors change their choice after saving."
+hint = "Visitors can also call window.ordConsent.open() from a theme link."
