@@ -263,6 +263,41 @@ async fn mysql_forms_persistence_isolation_replay_retention_and_export() {
     let mut form = definition();
     form.id = admin::persist(&pool, a.workspace, &form).await.unwrap();
     let path = format!("/ord-forms/{}/{}", a.workspace, form.id);
+    let embedded = embed(
+        &pool,
+        a.workspace,
+        &HeaderMap::new(),
+        false,
+        format!(
+            "<html><head></head><body><!--ord-form:{0}--><!--ord-form:{0}--></body></html>",
+            form.id
+        ),
+        Some("127.0.0.1:9000".parse().unwrap()),
+    )
+    .await;
+    assert!(
+        embedded.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .contains("HttpOnly")
+    );
+    let embedded = body(embedded).await;
+    assert_eq!(embedded.matches("data-ord-form aria-label").count(), 2);
+    assert!(embedded.contains("/assets/forms.js") && embedded.contains("/assets/forms.css"));
+    let first = value(&embedded, "_token");
+    let tail = embedded.split_once(&first).unwrap().1;
+    assert!(!tail.contains(&format!("name=\"_token\" value=\"{first}\"")));
+    let other_workspace = embed(
+        &pool,
+        b.workspace,
+        &HeaderMap::new(),
+        false,
+        format!("<main><!--ord-form:{}--></main>", form.id),
+        Some("127.0.0.1:9000".parse().unwrap()),
+    )
+    .await;
+    assert!(!other_workspace.headers().contains_key(header::SET_COOKIE));
+    assert_eq!(body(other_workspace).await, "<main></main>");
 
     // Ownership is checked independently from the active workspace in posted input.
     let response = app

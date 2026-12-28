@@ -1,13 +1,13 @@
 use super::{AppState, web, workspaces};
 use axum::{
-    Router,
-    extract::{Path, State},
+    Extension, Router,
+    extract::{ConnectInfo, Path, State},
     http::{HeaderMap, Uri, header, uri::Authority},
     response::{Html, IntoResponse, Redirect, Response},
     routing::get,
 };
 use sqlx::{MySql, MySqlConnection, MySqlPool, QueryBuilder, Row};
-use std::collections::HashMap;
+use std::{collections::HashMap, net::SocketAddr};
 
 pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
     for (table, column, statement) in [
@@ -367,6 +367,7 @@ pub(super) async fn public_by_domain(
     State(state): State<AppState>,
     headers: HeaderMap,
     uri: Uri,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
 ) -> Response {
     if let Some(segment) = uri.path().split('/').nth(1)
         && LEGACY_ADMIN_SEGMENTS.contains(&segment)
@@ -437,6 +438,7 @@ pub(super) async fn public_by_domain(
         &headers,
         &base_url(&state, &headers),
         &uri,
+        peer.map(|Extension(ConnectInfo(peer))| peer),
     )
     .await
 }
@@ -605,6 +607,7 @@ pub(super) async fn public_home(
     state: &AppState,
     headers: &HeaderMap,
     uri: &Uri,
+    peer: Option<SocketAddr>,
 ) -> Option<Response> {
     let domain = host(headers, uri)?;
     let sites = sqlx::query(&crate::db::sql(
@@ -623,6 +626,7 @@ pub(super) async fn public_home(
                 headers,
                 &base_url(&state, headers),
                 uri,
+                peer,
             )
             .await
         }
@@ -636,6 +640,7 @@ async fn preview_home(
     headers: HeaderMap,
     Path(workspace_id): Path<u64>,
     uri: Uri,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
 ) -> Response {
     public_entry(
         &state.pool,
@@ -644,6 +649,7 @@ async fn preview_home(
         &headers,
         &base_url(&state, &headers),
         &uri,
+        peer.map(|Extension(ConnectInfo(peer))| peer),
     )
     .await
 }
@@ -653,6 +659,7 @@ async fn public_preview(
     Path((workspace_id, path)): Path<(u64, String)>,
     headers: HeaderMap,
     uri: Uri,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
 ) -> Response {
     if uri.path().contains('%') {
         return themed_not_found(
@@ -679,6 +686,7 @@ async fn public_preview(
         &headers,
         &base_url(&state, &headers),
         &uri,
+        peer.map(|Extension(ConnectInfo(peer))| peer),
     )
     .await
 }
@@ -912,6 +920,7 @@ fn collection_query<'a>(
     query
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn public_entry(
     pool: &MySqlPool,
     workspace_id: u64,
@@ -919,6 +928,7 @@ async fn public_entry(
     headers: &HeaderMap,
     base_url: &str,
     uri: &Uri,
+    peer: Option<SocketAddr>,
 ) -> Response {
     let (row, pattern) = if path == "/" {
         let homepage: Option<u64> = match sqlx::query_scalar(&crate::db::sql(
@@ -1309,7 +1319,15 @@ async fn public_entry(
         Some(bar) => inject_admin_bar(&page, &bar),
         None => page,
     };
-    super::plugins::forms::embed(pool, workspace_id, headers, base_url.starts_with("https://"), page).await
+    super::plugins::forms::embed(
+        pool,
+        workspace_id,
+        headers,
+        base_url.starts_with("https://"),
+        page,
+        peer,
+    )
+    .await
 }
 
 async fn admin_bar(

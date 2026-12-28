@@ -13,7 +13,7 @@ mod workspaces;
 
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{ConnectInfo, DefaultBodyLimit, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
     middleware::{self, Next},
@@ -238,8 +238,11 @@ async fn site_or_admin_home(
     State(state): State<AppState>,
     headers: HeaderMap,
     uri: Uri,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
 ) -> Response {
-    if let Some(response) = permalinks::public_home(&state, &headers, &uri).await {
+    if let Some(response) = permalinks::public_home(
+        &state, &headers, &uri, peer.map(|Extension(ConnectInfo(peer))| peer),
+    ).await {
         return response;
     }
     Redirect::to("/ord-manage/").into_response()

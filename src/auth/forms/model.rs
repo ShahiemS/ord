@@ -214,7 +214,10 @@ impl FormDefinition {
         let mut names = HashSet::new();
         for field in &self.fields {
             if field.id.len() != 32
-                || !field.id.bytes().all(|c| c.is_ascii_hexdigit())
+                || !field
+                    .id
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
                 || !ids.insert(&field.id)
                 || !valid_name(&field.name)
                 || !names.insert(&field.name)
@@ -329,12 +332,14 @@ impl FormDefinition {
         {
             return err("Confirmation requires a required email field, a subject, and a body.");
         }
-        for template in [
-            &s.subject,
-            &s.email_body,
-            &s.confirmation_subject,
-            &s.confirmation_body,
-        ] {
+        let mut templates = Vec::new();
+        if s.notify {
+            templates.extend([&s.subject, &s.email_body]);
+        }
+        if s.confirmation {
+            templates.extend([&s.confirmation_subject, &s.confirmation_body]);
+        }
+        for template in templates {
             validate_template(template, &self.fields)?;
         }
         Ok(())

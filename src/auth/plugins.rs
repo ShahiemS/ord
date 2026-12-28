@@ -234,7 +234,8 @@ fn load_plugin(path: &std::path::Path) -> Option<Plugin> {
     let native_ai = manifest.plugin.id == "ord-ai" && manifest.plugin.entrypoint == "ord:ai";
     let native_importer = manifest.plugin.id == "business-importer"
         && manifest.plugin.entrypoint == "ord:business-importer";
-    let native_forms = manifest.plugin.id == "ord-forms" && manifest.plugin.entrypoint == "ord:forms";
+    let native_forms =
+        manifest.plugin.id == "ord-forms" && manifest.plugin.entrypoint == "ord:forms";
     let wasm = if native_ai || native_importer || native_forms {
         None
     } else {

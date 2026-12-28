@@ -207,8 +207,9 @@ pub(in crate::auth) async fn embed(
     headers: &HeaderMap,
     secure: bool,
     page: String,
+    peer: Option<SocketAddr>,
 ) -> Response {
-    public::embed(pool, workspace, headers, secure, page).await
+    public::embed(pool, workspace, headers, secure, page, peer).await
 }
 
 pub(in crate::auth) async fn selector(pool: &MySqlPool, workspace: u64) -> String {

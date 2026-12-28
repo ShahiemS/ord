@@ -18,6 +18,7 @@
     const status = form.querySelector('[data-form-builder-status]');
     const save = form.querySelector('[data-form-save]');
     const count = form.querySelector('[data-form-count]');
+    form.querySelector('[name="name"]').required = true;
     let initial;
     try {
       initial = JSON.parse(storage.value || '[]');
@@ -49,12 +50,12 @@
       card.open = open;
       card.formField = field;
       const summary = el('summary', 'forms-field-summary');
-      const handle = el('span', 'forms-drag', '⠿');
+      const handle = el('span', 'forms-drag', '::');
       handle.draggable = true;
       handle.title = 'Drag to reorder. Use the up/down buttons with a keyboard.';
       handle.setAttribute('aria-hidden', 'true');
       const title = el('strong', '', field.label || labels[field.kind]);
-      const type = el('span', 'forms-field-type', `${labels[field.kind]} · ${field.width}%`);
+      const type = el('span', 'forms-field-type', `${labels[field.kind]} | ${field.width}%`);
       summary.append(handle, title, type);
       card.append(summary);
       const config = el('div', 'forms-field-config');
@@ -98,7 +99,7 @@
           else if (['min', 'max'].includes(key)) field[key] = input.value === '' ? null : Number(input.value);
           else field[key] = input.value;
           title.textContent = field.label || labels[field.kind];
-          type.textContent = `${labels[field.kind]} · ${field.width}%`;
+          type.textContent = `${labels[field.kind]} | ${field.width}%`;
           dirty = true;
           serialize();
         });
@@ -235,7 +236,16 @@
         input.setCustomValidity(names.has(input.value) ? 'Use a unique field name.' : '');
         duplicate ||= names.has(input.value);
         names.add(input.value);
-        if (!input.checkValidity()) card.open = true;
+      });
+      // Open collapsed sections before reporting validity so every invalid
+      // control can receive focus, including nested validation settings.
+      form.querySelectorAll('input, select, textarea').forEach(input => {
+        if (input.checkValidity()) return;
+        let section = input.closest('details');
+        while (section) {
+          section.open = true;
+          section = section.parentElement.closest('details');
+        }
       });
       if (duplicate || !form.reportValidity()) { event.preventDefault(); return; }
       dirty = false;

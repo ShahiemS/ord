@@ -269,12 +269,21 @@ pub(super) async fn embed(
     headers: &HeaderMap,
     secure: bool,
     page: String,
+    peer: Option<SocketAddr>,
 ) -> Response {
     const MARKER: &str = "<!--ord-form:";
     if !page.contains(MARKER) {
         return Html(page).into_response();
     }
     let active = enabled(pool, workspace).await;
+    if active {
+        let Some(peer) = peer else {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        };
+        if let Err(response) = limit(pool, workspace, peer, "view", 60).await {
+            return response;
+        }
+    }
     let session = cookie(headers).unwrap_or_else(super::super::super::new_token);
     let mut output = String::new();
     let mut rest = page.as_str();
@@ -309,11 +318,15 @@ pub(super) async fn embed(
             output.push_str(assets);
         }
     }
-    (
-        [(header::SET_COOKIE, cookie_header(&session, secure))],
-        Html(output),
-    )
-        .into_response()
+    if rendered {
+        (
+            [(header::SET_COOKIE, cookie_header(&session, secure))],
+            Html(output),
+        )
+            .into_response()
+    } else {
+        Html(output).into_response()
+    }
 }
 
 async fn document(pool: &MySqlPool, workspace: u64, title: &str, content: &str) -> String {
@@ -395,8 +408,8 @@ async fn validation_response(
     posted: &Posted,
     errors: &Errors,
     headers: &HeaderMap,
-    status: StatusCode,
 ) -> PageResult {
+    let status = StatusCode::UNPROCESSABLE_ENTITY;
     let token = issue(pool, form, session).await?;
     let html = render(form, workspace, session, &token, Some(posted), errors);
     if wants_json(headers) {
@@ -471,7 +484,6 @@ pub(super) async fn submit(
                 &posted,
                 &errors,
                 &headers,
-                StatusCode::UNPROCESSABLE_ENTITY,
             )
             .await;
         }

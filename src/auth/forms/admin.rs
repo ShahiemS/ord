@@ -298,7 +298,7 @@ async fn builder(
     };
     let fields = e(&serde_json::to_string(&definition.fields).unwrap_or_default());
     let body = format!(
-        r#"{error}<form class="forms-builder-layout" method="post" action="{action}" data-form-builder>{hidden}
+        r#"{error}<form class="forms-builder-layout" method="post" action="{action}" data-form-builder novalidate>{hidden}
 <input type="hidden" name="revision" value="{revision}"><input type="hidden" name="fields" value="{fields}" data-form-fields>
 <div class="forms-builder-main"><section class="card"><div class="forms-toolbar"><div><h2>Form builder</h2><p class="field-hint">Add fields. Drag by the handle or use the move buttons.</p></div><span class="forms-count" data-form-count>0 / 64</span></div>
 <div class="forms-palette">{kinds}</div><div class="forms-canvas" data-form-canvas></div><p class="field-hint" data-form-builder-status role="status" aria-live="polite"></p><noscript><p class="message error">The visual builder requires JavaScript. Enable it before editing or saving this form.</p></noscript></section>
@@ -329,7 +329,7 @@ async fn builder(
         &body,
     )
     .await;
-    if error.len() > 0 {
+    if !error.is_empty() {
         *response.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
     }
     response

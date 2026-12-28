@@ -177,7 +177,7 @@ Use TLS and host/disk/database access controls in production.
   parameter, or invalid field never produces a submission.
 - Rate limiting always applies: 10 submission attempts per ten minutes
   per workspace/network peer, shared across forms. Standalone form views
-  are limited to 60 per ten minutes. Configurable spam checks add a
+  and entry pages embedding forms are limited to 60 per ten minutes. Configurable spam checks add a
   honeypot and a two-second minimum fill time.
 - Forwarded IP headers are deliberately not trusted. With a reverse proxy
   the network peer may be shared by all visitors: configure real-client

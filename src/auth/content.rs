@@ -2521,8 +2521,11 @@ fn valid_block(block: &serde_json::Map<String, serde_json::Value>, defs: &[Block
                 && block_str(block, "url").is_none_or(valid_url)
         }
         "divider" => keys_ok(&["type"]),
-        "form" => keys_ok(&["type", "form_id"])
-            && block_str(block, "form_id").is_some_and(|id| id.parse::<u64>().is_ok_and(|id| id > 0)),
+        "form" => {
+            keys_ok(&["type", "form_id"])
+                && block_str(block, "form_id")
+                    .is_some_and(|id| id.parse::<u64>().is_ok_and(|id| id > 0))
+        }
         custom => defs
             .iter()
             .find(|def| def.slug == custom)
@@ -2627,7 +2630,9 @@ fn stored_blocks(input: &str, defs: &[BlockDef]) -> String {
                     out.insert("url".into(), text("url").into());
                 }
                 "divider" => {}
-                "form" => { out.insert("form_id".into(), text("form_id").into()); }
+                "form" => {
+                    out.insert("form_id".into(), text("form_id").into());
+                }
                 custom => {
                     let def = defs.iter().find(|def| def.slug == custom)?;
                     for field in &def.fields {
