@@ -351,6 +351,8 @@ pub(super) struct CollectionQuery {
     pub(super) limit: u8,
     pub(super) skip: u16,
     pub(super) filter: Option<CollectionFilter>,
+    pub(super) match_title: Option<String>,
+    pub(super) paginated: bool,
 }
 
 impl CollectionQuery {
@@ -361,21 +363,34 @@ impl CollectionQuery {
         let mut limit = 50;
         let mut skip = 0;
         let mut filter = None;
+        let mut match_title = None;
+        let mut paginated = false;
+        let mut has_limit = false;
+        let mut has_skip = false;
         for option in parts {
-            if option == "sort:title" && !alphabetical {
+            if option == "paginate" && !paginated {
+                paginated = true;
+            } else if option == "sort:title" && !alphabetical {
                 alphabetical = true;
             } else if let Some(value) = option.strip_prefix("limit:") {
                 let parsed = value.parse::<u8>().ok()?;
-                if parsed == 0 || parsed > 50 || limit != 50 {
+                if parsed == 0 || parsed > 50 || has_limit {
                     return None;
                 }
                 limit = parsed;
+                has_limit = true;
             } else if let Some(value) = option.strip_prefix("skip:") {
                 let parsed = value.parse::<u16>().ok()?;
-                if skip != 0 {
+                if has_skip {
                     return None;
                 }
                 skip = parsed;
+                has_skip = true;
+            } else if let Some(key) = option.strip_prefix("match:") {
+                if match_title.is_some() || !content::valid_key(key, b'_') {
+                    return None;
+                }
+                match_title = Some(key.to_owned());
             } else {
                 let key = option.strip_prefix("where:")?;
                 let (negated, key) = match key.strip_prefix('!') {
@@ -391,12 +406,17 @@ impl CollectionQuery {
                 });
             }
         }
+        if paginated && has_skip {
+            return None;
+        }
         Some(Self {
             slug: slug.into(),
             alphabetical,
             limit,
             skip,
             filter,
+            match_title,
+            paginated,
         })
     }
 
@@ -409,15 +429,28 @@ impl CollectionQuery {
     }
 }
 
-pub(super) fn referenced_collections(theme: &Theme) -> std::collections::BTreeSet<CollectionQuery> {
-    [&theme.post, &theme.header, &theme.footer, &theme.page]
-        .into_iter()
-        .chain(theme.posts.values())
-        .flat_map(|template| template.split("{{").skip(1))
-        .filter_map(|part| part.split_once("}}"))
-        .filter_map(|(token, _)| token.trim().strip_prefix("#each "))
-        .filter_map(|name| CollectionQuery::parse(name.trim()))
-        .collect()
+fn entry_template<'a>(theme: &'a Theme, collection_slug: Option<&str>) -> &'a str {
+    collection_slug
+        .and_then(|slug| theme.posts.get(slug))
+        .unwrap_or(&theme.post)
+}
+
+pub(super) fn referenced_collections(
+    theme: &Theme,
+    collection_slug: Option<&str>,
+) -> std::collections::BTreeSet<CollectionQuery> {
+    [
+        entry_template(theme, collection_slug),
+        &theme.header,
+        &theme.footer,
+        &theme.page,
+    ]
+    .into_iter()
+    .flat_map(|template| template.split("{{").skip(1))
+    .filter_map(|part| part.split_once("}}"))
+    .filter_map(|(token, _)| token.trim().strip_prefix("#each "))
+    .filter_map(|name| CollectionQuery::parse(name.trim()))
+    .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -704,7 +737,6 @@ pub(super) fn render_blocks(data: &str, templates: &HashMap<String, String>) -> 
         .collect()
 }
 
-
 /// Renders the optional `404.html` part like a page, without entry fields.
 pub(super) fn render_not_found(
     theme: &Theme,
@@ -781,9 +813,7 @@ pub(super) fn render_entry(
     site_html: &std::collections::HashSet<String>,
     plugins: &Values,
 ) -> String {
-    let post = collection_slug
-        .and_then(|slug| theme.posts.get(slug))
-        .unwrap_or(&theme.post);
+    let post = entry_template(theme, collection_slug);
     let mut post_vars = vars.clone();
     post_vars.insert("content".into(), content.to_owned());
     let article = fill(
@@ -1483,13 +1513,20 @@ mod tests {
             not_found: None,
         };
         assert_eq!(
-            referenced_collections(&theme),
+            referenced_collections(&theme, None),
+            std::collections::BTreeSet::from([
+                CollectionQuery::parse("collection:categories").unwrap(),
+                CollectionQuery::parse("collection:news").unwrap(),
+                CollectionQuery::parse("collection:categories sort:title").unwrap(),
+                CollectionQuery::parse("collection:categories where:show_homepage").unwrap(),
+            ])
+        );
+        assert_eq!(
+            referenced_collections(&theme, Some("custom")),
             std::collections::BTreeSet::from([
                 CollectionQuery::parse("collection:categories").unwrap(),
                 CollectionQuery::parse("collection:news").unwrap(),
                 CollectionQuery::parse("collection:custom").unwrap(),
-                CollectionQuery::parse("collection:categories sort:title").unwrap(),
-                CollectionQuery::parse("collection:categories where:show_homepage").unwrap(),
             ])
         );
         let entries = vec![Entry {
@@ -1599,9 +1636,11 @@ mod tests {
         let recent = CollectionQuery::parse("collection:city").unwrap();
         let alphabetical = CollectionQuery::parse("collection:city sort:title").unwrap();
         let limited = CollectionQuery::parse("collection:city limit:3 sort:title").unwrap();
-        let filtered = CollectionQuery::parse("collection:city where:show_homepage sort:title limit:3")
-            .unwrap();
-        let negated = CollectionQuery::parse("collection:city where:!sponsored skip:1 limit:1").unwrap();
+        let filtered =
+            CollectionQuery::parse("collection:city where:show_homepage sort:title limit:3")
+                .unwrap();
+        let negated =
+            CollectionQuery::parse("collection:city where:!sponsored skip:1 limit:1").unwrap();
         assert_eq!(recent.slug, "city");
         assert_eq!(alphabetical.slug, "city");
         assert_eq!(limited.slug, "city");
@@ -1613,9 +1652,15 @@ mod tests {
         assert_eq!(negated.limit, 1);
         assert_eq!(negated.skip, 1);
         assert!(filtered.alphabetical);
-        assert_eq!(filtered.filter.as_ref().map(|f| f.key.as_str()), Some("show_homepage"));
+        assert_eq!(
+            filtered.filter.as_ref().map(|f| f.key.as_str()),
+            Some("show_homepage")
+        );
         assert_eq!(filtered.filter.as_ref().map(|f| f.negated), Some(false));
-        assert_eq!(negated.filter.as_ref().map(|f| f.key.as_str()), Some("sponsored"));
+        assert_eq!(
+            negated.filter.as_ref().map(|f| f.key.as_str()),
+            Some("sponsored")
+        );
         assert_eq!(negated.filter.as_ref().map(|f| f.negated), Some(true));
         assert_eq!(recent.order_by(), "e.updated_at DESC, e.id DESC");
         assert_eq!(alphabetical.order_by(), "e.title ASC, e.id ASC");
@@ -1667,6 +1712,30 @@ mod tests {
             &Values::new(),
         );
         assert_eq!(html, "Stad|Buiten|Getoond");
+    }
+
+    #[test]
+    fn paginated_collections_can_match_the_current_entry_title() {
+        let query = CollectionQuery::parse(
+            "collection:companies match:stadsdeel paginate limit:15 where:verified",
+        )
+        .unwrap();
+        assert_eq!(query.match_title.as_deref(), Some("stadsdeel"));
+        assert_eq!(query.limit, 15);
+        assert!(query.paginated);
+        assert_eq!(query.filter.unwrap().key, "verified");
+        for invalid in [
+            "collection:companies paginate paginate",
+            "collection:companies paginate skip:0",
+            "collection:companies skip:1 paginate",
+            "collection:companies match:",
+            "collection:companies match:stadsdeel match:categorie",
+            "collection:companies match:a.b",
+            "collection:companies match:stadsdeel'--",
+            "collection:companies limit:50 limit:15",
+        ] {
+            assert!(CollectionQuery::parse(invalid).is_none(), "{invalid}");
+        }
     }
 
     #[test]

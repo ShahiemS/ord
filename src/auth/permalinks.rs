@@ -6,7 +6,7 @@ use axum::{
     response::{Html, IntoResponse, Redirect, Response},
     routing::get,
 };
-use sqlx::{MySqlConnection, MySqlPool, Row};
+use sqlx::{MySql, MySqlConnection, MySqlPool, QueryBuilder, Row};
 use std::collections::HashMap;
 
 pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
@@ -420,6 +420,7 @@ pub(super) async fn public_by_domain(
         uri.path(),
         &headers,
         &base_url(&state, &headers),
+        &uri,
     )
     .await
 }
@@ -596,6 +597,7 @@ pub(super) async fn public_home(
                 "/",
                 headers,
                 &base_url(&state, headers),
+                uri,
             )
             .await
         }
@@ -608,6 +610,7 @@ async fn preview_home(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(workspace_id): Path<u64>,
+    uri: Uri,
 ) -> Response {
     public_entry(
         &state.pool,
@@ -615,6 +618,7 @@ async fn preview_home(
         "/",
         &headers,
         &base_url(&state, &headers),
+        &uri,
     )
     .await
 }
@@ -649,6 +653,7 @@ async fn public_preview(
         &format!("/{path}"),
         &headers,
         &base_url(&state, &headers),
+        &uri,
     )
     .await
 }
@@ -748,12 +753,143 @@ fn entry_date(timestamp: &str, timezone: &str, date_key: &str) -> Option<String>
     )
 }
 
+fn requested_page(uri: &Uri) -> Result<u32, ()> {
+    let mut page = None;
+    for (key, value) in url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes()) {
+        if key == "page" {
+            if page.is_some() || value.is_empty() || !value.bytes().all(|c| c.is_ascii_digit()) {
+                return Err(());
+            }
+            page = Some(
+                value
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|page| *page > 0)
+                    .ok_or(())?,
+            );
+        }
+    }
+    Ok(page.unwrap_or(1))
+}
+
+fn page_url(uri: &Uri, page: u64) -> String {
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    for (key, value) in url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes()) {
+        if key != "page" {
+            query.append_pair(&key, &value);
+        }
+    }
+    if page > 1 {
+        query.append_pair("page", &page.to_string());
+    }
+    let query = query.finish();
+    if query.is_empty() {
+        uri.path().to_owned()
+    } else {
+        format!("{}?{query}", uri.path())
+    }
+}
+
+fn pagination_values(uri: &Uri, page: u32, total: u64, per_page: u8) -> HashMap<String, String> {
+    let pages = total.div_ceil(u64::from(per_page)).max(1);
+    let current = u64::from(page);
+    let mut links = String::new();
+    let mut previous = 0;
+    for number in std::iter::once(1)
+        .chain(
+            current.saturating_sub(2).max(2)
+                ..=current.saturating_add(2).min(pages.saturating_sub(1)),
+        )
+        .chain((pages > 1).then_some(pages))
+    {
+        if previous > 0 && number > previous + 1 {
+            links.push_str(r#"<span class="pagination-gap" aria-hidden="true">&hellip;</span>"#);
+        }
+        if number == current {
+            links.push_str(&format!(
+                r#"<span class="pagination-link" aria-current="page">{number}</span>"#
+            ));
+        } else {
+            let url = web::escape(&page_url(uri, number));
+            links.push_str(&format!(
+                r#"<a class="pagination-link" href="{url}">{number}</a>"#
+            ));
+        }
+        previous = number;
+    }
+    HashMap::from([
+        ("pagination".into(), (pages > 1).to_string()),
+        ("pagination_links".into(), links),
+        ("pagination_page".into(), current.to_string()),
+        ("pagination_pages".into(), pages.to_string()),
+        ("results_empty".into(), (total == 0).to_string()),
+        ("results_total".into(), total.to_string()),
+        (
+            "pagination_previous_url".into(),
+            if current > 1 {
+                web::escape(&page_url(uri, current - 1))
+            } else {
+                String::new()
+            },
+        ),
+        (
+            "pagination_next_url".into(),
+            if current < pages {
+                web::escape(&page_url(uri, current + 1))
+            } else {
+                String::new()
+            },
+        ),
+    ])
+}
+
+// Counts and result queries deliberately share all visibility and field predicates.
+fn collection_query<'a>(
+    collection: &'a super::themes::CollectionQuery,
+    workspace_id: u64,
+    title: &'a str,
+    count: bool,
+) -> QueryBuilder<'a, MySql> {
+    let columns = if count {
+        "COUNT(*)"
+    } else {
+        "e.title, e.slug, CAST(e.data AS CHAR) AS data, DATE_FORMAT(e.created_at, '%Y-%m-%dT%H:%i:%sZ') AS created, t.permalink_pattern"
+    };
+    let mut query = QueryBuilder::new(crate::db::sql(&format!(
+        "SELECT {columns} FROM content_entries e JOIN content_types t ON t.id = e.content_type_id WHERE t.workspace_id = "
+    )));
+    query.push_bind(workspace_id)
+        .push(" AND t.slug = ").push_bind(&collection.slug)
+        .push(" AND e.status = 'published' AND t.permalink_pattern IS NOT NULL AND e.slug IS NOT NULL");
+    if let Some(filter) = &collection.filter {
+        query
+            .push(" AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(e.data, ")
+            .push_bind(format!("$.{}", filter.key))
+            .push(")), 'false') ");
+        query.push(if filter.negated {
+            "IN ('', 'false', '0', 'null')"
+        } else {
+            "NOT IN ('', 'false', '0', 'null')"
+        });
+    }
+    if let Some(key) = &collection.match_title {
+        query
+            .push(" AND LOWER(TRIM(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(e.data, ")
+            .push_bind(format!("$.{key}"))
+            .push(")), ''))) = LOWER(TRIM(")
+            .push_bind(title)
+            .push("))");
+    }
+    query
+}
+
 async fn public_entry(
     pool: &MySqlPool,
     workspace_id: u64,
     path: &str,
     headers: &HeaderMap,
     base_url: &str,
+    uri: &Uri,
 ) -> Response {
     let (row, pattern) = if path == "/" {
         let homepage: Option<u64> = match sqlx::query_scalar(&crate::db::sql(
@@ -842,7 +978,9 @@ async fn public_entry(
     )
     .await;
     let fallback_blocks = HashMap::new();
-    let block_templates = theme.as_ref().map_or(&fallback_blocks, |theme| &theme.blocks);
+    let block_templates = theme
+        .as_ref()
+        .map_or(&fallback_blocks, |theme| &theme.blocks);
     let mut body = String::new();
     let mut html_fields = std::collections::HashSet::new();
     let mut block_fields = Vec::new();
@@ -859,7 +997,9 @@ async fn public_entry(
         };
         if kind == "blocks" {
             let rendered = super::themes::render_blocks(value, block_templates);
-            body.push_str(&format!("<div><dd class=\"entry-blocks\">{rendered}</dd></div>"));
+            body.push_str(&format!(
+                "<div><dd class=\"entry-blocks\">{rendered}</dd></div>"
+            ));
             values.insert(key.to_owned(), rendered);
             html_fields.insert(key.to_owned());
             continue;
@@ -868,14 +1008,12 @@ async fn public_entry(
         if kind == "media" {
             let url = web::escape(value);
             let filename = value.rsplit('/').next().unwrap_or(value.as_str());
-            let image = filename
-                .rsplit_once('.')
-                .is_some_and(|(_, extension)| {
-                    matches!(
-                        extension.to_ascii_lowercase().as_str(),
-                        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "avif" | "bmp" | "ico"
-                    )
-                });
+            let image = filename.rsplit_once('.').is_some_and(|(_, extension)| {
+                matches!(
+                    extension.to_ascii_lowercase().as_str(),
+                    "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "avif" | "bmp" | "ico"
+                )
+            });
             let rendered = if image {
                 format!(r#"<img src="{url}" alt="{label}" loading="lazy">"#)
             } else {
@@ -908,6 +1046,26 @@ async fn public_entry(
         ""
     };
     let page = if let Some(theme) = theme {
+        let collections = super::themes::referenced_collections(
+            &theme,
+            row.get::<Option<&str>, _>("collection_slug"),
+        );
+        let paginated_count = collections
+            .iter()
+            .filter(|collection| collection.paginated)
+            .count();
+        if paginated_count > 1 {
+            return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+        let requested_page = if paginated_count == 0 {
+            1
+        } else {
+            match requested_page(uri) {
+                Ok(page) => page,
+                Err(()) => return axum::http::StatusCode::BAD_REQUEST.into_response(),
+            }
+        };
+        let mut pagination = HashMap::new();
         let siblings = sqlx::query(&crate::db::sql("SELECT title, slug, CAST(data AS CHAR) AS data, DATE_FORMAT(created_at, '%Y-%m-%dT%H:%i:%sZ') AS created FROM content_entries WHERE content_type_id = ? AND status = 'published' ORDER BY updated_at DESC, id DESC LIMIT 50"))
             .bind(row.get::<u64, _>("collection_id"))
             .fetch_all(pool)
@@ -935,37 +1093,41 @@ async fn public_entry(
                             "url".into(),
                             web::escape(&entry_path(&pattern, slug).unwrap_or_default()),
                         ),
-                        (
-                            "date".into(),
-                            web::escape(&entry_date_for_row(entry, &row)),
-                        ),
+                        ("date".into(), web::escape(&entry_date_for_row(entry, &row))),
                     ]),
                     fields,
                     collection: None,
                 })
             })
             .collect();
-        for collection in super::themes::referenced_collections(&theme) {
-            let order = collection.order_by();
-            let limit = collection.limit;
-            let filter = match &collection.filter {
-                Some(filter) if filter.negated => {
-                    "AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(e.data, ?)), 'false') IN ('', 'false', '0', 'null')"
+        for collection in collections {
+            let skip = if collection.paginated {
+                let total = match collection_query(&collection, workspace_id, &title_raw, true)
+                    .build_query_scalar::<i64>()
+                    .fetch_one(pool)
+                    .await
+                {
+                    Ok(total) => total as u64,
+                    Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                };
+                let pages = total.div_ceil(u64::from(collection.limit)).max(1);
+                if u64::from(requested_page) > pages {
+                    return themed_not_found(pool, workspace_id, path, base_url).await;
                 }
-                Some(_) => {
-                    "AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(e.data, ?)), 'false') NOT IN ('', 'false', '0', 'null')"
-                }
-                None => "",
+                pagination = pagination_values(uri, requested_page, total, collection.limit);
+                u64::from(requested_page - 1) * u64::from(collection.limit)
+            } else {
+                u64::from(collection.skip)
             };
-            let skip = collection.skip;
-            let sql = crate::db::sql(&format!("SELECT e.title, e.slug, CAST(e.data AS CHAR) AS data, DATE_FORMAT(e.created_at, '%Y-%m-%dT%H:%i:%sZ') AS created, t.permalink_pattern FROM content_entries e JOIN content_types t ON t.id = e.content_type_id WHERE t.workspace_id = ? AND t.slug = ? AND e.status = 'published' AND t.permalink_pattern IS NOT NULL {filter} ORDER BY {order} LIMIT {limit} OFFSET {skip}"));
-            let mut query = sqlx::query(&sql)
-                .bind(workspace_id)
-                .bind(&collection.slug);
-            if let Some(filter) = &collection.filter {
-                query = query.bind(format!("$.{}", filter.key));
-            }
-            let rows = match query.fetch_all(pool).await {
+            let mut query = collection_query(&collection, workspace_id, &title_raw, false);
+            query
+                .push(" ORDER BY ")
+                .push(collection.order_by())
+                .push(" LIMIT ")
+                .push_bind(u32::from(collection.limit))
+                .push(" OFFSET ")
+                .push_bind(skip);
+            let rows = match query.build().fetch_all(pool).await {
                 Ok(rows) => rows,
                 Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
             };
@@ -978,17 +1140,14 @@ async fn public_entry(
                         ("title".into(), web::escape(entry.get::<&str, _>("title"))),
                         ("slug".into(), web::escape(slug)),
                         ("url".into(), web::escape(&url)),
-                        (
-                            "date".into(),
-                            web::escape(&entry_date_for_row(entry, &row)),
-                        ),
+                        ("date".into(), web::escape(&entry_date_for_row(entry, &row))),
                     ]),
                     fields,
                     collection: Some(collection.clone()),
                 })
             }));
         }
-        let vars = HashMap::from([
+        let mut vars = HashMap::from([
             ("title".into(), title.clone()),
             ("site_title".into(), site.clone()),
             ("language".into(), language.clone()),
@@ -1008,6 +1167,7 @@ async fn public_entry(
                 ),
             ),
         ]);
+        vars.extend(pagination);
         let menus = super::menus::rendered_menus(pool, workspace_id).await;
         let (site_values, site_html_fields) =
             super::customizer::site_values(pool, workspace_id).await;
@@ -1132,6 +1292,187 @@ fn inject_admin_bar(page: &str, bar: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, StatusCode},
+    };
+    use tower::ServiceExt;
+
+    #[test]
+    fn pagination_validates_pages_and_keeps_preview_paths_and_query_parameters() {
+        for (url, expected) in [
+            ("/stad/haven", Ok(1)),
+            ("/stad/haven?page=2", Ok(2)),
+            ("/stad/haven?q=x&page=15", Ok(15)),
+            ("/stad/haven?page=0", Err(())),
+            ("/stad/haven?page=-1", Err(())),
+            ("/stad/haven?page=invalid", Err(())),
+            ("/stad/haven?page=4294967296", Err(())),
+            ("/stad/haven?page=1&page=2", Err(())),
+        ] {
+            assert_eq!(requested_page(&url.parse().unwrap()), expected, "{url}");
+        }
+        let uri: Uri = "/sites/7/stad/haven?q=a%26b&page=2".parse().unwrap();
+        assert_eq!(page_url(&uri, 1), "/sites/7/stad/haven?q=a%26b");
+        assert_eq!(page_url(&uri, 3), "/sites/7/stad/haven?q=a%26b&page=3");
+        let vars = pagination_values(&uri, 2, 31, 15);
+        assert_eq!(vars["pagination_pages"], "3");
+        assert_eq!(
+            vars["pagination_previous_url"],
+            "/sites/7/stad/haven?q=a%26b"
+        );
+        assert_eq!(
+            vars["pagination_next_url"],
+            "/sites/7/stad/haven?q=a%26b&amp;page=3"
+        );
+        assert!(vars["pagination_links"].contains(r#"aria-current="page">2</span>"#));
+        let empty = pagination_values(&uri, 1, 0, 15);
+        assert_eq!(empty["results_empty"], "true");
+        assert_eq!(empty["pagination"], "false");
+        let large = pagination_values(&uri, 500, 15_000, 15);
+        assert!(large["pagination_links"].len() < 1500);
+        assert!(large["pagination_links"].contains("&hellip;"));
+        assert_eq!(
+            pagination_values(&uri, 3, 31, 15)["pagination_next_url"],
+            ""
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a dedicated MySQL database in TEST_DATABASE_URL"]
+    async fn mysql_server_side_collection_pagination() {
+        async fn get(app: &Router, uri: &str) -> (StatusCode, String) {
+            let response = app
+                .clone()
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let status = response.status();
+            let body = to_bytes(response.into_body(), 2_000_000).await.unwrap();
+            (status, String::from_utf8(body.to_vec()).unwrap())
+        }
+
+        fn titles(body: &str) -> Vec<String> {
+            scraper::Html::parse_document(body)
+                .select(&scraper::Selector::parse("#results-list > a h3").unwrap())
+                .map(|card| card.text().collect())
+                .collect()
+        }
+
+        let pool = MySqlPool::connect(
+            &std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL required"),
+        )
+        .await
+        .unwrap();
+        super::super::initialize(&pool).await.unwrap();
+        let token = &super::super::new_token()[..16];
+        let user = sqlx::query(&crate::db::sql(
+            "INSERT INTO users (email, username, password_hash, registered_at) VALUES (?, ?, 'unused', UTC_TIMESTAMP())",
+        )).bind(format!("{token}@example.com")).bind(token)
+            .execute(&pool).await.unwrap().last_insert_id();
+        let mut sites = Vec::new();
+        for number in 0..2 {
+            let site = sqlx::query(&crate::db::sql(
+                "INSERT INTO workspaces (owner_id, domain, site_title, timezone, site_language, theme, created_at) VALUES (?, ?, 'Pagination test', 'UTC', 'nl', 'almeredirect', UTC_TIMESTAMP())",
+            )).bind(user).bind(format!("pagination-{token}-{number}.example.com"))
+                .execute(&pool).await.unwrap().last_insert_id();
+            let mut collections = HashMap::new();
+            for (slug, pattern) in [
+                ("city", "/stad/{slug}"),
+                ("companies", "/bedrijf/{slug}"),
+                ("categories", "/categorie/{slug}"),
+            ] {
+                let id = sqlx::query(&crate::db::sql(
+                    "INSERT INTO content_types (workspace_id, name, slug, description, permalink_pattern, created_at) VALUES (?, ?, ?, '', ?, UTC_TIMESTAMP())",
+                )).bind(site).bind(slug).bind(slug).bind(pattern)
+                    .execute(&pool).await.unwrap().last_insert_id();
+                collections.insert(slug, id);
+            }
+            sites.push((site, collections));
+        }
+        for district in ["Haven", "Buiten", "Hout"] {
+            sqlx::query(&crate::db::sql(
+                "INSERT INTO content_entries (content_type_id, title, slug, status, data, created_at, updated_at) VALUES (?, ?, ?, 'published', '{}', UTC_TIMESTAMP(), UTC_TIMESTAMP())",
+            )).bind(sites[0].1["city"]).bind(format!("Almere {district}"))
+                .bind(format!("almere-{}", district.to_lowercase()))
+                .execute(&pool).await.unwrap();
+        }
+        sqlx::query(&crate::db::sql(
+            "INSERT INTO content_entries (content_type_id, title, slug, status, data, created_at, updated_at) VALUES (?, 'Winkelen', 'winkelen', 'published', '{}', UTC_TIMESTAMP(), UTC_TIMESTAMP())",
+        )).bind(sites[0].1["categories"]).execute(&pool).await.unwrap();
+        for (site, district, count, status) in [
+            (0, "Haven", 31, "published"),
+            (0, "Buiten", 55, "published"),
+            (0, "Haven", 1, "draft"),
+            (1, "Haven", 1, "published"),
+        ] {
+            for number in 0..count {
+                let title = format!("{district} {number:02} {status} site{site}");
+                sqlx::query(&crate::db::sql(
+                    "INSERT INTO content_entries (content_type_id, title, slug, status, data, created_at, updated_at) VALUES (?, ?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP())",
+                )).bind(sites[site].1["companies"]).bind(&title).bind(slugify(&title))
+                    .bind(status).bind(serde_json::json!({"stadsdeel": format!(" almere {district} ")}).to_string())
+                    .execute(&pool).await.unwrap();
+            }
+        }
+        let app = super::super::router(pool, false).await.unwrap();
+        let base = format!("/sites/{}/stad", sites[0].0);
+        let (status, first) = get(&app, &format!("{base}/almere-haven")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(titles(&first).len(), 15);
+        assert!(
+            titles(&first)
+                .iter()
+                .all(|title| title.contains("Haven") && title.ends_with("published site0"))
+        );
+        assert!(!first.contains("results-empty"));
+        assert!(!first.contains("results.js"));
+        assert!(first.contains(&format!("href=\"{base}/almere-haven?page=2\"")));
+        let (status, second) = get(&app, &format!("{base}/almere-haven?page=2")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(titles(&second).len(), 15);
+        assert!(
+            titles(&second)
+                .iter()
+                .all(|title| !titles(&first).contains(title))
+        );
+        assert!(second.contains(r#"aria-current="page">2</span>"#));
+        let (status, domain_page) = get(
+            &app,
+            &format!("http://pagination-{token}-0.example.com/stad/almere-haven?page=2"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(titles(&domain_page), titles(&second));
+        assert!(domain_page.contains(r#"href="/stad/almere-haven?page=3""#));
+        let (status, category) = get(
+            &app,
+            &format!("/sites/{}/categorie/winkelen?page=2", sites[0].0),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(titles(&category).len(), 15);
+        assert!(category.contains(r#"aria-current="page">2</span>"#));
+        let (status, third) = get(&app, &format!("{base}/almere-haven?page=3")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(titles(&third), ["Haven 00 published site0"]);
+        let (status, beyond_fifty) = get(&app, &format!("{base}/almere-buiten?page=4")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(titles(&beyond_fifty).len(), 10);
+        let (status, empty) = get(&app, &format!("{base}/almere-hout")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(titles(&empty).is_empty());
+        assert!(empty.contains("Nog geen bedrijven in Almere Hout."));
+        assert!(!empty.contains("id=\"results-pagination\""));
+        assert_eq!(
+            get(&app, &format!("{base}/almere-haven?page=4")).await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            get(&app, &format!("{base}/almere-haven?page=0")).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
 
     #[test]
     fn validates_patterns_and_slug_generation() {

@@ -63,6 +63,9 @@ body[data-ord-url="/"] .ad-heading{display:none}
 [data-page="Delen"]{gap:18px}
 img[src$="HeartIconPetrol.svg"]{filter:none}
 #results-list article[hidden]{display:none}
+#results-pagination .pagination-link{display:inline-flex;min-width:40px;min-height:40px;align-items:center;justify-content:center;padding:8px 14px;border:1px solid #e0e8e5;border-radius:6px;color:#123a3d;font-size:14px;font-weight:700}
+#results-pagination .pagination-link:hover,#results-pagination .pagination-link[aria-current]{border-color:#007c70;background:#d6eee5}
+#results-pagination .pagination-link:focus-visible{outline:2px solid #007c70;outline-offset:3px}
 #results-list article:focus-visible{outline:2px solid #007c70}
 @media(max-width:1023px){#site-search{flex:1 0 100%}}
 @media(max-width:900px){.category-strip>nav{display:none}}

@@ -64,7 +64,7 @@
       </div>
 
       <div id="results-list" class="grid gap-4">
-        {{#each collection:companies limit:20}}<a href="{{url}}" class="block rounded-lg border border-line p-4 transition hover:border-teal sm:p-5" data-entry="{{slug}}">
+        {{#each collection:companies paginate limit:15}}<a href="{{url}}" class="block rounded-lg border border-line p-4 transition hover:border-teal sm:p-5" data-entry="{{slug}}">
           <div class="flex flex-col gap-4 sm:flex-row sm:items-start">
             <div class="relative block h-44 shrink-0 overflow-hidden rounded-lg bg-mint/35 sm:h-36 sm:w-48">{{#if afbeelding}}<img src="{{field:afbeelding}}" loading="lazy" decoding="async" class="absolute inset-0 size-full object-cover" alt="" aria-hidden="true">{{/if}}<span class="absolute bottom-3 left-3 flex size-10 items-center justify-center rounded-lg bg-white text-muted shadow-lg"><img src="/themes/almeredirect/assets/icons/Restaurant01IconGray.svg" class="icon" alt="" aria-hidden="true"></span></div>
             <div class="min-w-0 flex-1">
@@ -79,13 +79,12 @@
             </div>
           </div>
         </a>{{/each}}
-        <nav class="mt-7 flex flex-wrap items-center justify-center gap-2" aria-label="Paginering">
-          <button type="button" class="menu-item !border-teal !bg-mint">1</button>
-          <button type="button" class="menu-item">2</button>
-          <button type="button" class="menu-item">3</button>
-          <button type="button" class="menu-item">4</button>
-          <button type="button" class="btn-primary min-h-10 px-4 py-2 text-sm">Volgende <img src="/themes/almeredirect/assets/icons/ArrowRight01Icon.svg" class="icon" alt="" aria-hidden="true"></button>
-        </nav>
+        {{#if results_empty}}<p id="results-empty" class="rounded-lg border border-line p-5 text-[15px] text-body">Nog geen bedrijven gevonden.</p>{{/if}}
+        {{#if pagination}}<nav id="results-pagination" class="mt-7 flex flex-wrap items-center justify-center gap-2" aria-label="Paginering">
+          {{#if pagination_previous_url}}<a href="{{pagination_previous_url}}" rel="prev" class="btn-primary min-h-10 px-4 py-2 text-sm">Vorige</a>{{/if}}
+          {{pagination_links}}
+          {{#if pagination_next_url}}<a href="{{pagination_next_url}}" rel="next" class="btn-primary min-h-10 px-4 py-2 text-sm">Volgende <img src="/themes/almeredirect/assets/icons/ArrowRight01Icon.svg" class="icon" alt="" aria-hidden="true"></a>{{/if}}
+        </nav>{{/if}}
       </div>
     </div>
   </div>

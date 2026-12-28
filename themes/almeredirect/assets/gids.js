@@ -81,7 +81,8 @@
     if(h) h.textContent=n+(n===1?' bedrijf':' bedrijven')+' gevonden';
     all('aside button').forEach(b=>b.setAttribute('aria-pressed',String(b.textContent.trim()===term)));
   };
-  if(results){
+  // Only the legacy demo uses article cards; live lists keep their server-rendered pagination.
+  if(results && cards.length){
     results.querySelector('nav[aria-label="Paginering"]')?.remove();
     filter('Heel Almere');
     cards.forEach(c=>{

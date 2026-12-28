@@ -4,13 +4,13 @@
       <div class="max-w-3xl">
         <p class="mb-3 flex items-center gap-2 text-sm font-bold uppercase tracking-[0.08em] text-mint"><img src="/themes/almeredirect/assets/icons/Store01IconWhite.svg" class="icon size-4" alt="" aria-hidden="true"><span>{{field:categorie}}</span><span class="text-white/40" aria-hidden="true">/</span><span class="font-normal normal-case tracking-normal">{{field:stadsdeel}}</span></p>
         <h1 id="page-title" class="text-[34px] font-bold leading-[1.14] tracking-[-1px] sm:text-[44px] lg:text-[50px]">{{title}}</h1>
-        <div class="mt-4 flex flex-wrap items-center gap-4 text-[15px] text-mint">
+        {{#if adres}}<div class="mt-4 flex flex-wrap items-center gap-4 text-[15px] text-mint">
           <span class="flex items-center gap-1.5"><img src="/themes/almeredirect/assets/icons/Location01Icon.svg" class="icon size-4 brightness-0 invert" alt="" aria-hidden="true"> {{field:adres}}</span>
-        </div>
+        </div>{{/if}}
       </div>
       <div class="flex flex-wrap gap-3">
-        <a href="tel:{{field:telefoon_link}}" class="btn-outline border-white/30 bg-white/10 text-white hover:bg-white/20"><img src="/themes/almeredirect/assets/icons/PhoneCheckIcon.svg" class="icon brightness-0 invert" alt="" aria-hidden="true"> {{field:telefoon}}</a>
-        <a href="{{field:website}}" target="_blank" rel="noopener noreferrer" class="btn-primary group transition duration-200 hover:-translate-y-0.5 hover:bg-yellow hover:text-petrol hover:shadow-lg"><img src="/themes/almeredirect/assets/icons/GlobeIcon.svg" class="icon brightness-0 invert group-hover:invert-0" alt="" aria-hidden="true"> Website</a>
+        {{#if telefoon}}<a href="tel:{{field:telefoon_link}}" class="btn-outline border-white/30 bg-white/10 text-white hover:bg-white/20"><img src="/themes/almeredirect/assets/icons/PhoneCheckIcon.svg" class="icon brightness-0 invert" alt="" aria-hidden="true"> {{field:telefoon}}</a>{{/if}}
+        {{#if website}}<a href="{{field:website}}" target="_blank" rel="noopener noreferrer" class="btn-primary group transition duration-200 hover:-translate-y-0.5 hover:bg-yellow hover:text-petrol hover:shadow-lg"><img src="/themes/almeredirect/assets/icons/GlobeIcon.svg" class="icon brightness-0 invert group-hover:invert-0" alt="" aria-hidden="true"> Website</a>{{/if}}
       </div>
     </div>
   </div>
@@ -35,7 +35,7 @@
 
       <section class="mt-8 rounded-lg border border-line p-5 sm:p-6">
         <h2 class="section-title">Over {{title}}</h2>
-        <p class="mt-4 max-w-[68ch] text-base leading-[1.85] text-body">{{field:beschrijving}}</p>
+        {{#if beschrijving}}<p class="mt-4 max-w-[68ch] text-base leading-[1.85] text-body">{{field:beschrijving}}</p>{{/if}}
       </section>
     </div>
 
@@ -43,19 +43,19 @@
       <section class="rounded-lg border border-line p-5 sm:p-6">
         <h2 class="text-[18px] font-bold text-petrol">Contact</h2>
         <ul class="mt-4 space-y-4 text-[15px] text-body">
-          <li class="flex items-center gap-3"><img src="/themes/almeredirect/assets/icons/Location01Icon.svg" class="icon text-teal" width="24" height="24" alt="" aria-hidden="true"><span class="font-bold text-petrol">{{field:adres}}</span></li>
-          <li class="flex items-center gap-3"><img src="/themes/almeredirect/assets/icons/Navigation03Icon.svg" class="icon text-teal" width="24" height="24" alt="" aria-hidden="true"><a href="https://maps.google.com/?q={{field:adres}}" target="_blank" rel="noopener noreferrer" class="font-bold text-teal hover:underline">Bekijk op Google Maps</a></li>
-          <li class="flex items-center gap-3"><img src="/themes/almeredirect/assets/icons/GlobeIcon.svg" class="icon text-teal" alt="" aria-hidden="true"><a href="{{field:website}}" target="_blank" rel="noopener noreferrer" class="font-bold text-teal hover:underline">{{field:website_label}}</a></li>
-          <li class="flex items-center gap-3"><img src="/themes/almeredirect/assets/icons/Mail02Icon.svg" class="icon text-teal" width="24" height="24" alt="" aria-hidden="true"><a href="mailto:{{field:email}}" class="font-bold text-teal hover:underline">{{field:email}}</a></li>
-          <li class="flex items-center gap-3"><img src="/themes/almeredirect/assets/icons/PhoneCheckIcon.svg" class="icon text-teal" width="24" height="24" alt="" aria-hidden="true"><a href="tel:{{field:telefoon_link}}" class="font-bold text-teal hover:underline">{{field:telefoon}}</a></li>
+          {{#if adres}}<li class="flex items-center gap-3"><img src="/themes/almeredirect/assets/icons/Location01Icon.svg" class="icon text-teal" width="24" height="24" alt="" aria-hidden="true"><span class="font-bold text-petrol">{{field:adres}}</span></li>
+          <li class="flex items-center gap-3"><img src="/themes/almeredirect/assets/icons/Navigation03Icon.svg" class="icon text-teal" width="24" height="24" alt="" aria-hidden="true"><a href="https://maps.google.com/?q={{field:adres}}" target="_blank" rel="noopener noreferrer" class="font-bold text-teal hover:underline">Bekijk op Google Maps</a></li>{{/if}}
+          {{#if website}}<li class="flex items-center gap-3"><img src="/themes/almeredirect/assets/icons/GlobeIcon.svg" class="icon text-teal" alt="" aria-hidden="true"><a href="{{field:website}}" target="_blank" rel="noopener noreferrer" class="font-bold text-teal hover:underline">{{field:website_label}}</a></li>{{/if}}
+          {{#if email}}<li class="flex items-center gap-3"><img src="/themes/almeredirect/assets/icons/Mail02Icon.svg" class="icon text-teal" width="24" height="24" alt="" aria-hidden="true"><a href="mailto:{{field:email}}" class="font-bold text-teal hover:underline">{{field:email}}</a></li>{{/if}}
+          {{#if telefoon}}<li class="flex items-center gap-3"><img src="/themes/almeredirect/assets/icons/PhoneCheckIcon.svg" class="icon text-teal" width="24" height="24" alt="" aria-hidden="true"><a href="tel:{{field:telefoon_link}}" class="font-bold text-teal hover:underline">{{field:telefoon}}</a></li>{{/if}}
         </ul>
-        <a href="tel:{{field:telefoon_link}}" class="btn-primary mt-5 w-full"><img src="/themes/almeredirect/assets/icons/PhoneCheckIcon.svg" class="icon" alt="" aria-hidden="true"> Bel {{title}}</a>
+        {{#if telefoon}}<a href="tel:{{field:telefoon_link}}" class="btn-primary mt-5 w-full"><img src="/themes/almeredirect/assets/icons/PhoneCheckIcon.svg" class="icon" alt="" aria-hidden="true"> Bel {{title}}</a>{{/if}}
       </section>
 
-      <section class="rounded-lg border border-line p-5 sm:p-6">
+      {{#if openingstijden}}<section class="rounded-lg border border-line p-5 sm:p-6">
         <h2 class="text-[18px] font-bold text-petrol">Openingstijden</h2>
         <div class="mt-4 text-[15px] leading-[1.8] text-body">{{field:openingstijden}}</div>
-      </section>
+      </section>{{/if}}
 
       <section class="rounded-lg border border-[#f2e7c7] bg-[#fff7e2] p-5 sm:p-6">
         <h2 class="text-[18px] font-bold text-petrol">Is dit jouw bedrijf?</h2>
