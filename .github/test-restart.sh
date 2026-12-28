@@ -1,5 +1,15 @@
 set -euo pipefail
 umask 077
+diagnostics() {
+  local status=$? line=$1 command=$2
+  trap - ERR
+  printf 'Restart test failed at line %s (exit %s): %s\n' "$line" "$status" "$command" >&2
+  if [[ -f "$RUNNER_TEMP/ord.log" ]]; then
+    tail -n 80 "$RUNNER_TEMP/ord.log" >&2 || true
+  fi
+  exit "$status"
+}
+trap 'diagnostics "$LINENO" "$BASH_COMMAND"' ERR
 sudo systemctl start mysql
 export MYSQL_PWD=root
 mysql -h127.0.0.1 -uroot -e 'CREATE DATABASE ord_trial; CREATE DATABASE ord_restored;'
@@ -38,7 +48,28 @@ for db in ord_trial ord_restored; do
   mysql -h127.0.0.1 -uroot -NB "$db" -e 'SHOW TABLES' > "$RUNNER_TEMP/$db.tables"
   mysqldump -h127.0.0.1 -uroot --skip-comments --no-tablespaces --set-gtid-purged=OFF "$db" > "$RUNNER_TEMP/$db.sql"
 done
-test "$(wc -l < "$RUNNER_TEMP/ord_trial.tables")" -eq 15
+python3 - "$RUNNER_TEMP" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+source = Path("src/db.rs").read_text()
+registry = re.search(r"(?ms)^const TABLES:.*?=\s*&\[(.*?)^\];", source)
+if registry is None:
+    sys.exit("Could not read Ord's table registry from src/db.rs")
+names = re.findall(r'"([a-z][a-z0-9_]*)"', registry[1])
+if not names or len(names) != len(set(names)):
+    sys.exit("Ord's table registry is empty or contains duplicates")
+expected = set(names)
+for database in ("ord_trial", "ord_restored"):
+    actual = set((Path(sys.argv[1]) / f"{database}.tables").read_text().splitlines())
+    if actual != expected:
+        sys.exit(
+            f"{database} schema mismatch: "
+            f"missing={sorted(expected - actual)}, unexpected={sorted(actual - expected)}"
+        )
+print(f"Verified all {len(expected)} Ord tables in both databases")
+PY
 cmp "$RUNNER_TEMP/ord_trial.sql" "$RUNNER_TEMP/ord_restored.sql"
 export DATABASE_URL=mysql://root:root@127.0.0.1:3306/ord_restored
 launch
