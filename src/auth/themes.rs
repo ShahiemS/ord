@@ -605,7 +605,9 @@ fn fill(
 }
 
 /// Fills a `block-<type>.html` partial with one block's values. Every token is
-/// escaped except `{{html}}`, which holds sanitized rich text.
+/// escaped except `{{html}}`, which holds sanitized rich text. Partials support
+/// `{{#each}}` repeaters and `{{#if}}…{{else}}…{{/if}}` conditionals over the
+/// block's stored values.
 fn fill_block(template: &str, block: &serde_json::Map<String, serde_json::Value>) -> String {
     const CLOSE: &str = "{{/each}}";
     let mut output = String::new();
@@ -633,6 +635,52 @@ fn fill_block(template: &str, block: &serde_json::Map<String, serde_json::Value>
             }
             continue;
         }
+        if let Some(key) = token.strip_prefix("#if ") {
+            let mut depth = 1usize;
+            let mut else_span = None;
+            let mut end_span = None;
+            let mut scan = 0usize;
+            while end_span.is_none() {
+                let Some(open) = after[scan..].find("{{").map(|i| scan + i) else {
+                    break;
+                };
+                let Some(close) = after[open + 2..].find("}}") else {
+                    break;
+                };
+                let tag = after[open + 2..open + 2 + close].trim();
+                if tag.starts_with("#if ") {
+                    depth += 1;
+                } else if tag == "/if" {
+                    depth -= 1;
+                    if depth == 0 {
+                        end_span = Some((open, open + 2 + close + 2));
+                    }
+                } else if tag == "else" && depth == 1 && else_span.is_none() {
+                    else_span = Some((open, open + 2 + close + 2));
+                }
+                scan = open + 2 + close + 2;
+            }
+            if let Some((end_start, end_after)) = end_span {
+                let (then_html, else_html) = match else_span {
+                    Some((else_start, else_end)) => {
+                        (&after[..else_start], &after[else_end..end_start])
+                    }
+                    None => (&after[..end_start], ""),
+                };
+                output.push_str(&fill_block(
+                    if block_truthy(block, key.trim()) {
+                        then_html
+                    } else {
+                        else_html
+                    },
+                    block,
+                ));
+                rest = &after[end_after..];
+            } else {
+                rest = after;
+            }
+            continue;
+        }
         let (key, raw) = match token.split_once(':') {
             Some((key, "raw")) => (key.trim(), true),
             _ => (token, token == "html"),
@@ -650,6 +698,20 @@ fn fill_block(template: &str, block: &serde_json::Map<String, serde_json::Value>
     }
     output.push_str(rest);
     output
+}
+
+/// Whether a stored block value counts as truthy for `{{#if key}}`.
+fn block_truthy(block: &serde_json::Map<String, serde_json::Value>, key: &str) -> bool {
+    match block.get(key) {
+        Some(serde_json::Value::String(value)) => {
+            let value = value.trim();
+            !value.is_empty() && !matches!(value, "false" | "0" | "null")
+        }
+        Some(serde_json::Value::Bool(value)) => *value,
+        Some(serde_json::Value::Number(value)) => value.as_f64().is_some_and(|n| n != 0.0),
+        Some(serde_json::Value::Array(items)) => !items.is_empty(),
+        _ => false,
+    }
 }
 
 /// Built-in HTML for a block when the theme has no `block-<type>.html` partial.
@@ -1612,6 +1674,31 @@ mod tests {
         let escaped = render_blocks(r#"[{"type":"heading","text":"<script>"}]"#, &HashMap::new());
         assert!(escaped.contains("&lt;script&gt;"));
         assert_eq!(render_blocks("not json", &HashMap::new()), "");
+    }
+
+    #[test]
+    fn block_partials_support_if_else_conditionals() {
+        let templates = HashMap::from([(
+            "text-image".into(),
+            concat!(
+                "{{#if image}}<img src=\"{{image}}\">{{/if}}",
+                "{{#if link_url}}<a href=\"{{link_url}}\">{{link_label}}</a>{{else}}geen-link{{/if}}",
+                "{{#if items}}<ul>{{#each items}}<li>{{label}}</li>{{/each}}</ul>{{/if}}",
+                "{{#if flag}}A{{#if image}}B{{else}}C{{/if}}D{{/if}}"
+            )
+            .into(),
+        )]);
+        let html = render_blocks(
+            r#"[{"type":"text-image","heading":"Hallo","link_url":"","items":[],"flag":"true"},{"type":"text-image","image":"/uploads/k/f.jpg","link_url":"https://x.nl","link_label":"Lees","items":[{"label":"Een"}],"flag":"true"}]"#,
+            &templates,
+        );
+        assert_eq!(html.matches("<img").count(), 1);
+        assert!(html.contains(r#"<img src="/uploads/k/f.jpg">"#));
+        assert_eq!(html.matches("<a href").count(), 1);
+        assert!(html.contains("geen-link"));
+        assert_eq!(html.matches("<li>").count(), 1);
+        assert!(html.contains("ACD"));
+        assert!(!html.contains("{{"));
     }
 
     #[test]
