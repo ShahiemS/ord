@@ -291,15 +291,17 @@
   .content-media-upload-status[data-state="error"] { color: #b42318; }
   .content-rich { border: 1px solid var(--line); border-radius: 9px; background: white; overflow: hidden; }
   .content-rich:focus-within { border-color: var(--accent); }
-  .content-rich-toolbar { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px; border-bottom: 1px solid var(--line); background: #f8f9fc; }
-  .content-rich-toolbar button { display: inline-flex; align-items: center; justify-content: center; min-width: 40px; height: 38px; padding: 0 9px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--ink); font-size: 14px; font-weight: 600; }
+  .content-rich-toolbar { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px; border-bottom: 1px solid var(--line); background: #f8f9fc; }
+  .content-rich-toolbar button { display: inline-flex; align-items: center; justify-content: center; min-width: 46px; height: 42px; padding: 0 11px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--ink); font-size: 16px; font-weight: 600; }
   .content-rich-toolbar button:hover { border-color: var(--line); background: white; }
-  .content-rich-toolbar svg { width: 18px; height: 18px; }
+  .content-rich-toolbar svg { width: 20px; height: 20px; }
   .content-rich-code-toggle { margin-left: auto; }
-  .content-rich-code-toggle[aria-pressed="true"] { border-color: var(--accent); background: var(--lav); color: var(--accent); }
+  .content-rich-code-toggle[aria-pressed="true"], .content-rich-expanded > .content-rich-toolbar [data-rich-expand] { border-color: var(--accent); background: var(--lav); color: var(--accent); }
   .content-rich-source { display: block; width: 100%; min-height: 200px; padding: 14px 16px; border: 0; font: 13px/1.6 ui-monospace, SFMono-Regular, monospace; resize: vertical; }
   .content-rich-source[hidden] { display: none; }
-  .content-rich-editor { min-height: 160px; max-height: 480px; padding: 14px 16px; overflow-y: auto; font-size: 14px; line-height: 1.65; }
+  .content-rich-editor { min-height: 160px; max-height: 480px; padding: 14px 16px; overflow-y: auto; font-size: 14px; line-height: 1.65; resize: vertical; }
+  .content-rich-expanded .content-rich-editor { min-height: 420px; max-height: 70vh; }
+  .content-rich-expanded .content-rich-source { min-height: 420px; }
   .content-rich-editor:empty::before { content: "Write content..."; color: var(--muted); }
   .content-rich-editor h1 { margin: 18px 0 8px; font-size: 26px; }
   .content-rich-editor h2 { margin: 16px 0 6px; font-size: 20px; }
@@ -335,11 +337,13 @@
   .content-sub-field:last-child { margin-bottom: 0; }
   .content-sub-label { display: block; margin: 0 0 5px; color: var(--muted); font-size: 12px; font-weight: 600; }
   .content-block .content-rich { border-color: var(--line); }
-  .content-block .content-rich-toolbar { padding: 4px; gap: 2px; }
-  .content-block .content-rich-toolbar button { min-width: 30px; height: 28px; padding: 0 6px; font-size: 12px; }
-  .content-block .content-rich-toolbar svg { width: 14px; height: 14px; }
-  .content-block .content-rich-editor { min-height: 80px; max-height: 220px; padding: 10px 12px; font-size: 13px; }
-  .content-block .content-rich-source { min-height: 80px; padding: 10px 12px; font-size: 12px; }
+  .content-block .content-rich-toolbar { padding: 6px; gap: 4px; }
+  .content-block .content-rich-toolbar button { min-width: 38px; height: 34px; padding: 0 8px; font-size: 14px; }
+  .content-block .content-rich-toolbar svg { width: 18px; height: 18px; }
+  .content-block .content-rich-editor { min-height: 100px; max-height: 280px; padding: 10px 12px; font-size: 13px; }
+  .content-block .content-rich-expanded .content-rich-editor { min-height: 300px; max-height: 60vh; }
+  .content-block .content-rich-expanded .content-rich-source { min-height: 300px; }
+  .content-block .content-rich-source { min-height: 100px; padding: 10px 12px; font-size: 12px; }
   .content-sub-media .content-block-image img { max-height: 140px; }
   .content-sub-media .content-media-selection,
   .content-sub-link .content-media-selection { margin-bottom: 6px; background: white; }

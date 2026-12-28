@@ -169,6 +169,7 @@
     const editor = group.querySelector('[data-content-rich-editor]');
     const source = group.querySelector('[data-content-rich-source]');
     const codeToggle = group.querySelector('[data-rich-code]');
+    const expandToggle = group.querySelector('[data-rich-expand]');
     const codeTags = {
       bold: ['<strong>', '</strong>'],
       italic: ['<em>', '</em>'],
@@ -242,6 +243,12 @@
         codeToggle.title = 'View HTML source';
       }
       sync();
+    });
+    expandToggle.addEventListener('click', () => {
+      const expanded = group.classList.toggle('content-rich-expanded');
+      expandToggle.setAttribute('aria-pressed', expanded ? 'true' : 'false');
+      expandToggle.title = expanded ? 'Collapse editor' : 'Expand editor';
+      expandToggle.setAttribute('aria-label', expandToggle.title);
     });
     group.querySelectorAll('[data-rich-cmd]').forEach((button) => {
       button.addEventListener('click', () => {
@@ -352,6 +359,18 @@
       });
     };
 
+    const syncLibraryAlt = (field, asset) => {
+      const scope = field.closest('[data-repeater-item]')
+        || field.closest('[data-content-block]');
+      if (!scope) return;
+      const key = field.dataset.blockField || field.dataset.repeaterField || '';
+      const keys = [`${key}_alt`, `${key}_alt_text`, 'alt', 'alt_text'];
+      const alt = keys.map((name) => scope.querySelector(
+        `[data-block-field="${name}"], [data-repeater-field="${name}"]`
+      )).find((candidate) => candidate && candidate !== field);
+      if (alt) alt.value = typeof asset.alt_text === 'string' ? asset.alt_text : '';
+    };
+
     const bindScope = (scope) => {
       scope.querySelectorAll('[data-content-rich]').forEach((rich) => {
         if (rich.dataset.contentBound) return;
@@ -366,12 +385,14 @@
           pickMedia(hidden.value, (asset) => {
             hidden.value = asset.url;
             updateSubImage(hidden, container);
+            syncLibraryAlt(hidden, asset);
             serialize();
           });
         });
         container.querySelector('[data-sub-clear]').addEventListener('click', () => {
           hidden.value = '';
           updateSubImage(hidden, container);
+          syncLibraryAlt(hidden, { alt_text: '' });
           serialize();
         });
       });
@@ -493,12 +514,14 @@
           pickMedia(url.value, (asset) => {
             url.value = asset.url;
             updateImage(block);
+            syncLibraryAlt(url, asset);
             serialize();
           });
         });
         block.querySelector('[data-block-image-clear]').addEventListener('click', () => {
           url.value = '';
           updateImage(block);
+          syncLibraryAlt(url, { alt_text: '' });
           serialize();
         });
       }

@@ -727,6 +727,7 @@ async fn picker(
                 "mime_type": asset.mime,
                 "size": size_label(asset.size),
                 "thumbnail_url": thumbnail,
+                "alt_text": asset.alt,
             })
         })
         .collect();
@@ -2183,6 +2184,7 @@ mod tests {
         assert_eq!(picker["assets"].as_array().unwrap().len(), 1);
         assert_eq!(picker["assets"][0]["url"], url);
         assert_eq!(picker["assets"][0]["thumbnail_url"], thumb);
+        assert_eq!(picker["assets"][0]["alt_text"], "Blue sky");
         assert_eq!(picker["has_more"], false);
         assert_eq!(
             request(&app, "GET", &picker_url, vec![], &bob_cookies, "")

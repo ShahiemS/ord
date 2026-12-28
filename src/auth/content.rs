@@ -2045,7 +2045,7 @@ pub(super) fn field_input(
     }
 }
 
-const RICH_TOOLBAR: &str = r#"<div class="content-rich-toolbar" role="toolbar" aria-label="Text formatting"><button type="button" data-rich-cmd="bold" title="Bold" aria-label="Bold"><b>B</b></button><button type="button" data-rich-cmd="italic" title="Italic" aria-label="Italic"><i>I</i></button><button type="button" data-rich-cmd="underline" title="Underline" aria-label="Underline"><u>U</u></button><button type="button" data-rich-cmd="strikeThrough" title="Strikethrough" aria-label="Strikethrough"><s>S</s></button><button type="button" data-rich-cmd="h1" title="Heading 1" aria-label="Heading 1">H1</button><button type="button" data-rich-cmd="h2" title="Heading 2" aria-label="Heading 2">H2</button><button type="button" data-rich-cmd="h3" title="Heading 3" aria-label="Heading 3">H3</button><button type="button" data-rich-cmd="h4" title="Heading 4" aria-label="Heading 4">H4</button><button type="button" data-rich-cmd="h5" title="Heading 5" aria-label="Heading 5">H5</button><button type="button" data-rich-cmd="insertUnorderedList" title="Bullet list" aria-label="Bullet list">&bull;&ndash;</button><button type="button" data-rich-cmd="insertOrderedList" title="Numbered list" aria-label="Numbered list">1&ndash;</button><button type="button" data-rich-cmd="createLink" title="Insert link" aria-label="Insert link"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M10 14a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.5 1.5M14 10a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.5-1.5"/></svg></button><button type="button" data-rich-cmd="removeFormat" title="Clear formatting" aria-label="Clear formatting">Tx</button><button class="content-rich-code-toggle" type="button" data-rich-code title="View HTML source" aria-label="View HTML source">&lt;/&gt;</button></div>"#;
+const RICH_TOOLBAR: &str = r#"<div class="content-rich-toolbar" role="toolbar" aria-label="Text formatting"><button type="button" data-rich-cmd="bold" title="Bold" aria-label="Bold"><b>B</b></button><button type="button" data-rich-cmd="italic" title="Italic" aria-label="Italic"><i>I</i></button><button type="button" data-rich-cmd="underline" title="Underline" aria-label="Underline"><u>U</u></button><button type="button" data-rich-cmd="strikeThrough" title="Strikethrough" aria-label="Strikethrough"><s>S</s></button><button type="button" data-rich-cmd="h1" title="Heading 1" aria-label="Heading 1">H1</button><button type="button" data-rich-cmd="h2" title="Heading 2" aria-label="Heading 2">H2</button><button type="button" data-rich-cmd="h3" title="Heading 3" aria-label="Heading 3">H3</button><button type="button" data-rich-cmd="h4" title="Heading 4" aria-label="Heading 4">H4</button><button type="button" data-rich-cmd="h5" title="Heading 5" aria-label="Heading 5">H5</button><button type="button" data-rich-cmd="insertUnorderedList" title="Bullet list" aria-label="Bullet list">&bull;&ndash;</button><button type="button" data-rich-cmd="insertOrderedList" title="Numbered list" aria-label="Numbered list">1&ndash;</button><button type="button" data-rich-cmd="createLink" title="Insert link" aria-label="Insert link"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M10 14a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.5 1.5M14 10a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.5-1.5"/></svg></button><button type="button" data-rich-cmd="removeFormat" title="Clear formatting" aria-label="Clear formatting">Tx</button><button type="button" data-rich-expand title="Expand editor" aria-label="Expand editor" aria-pressed="false"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M8 3H3v5M16 3h5v5M21 16v5h-5M8 21H3v-5"/></svg></button><button class="content-rich-code-toggle" type="button" data-rich-code title="View HTML source" aria-label="View HTML source">&lt;/&gt;</button></div>"#;
 
 fn rich_editor(hidden_input: &str, labelledby: &str) -> String {
     format!(
@@ -2258,7 +2258,67 @@ fn parse_sub_fields(
             fields,
         });
     }
-    Ok(out)
+    Ok(merge_link_pairs(out))
+}
+
+fn link_pair_label(label: &str) -> String {
+    let label = label.trim_end();
+    let merged = if label.to_ascii_lowercase().ends_with(" label") {
+        label[..label.len() - 6].trim_end()
+    } else {
+        label
+    };
+    if merged.is_empty() { "Link".into() } else { merged.into() }
+}
+
+/// Existing block configs often model a link as separate `<key>_label` and
+/// `<key>_url` fields. Present those pairs as one link popup while preserving
+/// their established storage keys and template tokens.
+fn merge_link_pairs(fields: Vec<SubFieldDef>) -> Vec<SubFieldDef> {
+    let mut merged = HashMap::new();
+    let mut skip = Vec::new();
+    for (index, field) in fields.iter().enumerate() {
+        let Some(base) = field.key.strip_suffix("_label") else {
+            continue;
+        };
+        let url_key = format!("{base}_url");
+        let Some(url_index) = fields.iter().position(|item| item.key == url_key) else {
+            continue;
+        };
+        let target_key = format!("{base}_target");
+        let target_index = fields.iter().position(|item| item.key == target_key);
+        if field.kind != "text"
+            || fields[url_index].kind != "url"
+            || target_index.is_some_and(|item| !matches!(fields[item].kind.as_str(), "text" | "url"))
+            || fields.iter().any(|item| item.key == base)
+        {
+            continue;
+        }
+        merged.insert(
+            index,
+            SubFieldDef {
+                key: base.to_owned(),
+                label: link_pair_label(&field.label),
+                kind: "link".into(),
+                fields: Vec::new(),
+            },
+        );
+        skip.push(url_index);
+        if let Some(index) = target_index {
+            skip.push(index);
+        }
+    }
+    fields
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, field)| {
+            if skip.contains(&index) {
+                None
+            } else {
+                Some(merged.remove(&index).unwrap_or(field))
+            }
+        })
+        .collect()
 }
 
 /// Parses and validates a `blocks` field's `config` JSON into block definitions.
@@ -3875,6 +3935,23 @@ mod tests {
         )
         .is_err());
         assert!(parse_blocks_config("[]").is_err());
+    }
+
+    #[test]
+    fn legacy_link_pairs_merge_into_link_fields() {
+        let config = r#"{"blocks":[{"type":"text-image","label":"Text and image","fields":[{"key":"heading","label":"Heading","kind":"text"},{"key":"link_label","label":"Link label","kind":"text"},{"key":"link_url","label":"Link URL","kind":"url"},{"key":"link_target","label":"Link target","kind":"text"},{"key":"image","label":"Image","kind":"media"}]}]}"#;
+        let defs = parse_blocks_config(config).unwrap();
+        assert_eq!(defs[0].fields.len(), 3);
+        assert_eq!(defs[0].fields[1].key, "link");
+        assert_eq!(defs[0].fields[1].label, "Link");
+        assert_eq!(defs[0].fields[1].kind, "link");
+        let markup = block_templates("", &defs);
+        assert!(markup.contains("data-sub-link=\"link\""));
+        assert!(!markup.contains("type=\"url\" data-block-field=\"link_url\""));
+        assert!(valid_blocks(
+            r#"[{"type":"text-image","link_label":"Read more","link_url":"https://example.nl","link_target":"_self"}]"#,
+            &defs
+        ));
     }
 
     #[test]
