@@ -38,7 +38,7 @@ for db in ord_trial ord_restored; do
   mysql -h127.0.0.1 -uroot -NB "$db" -e 'SHOW TABLES' > "$RUNNER_TEMP/$db.tables"
   mysqldump -h127.0.0.1 -uroot --skip-comments --no-tablespaces --set-gtid-purged=OFF "$db" > "$RUNNER_TEMP/$db.sql"
 done
-test "$(wc -l < "$RUNNER_TEMP/ord_trial.tables")" -eq 12
+test "$(wc -l < "$RUNNER_TEMP/ord_trial.tables")" -eq 15
 cmp "$RUNNER_TEMP/ord_trial.sql" "$RUNNER_TEMP/ord_restored.sql"
 export DATABASE_URL=mysql://root:root@127.0.0.1:3306/ord_restored
 launch
