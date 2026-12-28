@@ -2668,6 +2668,7 @@ pub(super) fn media_picker_dialog() -> &'static str {
 <header class="content-picker-heading"><div><p class="eyebrow">WORKSPACE MEDIA</p><h2 id="content-picker-heading">Choose from library</h2><p>Select a file to use in this field.</p></div><button type="button" data-content-picker-close aria-label="Close media library"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
 <div class="content-picker-search"><label class="sr-only" for="content-picker-search">Search media by file name</label><input id="content-picker-search" type="search" placeholder="Search by file name..." maxlength="100" data-content-picker-search></div>
 <p class="content-picker-status" data-content-picker-status role="status" aria-live="polite"></p><div class="content-picker-grid" data-content-picker-grid></div>
+<input type="file" accept=".png,.jpg,.jpeg,.webp,.gif" data-content-picker-replace hidden>
 <div class="content-picker-footer"><a href="/ord-manage/media" target="_blank" rel="noopener noreferrer">Manage media library</a><div><button class="secondary" type="button" data-content-picker-previous>Previous</button><span data-content-picker-page>Page 1</span><button class="secondary" type="button" data-content-picker-next>Next</button></div></div></dialog>"#
 }
 

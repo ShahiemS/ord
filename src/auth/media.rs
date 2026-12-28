@@ -448,16 +448,19 @@ struct UploadedAsset {
     mime_type: &'static str,
 }
 
-fn upload_response(headers: &HeaderMap, assets: Vec<UploadedAsset>) -> Response {
-    let json = headers
+fn accepts_json(headers: &HeaderMap) -> bool {
+    headers
         .get(header::ACCEPT)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| {
             value
                 .split(',')
                 .any(|part| part.split(';').next().unwrap_or_default().trim() == "application/json")
-        });
-    if json {
+        })
+}
+
+fn upload_response(headers: &HeaderMap, assets: Vec<UploadedAsset>) -> Response {
+    if accepts_json(headers) {
         (
             StatusCode::CREATED,
             [(header::CACHE_CONTROL, "no-store")],
@@ -573,6 +576,18 @@ impl Asset {
     fn image(&self) -> bool {
         self.mime.starts_with("image/")
     }
+}
+
+fn asset_payload(asset: &Asset) -> serde_json::Value {
+    serde_json::json!({
+        "id": asset.id,
+        "url": asset.url(),
+        "name": asset.name,
+        "mime_type": asset.mime,
+        "size": size_label(asset.size),
+        "thumbnail_url": asset.image().then(|| format!("/uploads/{}/thumbnail", asset.key)),
+        "alt_text": asset.alt,
+    })
 }
 
 async fn load(state: &AppState, ctx: &Context, id: u64) -> Result<Asset, Response> {
@@ -717,19 +732,7 @@ async fn picker(
     let assets: Vec<_> = assets
         .into_iter()
         .map(Asset::from_row)
-        .map(|asset| {
-            let thumbnail = asset
-                .image()
-                .then(|| format!("/uploads/{}/thumbnail", asset.key));
-            serde_json::json!({
-                "url": asset.url(),
-                "name": asset.name,
-                "mime_type": asset.mime,
-                "size": size_label(asset.size),
-                "thumbnail_url": thumbnail,
-                "alt_text": asset.alt,
-            })
-        })
+        .map(|asset| asset_payload(&asset))
         .collect();
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
@@ -1030,11 +1033,31 @@ async fn replace_image(
     if filename != asset.filename {
         remember_filename(&mut tx, &asset).await?;
     }
+    let byte_size = prepared.data.len() as u64;
+    let updated = Asset {
+        id,
+        key: asset.key.clone(),
+        filename: filename.clone(),
+        name: original_name.clone(),
+        mime: prepared.mime.to_owned(),
+        size: byte_size,
+        width: prepared.width,
+        height: prepared.height,
+        alt: asset.alt.clone(),
+    };
     database(sqlx::query(&crate::db::sql("UPDATE media_assets SET filename = ?, original_name = ?, mime_type = ?, byte_size = ?, width = ?, height = ?, data = ?, thumbnail = ?, updated_at = UTC_TIMESTAMP() WHERE id = ? AND workspace_id = ?"))
-        .bind(filename).bind(original_name).bind(prepared.mime).bind(prepared.data.len() as u64)
+        .bind(filename).bind(original_name).bind(prepared.mime).bind(byte_size)
         .bind(prepared.width).bind(prepared.height).bind(prepared.data).bind(prepared.thumbnail)
         .bind(id).bind(ctx.workspace_id).execute(&mut *tx).await)?;
     database(tx.commit().await)?;
+    if accepts_json(&headers) {
+        return Ok((
+            StatusCode::OK,
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(serde_json::json!({ "asset": asset_payload(&updated) })),
+        )
+            .into_response());
+    }
     Ok(web::redirect(
         &headers,
         &format!("/ord-manage/media/{id}?replaced=1"),
@@ -1390,6 +1413,13 @@ mod tests {
         assert!(detail.contains("name=\"filename\""));
         assert!(detail.contains("data-media-replace"));
         assert!(detail.contains("data-max-files=\"1\""));
+        let payload = asset_payload(&asset);
+        assert_eq!(payload["id"], 4);
+        assert_eq!(payload["url"], asset.url());
+        assert_eq!(payload["thumbnail_url"], "/uploads/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/thumbnail");
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ACCEPT, "application/json".parse().unwrap());
+        assert!(accepts_json(&headers));
         asset.mime = "application/pdf".into();
         assert!(!detail_body(&asset, &ctx, "").contains("data-media-replace"));
         assert!(upload_form(&ctx).contains("data-media-dropzone"));
@@ -2182,6 +2212,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         let picker: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(picker["assets"].as_array().unwrap().len(), 1);
+        assert_eq!(picker["assets"][0]["id"], id);
         assert_eq!(picker["assets"][0]["url"], url);
         assert_eq!(picker["assets"][0]["thumbnail_url"], thumb);
         assert_eq!(picker["assets"][0]["alt_text"], "Blue sky");

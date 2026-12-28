@@ -31,7 +31,9 @@
     const previous = dialog.querySelector('[data-content-picker-previous]');
     const next = dialog.querySelector('[data-content-picker-next]');
     const pageLabel = dialog.querySelector('[data-content-picker-page]');
+    const replaceInput = dialog.querySelector('[data-content-picker-replace]');
     let active = null;
+    let replacing = null;
     let page = 1;
     let requestId = 0;
     let controller;
@@ -64,11 +66,14 @@
         if (!Array.isArray(data.assets)) throw new Error('Could not load the media library.');
         data.assets.forEach((asset) => {
           if (!validMediaUrl(asset.url) || typeof asset.name !== 'string') return;
-          const button = document.createElement('button');
-          button.type = 'button';
-          button.className = 'content-picker-item';
-          button.setAttribute('aria-label', `Choose ${asset.name}`);
-          button.setAttribute('aria-pressed', String(asset.url === active.selected));
+          const item = document.createElement('article');
+          item.className = 'content-picker-item';
+          item.dataset.selected = String(asset.url === active.selected);
+          const choose = document.createElement('button');
+          choose.type = 'button';
+          choose.className = 'content-picker-select';
+          choose.setAttribute('aria-label', `Choose ${asset.name}`);
+          choose.setAttribute('aria-pressed', String(asset.url === active.selected));
           const thumbnail = document.createElement('span');
           thumbnail.className = 'content-picker-thumbnail';
           const imageUrl = thumbnailUrl(asset.url);
@@ -87,12 +92,26 @@
           name.title = asset.name;
           const size = document.createElement('small');
           size.textContent = asset.size || '';
-          button.append(thumbnail, name, size);
-          button.addEventListener('click', () => {
+          choose.append(thumbnail, name, size);
+          choose.addEventListener('click', () => {
             active.choose(asset);
             dialog.close();
           });
-          grid.append(button);
+          item.append(choose);
+          if (Number.isFinite(asset.id) && asset.mime_type?.startsWith('image/')) {
+            const replace = document.createElement('button');
+            replace.type = 'button';
+            replace.className = 'content-picker-replace';
+            replace.textContent = 'Replace';
+            replace.title = `Replace ${asset.name}`;
+            replace.addEventListener('click', () => {
+              replacing = asset;
+              replaceInput.value = '';
+              replaceInput.click();
+            });
+            item.append(replace);
+          }
+          grid.append(item);
         });
         status.textContent = data.assets.length ? 'Choose a file below.'
           : search.value.trim() ? 'No files match your search.' : 'Your library is empty. Close this window and drop a file into the field to upload it.';
@@ -108,6 +127,56 @@
         if (request === requestId) grid.setAttribute('aria-busy', 'false');
       }
     }
+
+    replaceInput.addEventListener('change', async () => {
+      const file = replaceInput.files[0];
+      const asset = replacing;
+      if (!file || !asset || !active) return;
+      replacing = null;
+      if (file.size > 10 * 1024 * 1024) {
+        status.textContent = 'Each file must be 10 MB or smaller.';
+        status.dataset.state = 'error';
+        replaceInput.value = '';
+        return;
+      }
+      status.textContent = `Replacing ${asset.name}...`;
+      status.dataset.state = 'loading';
+      grid.setAttribute('aria-busy', 'true');
+      try {
+        const body = new FormData();
+        body.append('csrf', active.csrf);
+        body.append('workspace_id', active.workspace);
+        body.append('file', file);
+        const data = await mediaResponse(await fetch(`/ord-manage/media/${asset.id}/replace`, {
+          method: 'POST',
+          headers: { Accept: 'application/json' },
+          credentials: 'same-origin',
+          body,
+        }));
+        const updated = data.asset;
+        if (!updated || !validMediaUrl(updated.url) || typeof updated.name !== 'string') {
+          throw new Error('Could not confirm the replacement.');
+        }
+        if (!dialog.open || !active) return;
+        if (active.selected === asset.url) {
+          active.selected = updated.url;
+          active.choose(updated);
+        }
+        await load(page);
+        if (dialog.open) {
+          status.textContent = `${updated.name} replaced.`;
+          status.dataset.state = 'ready';
+        }
+      } catch (error) {
+        if (dialog.open) {
+          status.textContent = error.message || 'Could not replace the image. Please try again.';
+          status.dataset.state = 'error';
+        }
+      } finally {
+        if (dialog.open) grid.setAttribute('aria-busy', 'false');
+        replaceInput.value = '';
+      }
+    });
 
     search.addEventListener('input', () => {
       clearTimeout(timer);
@@ -354,6 +423,7 @@
       }
       libraryPickers.get(dialog)({
         workspace: form.querySelector('[name="workspace_id"]').value,
+        csrf: form.querySelector('[name="csrf"]').value,
         selected,
         choose,
       });
@@ -988,6 +1058,7 @@
         if (!libraryPickers.has(dialog)) libraryPickers.set(dialog, createLibraryPicker(dialog));
         libraryPickers.get(dialog)({
           workspace: form.querySelector('[name="workspace_id"]').value,
+          csrf: form.querySelector('[name="csrf"]').value,
           selected: value.value,
           choose: (asset) => {
             chooseAsset(asset);

@@ -1,12 +1,12 @@
 <section class="block-text-image mx-auto w-full max-w-[1300px] py-6 sm:py-10" data-flip="{{image_left}}">
-  <div class="grid items-center gap-8 lg:grid-cols-2 lg:gap-14">
+  <div class="grid items-center gap-8 {{#if image}}lg:grid-cols-2 lg:gap-14{{/if}}">
     <div>
       <h2 class="section-title">{{heading}}</h2>
       <div class="ad-copy mt-5 !max-w-none !p-0">{{body:raw}}</div>
-      <a href="{{link_url}}" target="{{link_target}}" class="text-link mt-6">{{link_label}} <img src="/themes/almeredirect/assets/icons/ArrowRight02Icon.svg" class="icon" alt="" aria-hidden="true"></a>
+      {{#if link_url}}<a href="{{link_url}}" target="{{link_target}}" class="text-link mt-6">{{link_label}} <img src="/themes/almeredirect/assets/icons/ArrowRight02Icon.svg" class="icon" alt="" aria-hidden="true"></a>{{/if}}
     </div>
-    <div class="ti-media">
+    {{#if image}}<div class="ti-media">
       <img src="{{image}}" class="h-64 w-full rounded-lg object-cover sm:h-80 lg:h-[420px]" alt="{{alt}}">
-    </div>
+    </div>{{/if}}
   </div>
 </section>
