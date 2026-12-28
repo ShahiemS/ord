@@ -43,6 +43,10 @@ label = "LLMs"
 url = "/ord-manage/plugins/ord-seo/settings?tab=llms"
 
 [[nav.children]]
+label = "Analytics"
+url = "/ord-manage/plugins/ord-seo/settings?tab=analytics"
+
+[[nav.children]]
 label = "404 Monitor"
 url = "/ord-manage/plugins/ord-seo/settings?tab=404%20monitor"
 
@@ -375,3 +379,38 @@ kind = "not_found_log"
 section = "404 Monitor"
 group = "Recorded requests"
 hint = "Latest 100 URLs, grouped by path. Up to 1,000 unique paths per workspace are stored; existing URLs continue counting at the limit. Disabling monitoring keeps existing records."
+
+[[settings.fields]]
+key = "google_verification"
+label = "Verification token"
+kind = "text"
+section = "Analytics"
+category = "Integrations"
+group = "Google Search Console"
+group_hint = "Verify site ownership in Google Search Console."
+hint = "The content value of the google-site-verification meta tag from Search Console."
+
+[[settings.fields]]
+key = "google_analytics_id"
+label = "Measurement ID"
+kind = "text"
+section = "Analytics"
+group = "Google Analytics"
+group_hint = "Adds the gtag.js snippet to every public page."
+hint = "Your GA4 measurement ID, for example G-XXXXXXXXXX."
+
+[[settings.fields]]
+key = "analytics_consent"
+label = "Require marketing consent"
+kind = "boolean"
+section = "Analytics"
+group = "Google Analytics"
+hint = "Only loads Google Analytics after the visitor grants marketing consent. The script also listens for an ord:consent event so a cookie banner can enable it without a reload."
+
+[[settings.fields]]
+key = "analytics_consent_cookie"
+label = "Consent cookie"
+kind = "text"
+section = "Analytics"
+group = "Google Analytics"
+hint = "Cookie checked for a granted value (1, true, yes or granted). Defaults to ord_marketing_consent."

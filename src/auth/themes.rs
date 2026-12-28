@@ -446,6 +446,7 @@ pub(super) fn referenced_collections(
         &theme.page,
     ]
     .into_iter()
+    .chain(theme.blocks.values().map(String::as_str))
     .flat_map(|template| template.split("{{").skip(1))
     .filter_map(|part| part.split_once("}}"))
     .filter_map(|(token, _)| token.trim().strip_prefix("#each "))
@@ -604,11 +605,25 @@ fn fill(
     output
 }
 
+/// Render context for `{{#each collection:…}}` loops inside block partials.
+pub(super) struct BlockScope<'a> {
+    pub(super) entries: &'a [Entry],
+    pub(super) menus: &'a Values,
+    pub(super) site: &'a Values,
+    pub(super) site_html: &'a std::collections::HashSet<String>,
+    pub(super) plugins: &'a Values,
+}
+
 /// Fills a `block-<type>.html` partial with one block's values. Every token is
 /// escaped except `{{html}}`, which holds sanitized rich text. Partials support
-/// `{{#each}}` repeaters and `{{#if}}…{{else}}…{{/if}}` conditionals over the
-/// block's stored values.
-fn fill_block(template: &str, block: &serde_json::Map<String, serde_json::Value>) -> String {
+/// `{{#each}}` repeaters, `{{#if}}…{{else}}…{{/if}}` conditionals over the
+/// block's stored values, and `{{#each collection:…}}` loops rendered like
+/// template-level collection loops (fields escaped as plain text).
+fn fill_block(
+    template: &str,
+    block: &serde_json::Map<String, serde_json::Value>,
+    scope: &BlockScope<'_>,
+) -> String {
     const CLOSE: &str = "{{/each}}";
     let mut output = String::new();
     let mut rest = template;
@@ -621,11 +636,32 @@ fn fill_block(template: &str, block: &serde_json::Map<String, serde_json::Value>
         let token = rest[start + 2..start + 2 + end].trim();
         let after = &rest[start + 2 + end + 2..];
         if let Some(key) = token.strip_prefix("#each ") {
+            let key = key.trim();
             if let Some(close_at) = after.find(CLOSE) {
-                if let Some(items) = block.get(key.trim()).and_then(|value| value.as_array()) {
+                let inner = &after[..close_at];
+                if let Some(collection) = CollectionQuery::parse(key) {
+                    let plain_fields = std::collections::HashSet::new();
+                    for entry in scope
+                        .entries
+                        .iter()
+                        .filter(|entry| entry.collection.as_ref() == Some(&collection))
+                    {
+                        output.push_str(&fill(
+                            inner,
+                            &entry.vars,
+                            &entry.fields,
+                            &plain_fields,
+                            &[],
+                            scope.menus,
+                            scope.site,
+                            scope.site_html,
+                            scope.plugins,
+                        ));
+                    }
+                } else if let Some(items) = block.get(key).and_then(|value| value.as_array()) {
                     for item in items {
                         if let Some(object) = item.as_object() {
-                            output.push_str(&fill_block(&after[..close_at], object));
+                            output.push_str(&fill_block(inner, object, scope));
                         }
                     }
                 }
@@ -674,6 +710,7 @@ fn fill_block(template: &str, block: &serde_json::Map<String, serde_json::Value>
                         else_html
                     },
                     block,
+                    scope,
                 ));
                 rest = &after[end_after..];
             } else {
@@ -780,7 +817,11 @@ fn default_block(block: &serde_json::Map<String, serde_json::Value>) -> String {
 /// Renders a `blocks` field's stored JSON array to HTML for `{{field:key}}`.
 /// Each block uses the theme's `block-<type>.html` partial, or a built-in
 /// default when the theme does not define one.
-pub(super) fn render_blocks(data: &str, templates: &HashMap<String, String>) -> String {
+pub(super) fn render_blocks(
+    data: &str,
+    templates: &HashMap<String, String>,
+    scope: &BlockScope<'_>,
+) -> String {
     let Ok(blocks) = serde_json::from_str::<Vec<serde_json::Map<String, serde_json::Value>>>(data)
     else {
         return String::new();
@@ -791,7 +832,7 @@ pub(super) fn render_blocks(data: &str, templates: &HashMap<String, String>) -> 
             |block| match block.get("type").and_then(|kind| kind.as_str()) {
                 Some(kind) => templates
                     .get(kind)
-                    .map(|template| fill_block(template, block))
+                    .map(|template| fill_block(template, block, scope))
                     .unwrap_or_else(|| default_block(block)),
                 None => String::new(),
             },
@@ -1653,10 +1694,32 @@ mod tests {
         }
     }
 
+    fn empty_block_scope() -> (
+        Values,
+        Values,
+        std::collections::HashSet<String>,
+        Values,
+    ) {
+        (
+            Values::new(),
+            Values::new(),
+            std::collections::HashSet::new(),
+            Values::new(),
+        )
+    }
+
     #[test]
     fn blocks_render_with_theme_partials_or_defaults() {
+        let (menus, site, site_html, plugins) = empty_block_scope();
+        let scope = BlockScope {
+            entries: &[],
+            menus: &menus,
+            site: &site,
+            site_html: &site_html,
+            plugins: &plugins,
+        };
         let data = r#"[{"type":"heading","level":"h3","text":"Welkom"},{"type":"text","html":"<p>Body</p>"},{"type":"quote","text":"Mooi","cite":"Sanne"},{"type":"image","url":"/uploads/k/foto.jpg","alt":"Foto"},{"type":"divider"},{"type":"unknown"}]"#;
-        let defaults = render_blocks(data, &HashMap::new());
+        let defaults = render_blocks(data, &HashMap::new(), &scope);
         assert!(defaults.contains("<h3>Welkom</h3>"));
         assert!(defaults.contains("<p>Body</p>"));
         assert!(defaults.contains("<blockquote><p>Mooi</p><cite>Sanne</cite></blockquote>"));
@@ -1668,16 +1731,29 @@ mod tests {
                 "heading".into(),
                 "<header class=\"x\">{{text}} ({{level}})</header>".into(),
             )]),
+            &scope,
         );
         assert!(themed.contains("<header class=\"x\">Welkom (h3)</header>"));
         assert!(!themed.contains("<h3>"));
-        let escaped = render_blocks(r#"[{"type":"heading","text":"<script>"}]"#, &HashMap::new());
+        let escaped = render_blocks(
+            r#"[{"type":"heading","text":"<script>"}]"#,
+            &HashMap::new(),
+            &scope,
+        );
         assert!(escaped.contains("&lt;script&gt;"));
-        assert_eq!(render_blocks("not json", &HashMap::new()), "");
+        assert_eq!(render_blocks("not json", &HashMap::new(), &scope), "");
     }
 
     #[test]
     fn block_partials_support_if_else_conditionals() {
+        let (menus, site, site_html, plugins) = empty_block_scope();
+        let scope = BlockScope {
+            entries: &[],
+            menus: &menus,
+            site: &site,
+            site_html: &site_html,
+            plugins: &plugins,
+        };
         let templates = HashMap::from([(
             "text-image".into(),
             concat!(
@@ -1691,6 +1767,7 @@ mod tests {
         let html = render_blocks(
             r#"[{"type":"text-image","heading":"Hallo","link_url":"","items":[],"flag":"true"},{"type":"text-image","image":"/uploads/k/f.jpg","link_url":"https://x.nl","link_label":"Lees","items":[{"label":"Een"}],"flag":"true"}]"#,
             &templates,
+            &scope,
         );
         assert_eq!(html.matches("<img").count(), 1);
         assert!(html.contains(r#"<img src="/uploads/k/f.jpg">"#));
@@ -1699,6 +1776,50 @@ mod tests {
         assert_eq!(html.matches("<li>").count(), 1);
         assert!(html.contains("ACD"));
         assert!(!html.contains("{{"));
+    }
+
+    #[test]
+    fn block_partials_loop_referenced_collections() {
+        let (menus, site, site_html, plugins) = empty_block_scope();
+        let query = CollectionQuery::parse("collection:posts limit:2").unwrap();
+        let entries = [
+            Entry {
+                vars: Values::from([
+                    ("title".into(), "Eerste".into()),
+                    ("url".into(), "/posts/eerste".into()),
+                ]),
+                fields: Values::from([("bron".into(), "1Almere".into())]),
+                collection: Some(query.clone()),
+            },
+            Entry {
+                vars: Values::from([
+                    ("title".into(), "Tweede".into()),
+                    ("url".into(), "/posts/tweede".into()),
+                ]),
+                fields: Values::new(),
+                collection: Some(query),
+            },
+            Entry {
+                vars: Values::from([("title".into(), "Sibling".into())]),
+                fields: Values::new(),
+                collection: None,
+            },
+        ];
+        let scope = BlockScope {
+            entries: &entries,
+            menus: &menus,
+            site: &site,
+            site_html: &site_html,
+            plugins: &plugins,
+        };
+        let templates = HashMap::from([(
+            "nieuws".into(),
+            "{{#each collection:posts limit:2}}<a href=\"{{url}}\">{{title}} — {{field:bron}}{{#if gesponsord}} (ad){{/if}}</a>{{/each}}".into(),
+        )]);
+        let html = render_blocks(r#"[{"type":"nieuws","heading":"x"}]"#, &templates, &scope);
+        assert!(html.contains(r#"<a href="/posts/eerste">Eerste — 1Almere</a>"#));
+        assert!(html.contains(r#"<a href="/posts/tweede">Tweede — </a>"#));
+        assert!(!html.contains("Sibling"));
     }
 
     #[test]

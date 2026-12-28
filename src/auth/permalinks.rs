@@ -1027,6 +1027,96 @@ async fn public_entry(
     let block_templates = theme
         .as_ref()
         .map_or(&fallback_blocks, |theme| &theme.blocks);
+    // Collections are resolved before the entry body so `{{#each collection:…}}`
+    // loops inside block partials render the same entries as template loops.
+    let mut collection_entries: Vec<super::themes::Entry> = Vec::new();
+    let mut pagination: HashMap<String, String> = HashMap::new();
+    let mut menus = HashMap::new();
+    let mut site_values = HashMap::new();
+    let mut site_html_fields = std::collections::HashSet::new();
+    let empty_plugins = HashMap::new();
+    if let Some(theme) = &theme {
+        let collections = super::themes::referenced_collections(
+            theme,
+            row.get::<Option<&str>, _>("collection_slug"),
+        );
+        let paginated_count = collections
+            .iter()
+            .filter(|collection| collection.paginated)
+            .count();
+        if paginated_count > 1 {
+            return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+        let requested_page = if paginated_count == 0 {
+            1
+        } else {
+            match requested_page(uri) {
+                Ok(page) => page,
+                Err(()) => return axum::http::StatusCode::BAD_REQUEST.into_response(),
+            }
+        };
+        for collection in collections {
+            let skip = if collection.paginated {
+                let total = match collection_query(&collection, workspace_id, &title_raw, true)
+                    .build_query_scalar::<i64>()
+                    .fetch_one(pool)
+                    .await
+                {
+                    Ok(total) => total as u64,
+                    Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                };
+                let pages = total.div_ceil(u64::from(collection.limit)).max(1);
+                if u64::from(requested_page) > pages {
+                    return themed_not_found(pool, workspace_id, path, base_url).await;
+                }
+                pagination = pagination_values(uri, requested_page, total, collection.limit);
+                u64::from(requested_page - 1) * u64::from(collection.limit)
+            } else {
+                u64::from(collection.skip)
+            };
+            let mut query = collection_query(&collection, workspace_id, &title_raw, false);
+            query
+                .push(" ORDER BY ")
+                .push(collection.order_by())
+                .push(" LIMIT ")
+                .push_bind(u32::from(collection.limit))
+                .push(" OFFSET ")
+                .push_bind(skip);
+            let rows = match query.build().fetch_all(pool).await {
+                Ok(rows) => rows,
+                Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            };
+            collection_entries.extend(rows.iter().filter_map(|entry| {
+                let slug = entry.get::<Option<&str>, _>("slug")?;
+                let url = entry_url(
+                    entry.get::<&str, _>("permalink_pattern"),
+                    slug,
+                    entry.get::<i32, _>("permalink_slash") != 0,
+                )?;
+                let fields = serde_json::from_str(entry.get::<&str, _>("data")).ok()?;
+                Some(super::themes::Entry {
+                    vars: HashMap::from([
+                        ("title".into(), web::escape(entry.get::<&str, _>("title"))),
+                        ("slug".into(), web::escape(slug)),
+                        ("url".into(), web::escape(&url)),
+                        ("date".into(), web::escape(&entry_date_for_row(entry, &row))),
+                    ]),
+                    fields,
+                    collection: Some(collection.clone()),
+                })
+            }));
+        }
+        menus = super::menus::rendered_menus(pool, workspace_id).await;
+        (site_values, site_html_fields) =
+            super::customizer::site_values(pool, workspace_id).await;
+    }
+    let block_scope = super::themes::BlockScope {
+        entries: &collection_entries,
+        menus: &menus,
+        site: &site_values,
+        site_html: &site_html_fields,
+        plugins: &empty_plugins,
+    };
     let mut body = String::new();
     let mut html_fields = std::collections::HashSet::new();
     let mut block_fields = Vec::new();
@@ -1042,7 +1132,7 @@ async fn public_entry(
             continue;
         };
         if kind == "blocks" {
-            let rendered = super::themes::render_blocks(value, block_templates);
+            let rendered = super::themes::render_blocks(value, block_templates, &block_scope);
             body.push_str(&format!(
                 "<div><dd class=\"entry-blocks\">{rendered}</dd></div>"
             ));
@@ -1092,26 +1182,6 @@ async fn public_entry(
         ""
     };
     let page = if let Some(theme) = theme {
-        let collections = super::themes::referenced_collections(
-            &theme,
-            row.get::<Option<&str>, _>("collection_slug"),
-        );
-        let paginated_count = collections
-            .iter()
-            .filter(|collection| collection.paginated)
-            .count();
-        if paginated_count > 1 {
-            return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        }
-        let requested_page = if paginated_count == 0 {
-            1
-        } else {
-            match requested_page(uri) {
-                Ok(page) => page,
-                Err(()) => return axum::http::StatusCode::BAD_REQUEST.into_response(),
-            }
-        };
-        let mut pagination = HashMap::new();
         let siblings = sqlx::query(&crate::db::sql("SELECT title, slug, CAST(data AS CHAR) AS data, DATE_FORMAT(created_at, '%Y-%m-%dT%H:%i:%sZ') AS created FROM content_entries WHERE content_type_id = ? AND status = 'published' ORDER BY updated_at DESC, id DESC LIMIT 50"))
             .bind(row.get::<u64, _>("collection_id"))
             .fetch_all(pool)
@@ -1127,7 +1197,7 @@ async fn public_entry(
                     if let Some(data) = fields.get(key).filter(|data| !data.trim().is_empty()) {
                         fields.insert(
                             key.clone(),
-                            super::themes::render_blocks(data, &theme.blocks),
+                            super::themes::render_blocks(data, &theme.blocks, &block_scope),
                         );
                     }
                 }
@@ -1153,57 +1223,7 @@ async fn public_entry(
                 })
             })
             .collect();
-        for collection in collections {
-            let skip = if collection.paginated {
-                let total = match collection_query(&collection, workspace_id, &title_raw, true)
-                    .build_query_scalar::<i64>()
-                    .fetch_one(pool)
-                    .await
-                {
-                    Ok(total) => total as u64,
-                    Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-                };
-                let pages = total.div_ceil(u64::from(collection.limit)).max(1);
-                if u64::from(requested_page) > pages {
-                    return themed_not_found(pool, workspace_id, path, base_url).await;
-                }
-                pagination = pagination_values(uri, requested_page, total, collection.limit);
-                u64::from(requested_page - 1) * u64::from(collection.limit)
-            } else {
-                u64::from(collection.skip)
-            };
-            let mut query = collection_query(&collection, workspace_id, &title_raw, false);
-            query
-                .push(" ORDER BY ")
-                .push(collection.order_by())
-                .push(" LIMIT ")
-                .push_bind(u32::from(collection.limit))
-                .push(" OFFSET ")
-                .push_bind(skip);
-            let rows = match query.build().fetch_all(pool).await {
-                Ok(rows) => rows,
-                Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-            };
-            entries.extend(rows.iter().filter_map(|entry| {
-                let slug = entry.get::<Option<&str>, _>("slug")?;
-                let url = entry_url(
-                    entry.get::<&str, _>("permalink_pattern"),
-                    slug,
-                    entry.get::<i32, _>("permalink_slash") != 0,
-                )?;
-                let fields = serde_json::from_str(entry.get::<&str, _>("data")).ok()?;
-                Some(super::themes::Entry {
-                    vars: HashMap::from([
-                        ("title".into(), web::escape(entry.get::<&str, _>("title"))),
-                        ("slug".into(), web::escape(slug)),
-                        ("url".into(), web::escape(&url)),
-                        ("date".into(), web::escape(&entry_date_for_row(entry, &row))),
-                    ]),
-                    fields,
-                    collection: Some(collection.clone()),
-                })
-            }));
-        }
+        entries.extend(collection_entries);
         let mut vars = HashMap::from([
             ("title".into(), title.clone()),
             ("site_title".into(), site.clone()),
@@ -1225,9 +1245,6 @@ async fn public_entry(
             ),
         ]);
         vars.extend(pagination);
-        let menus = super::menus::rendered_menus(pool, workspace_id).await;
-        let (site_values, site_html_fields) =
-            super::customizer::site_values(pool, workspace_id).await;
         let plugin_vars = super::plugins::template_vars(
             pool,
             workspace_id,
