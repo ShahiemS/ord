@@ -6,10 +6,8 @@
           <p class="mt-5 max-w-[260px] text-[14px] leading-[1.75] text-mint">AlmereDirect is dé online stadsgids van Almere. Vind snel lokale bedrijven, winkels, horeca, diensten en specialisten per stadsdeel, van Almere Stad tot Almere Poort.</p>
         </div>
         <div>
-          <h2 class="footer-title">Categorieën</h2>
-          <ul class="footer-links">
-            {{#each collection:categories sort:title}}<li><a href="{{url}}">{{title}}</a></li>{{/each}}
-          </ul>
+          <h2 class="footer-title">Ontdekken</h2>
+          {{menu:ontdekken}}
         </div>
         <div>
           <h2 class="footer-title">Stadsdelen</h2>
@@ -19,23 +17,11 @@
         </div>
         <div>
           <h2 class="footer-title">Voor ondernemers</h2>
-          <ul class="footer-links">
-            <li><a href="/?gids=aanmelden">Bedrijf aanmelden</a></li>
-            <li><a href="/?gids=claimen">Bedrijf claimen</a></li>
-            <li><a href="/?gids=adverteren">Premium vermeldingen</a></li>
-            <li><a href="/ord-manage/login">Inloggen</a></li>
-          </ul>
+          {{menu:voorondernemers}}
         </div>
         <div>
           <h2 class="footer-title">AlmereDirect</h2>
-          <ul class="footer-links">
-            <li><a href="#main">Over ons</a></li>
-            <li><button data-page="Contact" type="button">Contact</button></li>
-            <li><button data-page="Veelgestelde vragen" type="button">Veelgestelde vragen</button></li>
-            <li><button data-page="Privacybeleid" type="button">Privacybeleid</button></li>
-            <li><button data-page="Algemene voorwaarden" type="button">Algemene voorwaarden</button></li>
-            <li><button data-page="Cookievoorwaarden" type="button">Cookievoorwaarden</button></li>
-          </ul>
+          {{menu:almeredirect}}
         </div>
       </div>
       <div class="mt-9 flex flex-col gap-x-6 gap-y-4 border-t border-white/15 py-5 text-[13px] text-mint sm:flex-row sm:flex-wrap sm:items-center sm:justify-between lg:mt-12">

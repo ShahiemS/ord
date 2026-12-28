@@ -20,7 +20,7 @@
 
 <section class="mx-auto w-full max-w-[1300px] pb-9 pt-5 sm:pb-12 sm:pt-7 lg:pb-14 lg:pt-8">
   <div class="grid items-start gap-8 lg:grid-cols-[280px_minmax(0,1fr)] lg:gap-10">
-    <details class="aside-filters rounded-lg border border-line p-5 sm:p-6">
+    <details class="aside-filters rounded-lg border border-line p-5 sm:p-6" open>
       <summary class="flex cursor-pointer list-none items-center justify-between gap-3 text-[18px] font-bold text-petrol">Filters <img src="/themes/almeredirect/assets/icons/ArrowDown01Icon.svg" class="icon filters-chevron" alt="" aria-hidden="true"></summary>
       <div class="mt-5">
         <h3 class="text-sm font-bold text-body">Stadsdeel</h3>
@@ -92,8 +92,14 @@
 </section>
 
 <section class="mx-auto w-full max-w-[1300px] pb-10 sm:pb-14" aria-label="Meer categorieën">
-  <h2 class="section-title">Meer categorieën</h2>
-  <div class="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+  <div class="flex items-center justify-between gap-4">
+    <h2 class="section-title">Meer categorieën</h2>
+    <div class="ad-slider-nav flex gap-2">
+      <button type="button" class="ad-slider-btn" data-slider-prev aria-label="Vorige categorieën"><img src="/themes/almeredirect/assets/icons/ArrowRight01Icon.svg" class="icon" alt="" aria-hidden="true"></button>
+      <button type="button" class="ad-slider-btn" data-slider-next aria-label="Volgende categorieën"><img src="/themes/almeredirect/assets/icons/ArrowRight01Icon.svg" class="icon" alt="" aria-hidden="true"></button>
+    </div>
+  </div>
+  <div class="ad-cat-slider mt-5">
     {{#each entries}}<a href="{{url}}" class="info-card transition hover:border-teal hover:shadow-sm" data-entry="{{slug}}"><div class="info-icon"><img src="/themes/almeredirect/assets/icons/GridViewIcon.svg" class="icon" alt="" aria-hidden="true"></div><h3 class="card-title">{{title}}</h3><p class="text-[15px] leading-[1.7] text-body">{{field:beschrijving}}</p></a>{{/each}}
   </div>
 </section>

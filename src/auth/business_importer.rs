@@ -13,6 +13,10 @@ const ID: &str = "business-importer";
 const ROOT: &str = "/ord-manage/plugins/business-importer";
 const OVERPASS: &str = "https://overpass-api.de/api/interpreter";
 const PDOK: &str = "https://api.pdok.nl/bzk/locatieserver/search/v3_1/free";
+const DISTRICT_BOUNDARIES: &str =
+    "https://api.pdok.nl/cbs/wijken-en-buurten-2025/ogc/v1/collections/wijken/items";
+const MAX_OSM_CANDIDATES: usize = 500;
+const MAX_IMPORT: usize = 50;
 const DISTRICTS: &[&str] = &[
     "Almere Buiten",
     "Almere Stad",
@@ -86,6 +90,7 @@ const FIELDS: &[(&str, &str, &str)] = &[
     ("phone_link", "Telefoonlink", "telefoonlink|phonelink"),
     ("email", "E-mailadres", "email|emailadres"),
     ("website", "Website", "website|url"),
+    ("logo", "Logo-URL", "logo|logourl"),
     ("website_label", "Websitelabel", "websitelabel"),
     (
         "opening_hours",
@@ -212,20 +217,217 @@ fn normalize(value: &str) -> String {
         .collect()
 }
 
-fn overpass_query(category: &str, district: &str) -> Result<String, &'static str> {
+type GeoPolygon = Vec<Vec<[f64; 2]>>;
+
+struct DistrictArea {
+    polygons: Vec<GeoPolygon>,
+    bbox: [f64; 4],
+    source: String,
+    wijk_count: usize,
+}
+
+fn district_range(district: &str) -> Result<(u8, u8), &'static str> {
+    match district {
+        "Almere Haven" => Ok((1, 16)),
+        "Almere Stad" => Ok((17, 40)),
+        "Almere Buiten" => Ok((41, 59)),
+        "Almere Poort" => Ok((60, 74)),
+        "Almere Hout" => Ok((75, 85)),
+        "Almere Pampus" => Ok((96, 96)),
+        _ => Err("Kies een geldig stadsdeel."),
+    }
+}
+
+fn boundary_url(district: &str) -> Result<url::Url, &'static str> {
+    let (lower, upper) = district_range(district)?;
+    let mut url =
+        url::Url::parse(DISTRICT_BOUNDARIES).map_err(|_| "Ongeldige PDOK-grenzenservice.")?;
+    url.query_pairs_mut().append_pair("f", "json").append_pair("limit", "100")
+        .append_pair("filter", &format!("gemeentecode = 'GM0034' AND wijkcode >= 'WK0034{lower:02}' AND wijkcode <= 'WK0034{upper:02}'"));
+    Ok(url)
+}
+
+impl DistrictArea {
+    fn from_pdok(value: &Value, district: &str) -> Result<Self, &'static str> {
+        let (lower, upper) = district_range(district)?;
+        if value["type"] != "FeatureCollection"
+            || value["links"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|link| link["rel"] == "next")
+        {
+            return Err(
+                "PDOK gaf geen volledige stadsdeelgrens. De import is gestopt, niet als nul bedrijven behandeld.",
+            );
+        }
+        let features = value["features"].as_array().filter(|features| !features.is_empty()).ok_or("Geen CBS-wijkgrenzen voor dit stadsdeel gevonden. Import gestopt; geen lege OSM-grens gebruikt.")?;
+        let mut area = Self {
+            polygons: Vec::new(),
+            bbox: [
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+            ],
+            source: boundary_url(district)?.to_string(),
+            wijk_count: features.len(),
+        };
+        for feature in features {
+            let properties = &feature["properties"];
+            let number = properties["wijkcode"]
+                .as_str()
+                .and_then(|code| code.strip_prefix("WK0034"))
+                .filter(|suffix| suffix.len() == 2)
+                .and_then(|suffix| suffix.parse::<u8>().ok());
+            if properties["gemeentecode"] != "GM0034"
+                || !number.is_some_and(|number| (lower..=upper).contains(&number))
+            {
+                return Err(
+                    "PDOK-grenzen horen niet uitsluitend bij het gekozen stadsdeel. Import gestopt.",
+                );
+            }
+            let coordinates = feature["geometry"]["coordinates"].clone();
+            let polygons = match feature["geometry"]["type"].as_str() {
+                Some("MultiPolygon") => serde_json::from_value::<Vec<GeoPolygon>>(coordinates),
+                Some("Polygon") => {
+                    serde_json::from_value::<GeoPolygon>(coordinates).map(|polygon| vec![polygon])
+                }
+                _ => return Err("PDOK gaf geen bruikbare wijkpolygonen."),
+            }
+            .map_err(|_| "Ongeldige coördinaten in de PDOK-grenzen.")?;
+            if polygons.is_empty() {
+                return Err("PDOK gaf een lege wijkpolygoon.");
+            }
+            for polygon in polygons {
+                if polygon.is_empty() {
+                    return Err("PDOK gaf een lege wijkpolygoon.");
+                }
+                for ring in &polygon {
+                    if ring.len() < 4 || ring.first() != ring.last() {
+                        return Err("PDOK gaf een onvolledige polygoonring.");
+                    }
+                    for [lon, lat] in ring {
+                        if !lon.is_finite()
+                            || !lat.is_finite()
+                            || !(4.8..=5.7).contains(lon)
+                            || !(52.1..=52.8).contains(lat)
+                        {
+                            return Err("PDOK-grenskoördinaten liggen buiten de regio Almere.");
+                        }
+                        area.bbox[0] = area.bbox[0].min(*lon);
+                        area.bbox[1] = area.bbox[1].min(*lat);
+                        area.bbox[2] = area.bbox[2].max(*lon);
+                        area.bbox[3] = area.bbox[3].max(*lat);
+                    }
+                }
+                area.polygons.push(polygon);
+            }
+        }
+        if area.bbox[0] >= area.bbox[2] || area.bbox[1] >= area.bbox[3] {
+            return Err("PDOK-stadsdeelgrens heeft geen oppervlakte.");
+        }
+        Ok(area)
+    }
+
+    fn contains(&self, lon: f64, lat: f64) -> bool {
+        lon.is_finite()
+            && lat.is_finite()
+            && self.polygons.iter().any(|polygon| {
+                ring_contains(&polygon[0], lon, lat)
+                    && !polygon
+                        .iter()
+                        .skip(1)
+                        .any(|hole| ring_contains(hole, lon, lat))
+            })
+    }
+}
+
+fn ring_contains(ring: &[[f64; 2]], lon: f64, lat: f64) -> bool {
+    let mut inside = false;
+    for edge in ring.windows(2) {
+        let ([x1, y1], [x2, y2]) = (edge[0], edge[1]);
+        let cross = (lon - x1) * (y2 - y1) - (lat - y1) * (x2 - x1);
+        if cross.abs() < 1e-12
+            && lon >= x1.min(x2) - 1e-10
+            && lon <= x1.max(x2) + 1e-10
+            && lat >= y1.min(y2) - 1e-10
+            && lat <= y1.max(y2) + 1e-10
+        {
+            return true;
+        }
+        if (y1 > lat) != (y2 > lat) && lon < (x2 - x1) * (lat - y1) / (y2 - y1) + x1 {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+async fn load_district_area(
+    client: &reqwest::Client,
+    district: &str,
+) -> Result<DistrictArea, &'static str> {
+    let url = boundary_url(district)?;
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|_| "PDOK-stadsdeelgrenzen konden niet worden opgehaald. Import gestopt.")?;
+    let value = bounded_json_limit(response, 6_000_000).await?;
+    DistrictArea::from_pdok(&value, district)
+}
+
+fn overpass_query(
+    category: &str,
+    district: &str,
+    area: &DistrictArea,
+) -> Result<String, &'static str> {
     let (_, _, _, tag) = CATEGORIES
         .iter()
         .find(|(key, _, _, _)| *key == category)
         .ok_or("Kies een geldige categorie.")?;
-    if !DISTRICTS.contains(&district) {
-        return Err("Kies een geldig stadsdeel.");
-    }
+    district_range(district)?;
     let (key, value) = tag
         .split_once('=')
         .ok_or("Ongeldige categorieconfiguratie.")?;
+    let [west, south, east, north] = area.bbox;
+    let (west, south, east, north) = (
+        west - 0.000001,
+        south - 0.000001,
+        east + 0.000001,
+        north + 0.000001,
+    );
+    let limit = MAX_OSM_CANDIDATES + 1;
     Ok(format!(
-        "[out:json][timeout:25][maxsize:16777216];area[\"name\"=\"Almere\"][\"boundary\"=\"administrative\"]->.city;area(area.city)[\"name\"=\"{district}\"]->.district;nwr(area.district)[\"{key}\"=\"{value}\"][\"name\"];out center 80;"
+        "[out:json][timeout:25][maxsize:16777216];nwr({south:.8},{west:.8},{north:.8},{east:.8})[\"{key}\"=\"{value}\"][\"name\"];out center {limit};"
     ))
+}
+
+fn retain_district_elements(value: &mut Value, area: &DistrictArea) -> Result<usize, &'static str> {
+    if value.get("remark").is_some() {
+        return Err("Overpass gaf een onvolledig resultaat. Probeer later opnieuw.");
+    }
+    let elements = value["elements"]
+        .as_array_mut()
+        .ok_or("Ongeldig Overpass-antwoord.")?;
+    if elements.len() > MAX_OSM_CANDIDATES {
+        return Err(
+            "Meer dan 500 OSM-resultaten in het zoekvenster. Import gestopt om geen onvolledige selectie te tonen.",
+        );
+    }
+    let before = elements.len();
+    elements.retain(|element| {
+        let location = if element["type"] == "node" {
+            element
+        } else {
+            &element["center"]
+        };
+        match (location["lon"].as_f64(), location["lat"].as_f64()) {
+            (Some(lon), Some(lat)) => area.contains(lon, lat),
+            _ => false,
+        }
+    });
+    Ok(before - elements.len())
 }
 
 fn parse_overpass(
@@ -317,13 +519,14 @@ fn parse_overpass(
         } else {
             &element["center"]
         };
-        if let (Some(lat), Some(lon)) = (location["lat"].as_f64(), location["lon"].as_f64()) {
-            if (52.2..=52.6).contains(&lat) && (5.0..=5.5).contains(&lon) {
-                business.facts.insert("latitude".into(), lat.to_string());
-                business.facts.insert("longitude".into(), lon.to_string());
-            }
+        if let (Some(lat), Some(lon)) = (location["lat"].as_f64(), location["lon"].as_f64())
+            && (52.2..=52.6).contains(&lat)
+            && (5.0..=5.5).contains(&lon)
+        {
+            business.facts.insert("latitude".into(), lat.to_string());
+            business.facts.insert("longitude".into(), lon.to_string());
         }
-        business.notes.push("OSM-vermelding en stadsdeelpolygoon zijn geen bewijs van actuele bedrijfsactiviteit. Controleer de fysieke vestiging.".into());
+        business.notes.push("De OSM-locatie ligt binnen de CBS/PDOK-wijken van het stadsdeel. Dit is geen bewijs van actuele bedrijfsactiviteit; controleer de fysieke vestiging.".into());
         if business.facts.contains_key("opening_hours") {
             business.notes.push("Openingstijden komen uit OSM, zijn niet automatisch actueel en blijven in de oorspronkelijke OSM-notatie.".into());
         }
@@ -345,12 +548,19 @@ fn parse_overpass(
     businesses.sort_by_key(|(chain, business)| (*chain, normalize(&business.name)));
     Ok(businesses
         .into_iter()
-        .take(limit.min(10))
+        .take(limit.min(MAX_OSM_CANDIDATES))
         .map(|(_, business)| business)
         .collect())
 }
 
-async fn bounded_json(mut response: reqwest::Response) -> Result<Value, &'static str> {
+async fn bounded_json(response: reqwest::Response) -> Result<Value, &'static str> {
+    bounded_json_limit(response, 1_500_000).await
+}
+
+async fn bounded_json_limit(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Value, &'static str> {
     if !response.status().is_success() {
         return Err("De externe databron is tijdelijk niet beschikbaar of beperkt verzoeken.");
     }
@@ -360,7 +570,7 @@ async fn bounded_json(mut response: reqwest::Response) -> Result<Value, &'static
         .await
         .map_err(|_| "Databron kon niet worden gelezen.")?
     {
-        if bytes.len() + chunk.len() > 1_500_000 {
+        if bytes.len() + chunk.len() > max_bytes {
             return Err("Antwoord van databron is te groot. Verklein de import.");
         }
         bytes.extend_from_slice(&chunk);
@@ -699,6 +909,180 @@ fn contact_links(
     contact
 }
 
+fn find_logo(html: &str, base: &url::Url) -> Option<String> {
+    let document = Document::parse_document(html);
+    let selector = Selector::parse("img[src]").ok()?;
+    document.select(&selector).take(200).find_map(|image| {
+        let label = ["alt", "class", "id"]
+            .iter()
+            .filter_map(|key| image.value().attr(key))
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+        let src = image.value().attr("src")?;
+        if !label.contains("logo") && !src.to_lowercase().contains("logo") {
+            return None;
+        }
+        base.join(src)
+            .ok()
+            .and_then(|url| ai::source_url(url.as_str()))
+            .filter(|url| site_host(url) == site_host(base) && url.as_str().len() <= 2000)
+            .map(|url| url.to_string())
+    })
+}
+
+fn logo_thumbnail(bytes: Vec<u8>) -> Result<Vec<u8>, &'static str> {
+    let format = image::guess_format(&bytes).map_err(|_| "Geen ondersteunde logo-afbeelding.")?;
+    if !matches!(
+        format,
+        image::ImageFormat::Png
+            | image::ImageFormat::Jpeg
+            | image::ImageFormat::WebP
+            | image::ImageFormat::Gif
+    ) {
+        return Err("Geen ondersteunde logo-afbeelding.");
+    }
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(32 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader
+        .decode()
+        .map_err(|_| "Logo kon niet veilig worden verwerkt.")?;
+    let mut output = std::io::Cursor::new(Vec::new());
+    image
+        .thumbnail(160, 160)
+        .write_to(&mut output, image::ImageFormat::Png)
+        .map_err(|_| "Logo kon niet worden verwerkt.")?;
+    Ok(output.into_inner())
+}
+
+async fn fetch_logo(raw: &str) -> Result<Vec<u8>, &'static str> {
+    let url = ai::source_url(raw).ok_or("Ongeldige logo-URL.")?;
+    let mut robots_url = url.clone();
+    robots_url.set_path("/robots.txt");
+    robots_url.set_query(None);
+    let robots = public_page(robots_url.as_str(), None).await?;
+    if (robots.status != 404 && !(200..300).contains(&robots.status))
+        || robots_blocks(
+            &robots.body,
+            &format!(
+                "{}{}",
+                url.path(),
+                url.query().map_or(String::new(), |q| format!("?{q}"))
+            ),
+        )
+    {
+        return Err("Logo niet toegestaan door robots.txt.");
+    }
+    let host = url.host_str().ok_or("Geen host.")?;
+    let port = url
+        .port_or_known_default()
+        .filter(|port| matches!(port, 80 | 443))
+        .ok_or("Ongeldige poort.")?;
+    let addresses = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|_| "DNS-opzoeking mislukt.")?
+        .collect::<Vec<_>>();
+    if addresses.is_empty() || addresses.iter().any(|address| !ai::public_ip(address.ip())) {
+        return Err("Niet-openbaar netwerkadres geblokkeerd.");
+    }
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve_to_addrs(host, &addresses)
+        .connect_timeout(Duration::from_secs(4))
+        .timeout(Duration::from_secs(8))
+        .user_agent("OrdBusinessImporter/1.0")
+        .build()
+        .map_err(|_| "Logo-client niet beschikbaar.")?;
+    let mut response = client
+        .get(url.clone())
+        .send()
+        .await
+        .map_err(|_| "Logo niet bereikbaar.")?;
+    if !response.status().is_success() {
+        return Err("Logo niet beschikbaar; redirects worden niet gevolgd.");
+    }
+    let kind = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim();
+    if !matches!(
+        kind,
+        "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+    ) {
+        return Err("Geen ondersteund rasterlogo; bekijk de bron handmatig.");
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "Logo onleesbaar.")? {
+        if bytes.len() + chunk.len() > 512_000 {
+            return Err("Logo is te groot voor een voorbeeld.");
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    tokio::task::spawn_blocking(move || logo_thumbnail(bytes))
+        .await
+        .map_err(|_| "Logo-verwerking mislukt.")?
+}
+
+async fn logo_preview(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, index)): Path<(String, usize)>,
+) -> PageResult {
+    let ctx = context(&state, &headers).await?;
+    require_enabled(&state, &ctx).await?;
+    let (_, batch, _) = load_batch(&state.pool, &ctx, &id).await?;
+    let business = batch
+        .businesses
+        .get(index)
+        .ok_or_else(|| failure(StatusCode::NOT_FOUND, "Geen logo."))?;
+    let url = business
+        .facts
+        .get("logo")
+        .and_then(|raw| ai::source_url(raw))
+        .filter(|logo| {
+            business
+                .facts
+                .get("website")
+                .and_then(|raw| ai::source_url(raw))
+                .is_some_and(|website| site_host(logo) == site_host(&website))
+        })
+        .ok_or_else(|| failure(StatusCode::NOT_FOUND, "Geen logo."))?;
+    static LOGO_JOBS: LazyLock<tokio::sync::Semaphore> =
+        LazyLock::new(|| tokio::sync::Semaphore::new(3));
+    let _permit = LOGO_JOBS
+        .acquire()
+        .await
+        .map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE, "Probeer opnieuw."))?;
+    let bytes = tokio::time::timeout(Duration::from_secs(16), fetch_logo(url.as_str()))
+        .await
+        .map_err(|_| failure(StatusCode::GATEWAY_TIMEOUT, "Logo niet bereikbaar."))?
+        .map_err(|_| {
+            failure(
+                StatusCode::NOT_FOUND,
+                "Geen veilig logovoorbeeld beschikbaar.",
+            )
+        })?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, "private, max-age=300"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
 async fn enrich_website_inner(business: &mut Business) -> Result<(), &'static str> {
     let raw = business
         .facts
@@ -744,16 +1128,18 @@ async fn enrich_website_inner(business: &mut Business) -> Result<(), &'static st
         .facts
         .insert("website_label".into(), site_host(&home.url));
     business.sources.push(home.url.to_string());
+    if let Some(logo) = find_logo(&home.body, &home.url) {
+        business.facts.insert("logo".into(), logo);
+    }
     let contact = contact_links(&home.body, &home.url, &mut business.facts);
     if let Some(contact) = contact.filter(|contact| *contact != home.url.as_str()) {
         let contact_url = url::Url::parse(&contact).map_err(|_| "Ongeldige contactpagina.")?;
-        if !robots_blocks(&robots.body, contact_url.path()) {
-            if let Ok(page) = public_page(&contact, Some(&robots.body)).await {
-                if (200..300).contains(&page.status) {
-                    contact_links(&page.body, &page.url, &mut business.facts);
-                    business.sources.push(page.url.to_string());
-                }
-            }
+        if !robots_blocks(&robots.body, contact_url.path())
+            && let Ok(page) = public_page(&contact, Some(&robots.body)).await
+            && (200..300).contains(&page.status)
+        {
+            contact_links(&page.body, &page.url, &mut business.facts);
+            business.sources.push(page.url.to_string());
         }
     }
     if let Some(phone) = business.facts.get("phone") {
@@ -1001,6 +1387,16 @@ async fn mark_duplicates(
     Ok(())
 }
 
+fn select_candidates(businesses: &mut Vec<Business>, count: usize) -> usize {
+    let duplicates = businesses
+        .iter()
+        .filter(|business| business.duplicate)
+        .count();
+    businesses.retain(|business| !business.duplicate);
+    businesses.truncate(count.min(MAX_IMPORT));
+    duplicates
+}
+
 async fn store_batch(pool: &MySqlPool, id: &str, batch: &Batch) -> Result<(), &'static str> {
     let payload =
         serde_json::to_string(batch).map_err(|_| "Importresultaat kon niet worden voorbereid.")?;
@@ -1024,7 +1420,6 @@ async fn run_import(
     count: usize,
     with_ai: bool,
 ) -> Result<(), &'static str> {
-    let query = overpass_query(&batch.category, &batch.district)?;
     let client = reqwest::Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
@@ -1033,19 +1428,42 @@ async fn run_import(
         .user_agent("OrdBusinessImporter/1.0 (OpenStreetMap directory import)")
         .build()
         .map_err(|_| "Databronclient niet beschikbaar.")?;
+    let area = load_district_area(&client, &batch.district).await?;
+    batch.notes.push(format!(
+        "Zoekgebied gecontroleerd: {} wijken via CBS/PDOK.",
+        area.wijk_count
+    ));
+    store_batch(&state.pool, id, batch).await?;
+    let query = overpass_query(&batch.category, &batch.district, &area)?;
     let response = client
         .post(OVERPASS)
         .form(&[("data", query)])
         .send()
         .await
         .map_err(|_| "Overpass kon niet worden bereikt. Probeer later opnieuw.")?;
-    batch.businesses = parse_overpass(
-        &bounded_json(response).await?,
-        &batch.category,
-        &batch.district,
-        count,
-    )?;
-    batch.notes.push(format!("{} OSM-resultaten binnen de geselecteerde stadsdeelpolygoon. Een ontbrekende OSM-polygoon kan ook nul resultaten opleveren; er wordt niet uitgeweken naar heel Almere.", batch.businesses.len()));
+    let mut osm = bounded_json(response).await?;
+    let outside = retain_district_elements(&mut osm, &area)?;
+    batch.businesses = parse_overpass(&osm, &batch.category, &batch.district, MAX_OSM_CANDIDATES)?;
+    for business in &mut batch.businesses {
+        business.sources.push(area.source.clone());
+    }
+    batch.notes.push(format!("{} bedrijven in het gekozen gebied gevonden. Buiten het gebied of zonder locatie overgeslagen: {outside}.", batch.businesses.len()));
+    let schema = content::ai_schema(&state.pool, workspace_id, collection_id)
+        .await
+        .map_err(|_| "Doelcollectie niet meer beschikbaar.")?;
+    mark_duplicates(
+        &state.pool,
+        workspace_id,
+        collection_id,
+        &mut batch.businesses,
+        &schema,
+    )
+    .await?;
+    let duplicates = select_candidates(&mut batch.businesses, count);
+    batch.notes.push(format!(
+        "{} nieuwe bedrijven worden aangevuld. Mogelijke dubbelen overgeslagen: {duplicates}.",
+        batch.businesses.len()
+    ));
     batch.state = "enriching".into();
     store_batch(&state.pool, id, batch).await?;
     let mut tasks = tokio::task::JoinSet::new();
@@ -1095,10 +1513,12 @@ async fn run_import(
     if with_ai && !batch.businesses.is_empty() {
         batch.state = "writing".into();
         store_batch(&state.pool, id, batch).await?;
-        if let Err(error) = generate_seo(state, workspace_id, &mut batch.businesses).await {
-            batch
-                .notes
-                .push(format!("AI-teksten niet (volledig) beschikbaar: {error}"));
+        for chunk in batch.businesses.chunks_mut(5) {
+            if let Err(error) = generate_seo(state, workspace_id, chunk).await {
+                batch
+                    .notes
+                    .push(format!("AI-teksten niet (volledig) beschikbaar: {error}"));
+            }
         }
     }
     batch.state = "ready".into();
@@ -1129,7 +1549,7 @@ async fn index(State(state): State<AppState>, headers: HeaderMap) -> PageResult 
         .map(|district| format!("<option>{district}</option>"))
         .collect::<String>();
     let body = format!(
-        r#"<section class="dashboard ai-workspace"><div class="dashboard-heading"><div><p class="eyebrow">BUSINESS IMPORTER / ALMERE</p><h1>Van bron naar bedrijfsconcept</h1><p class="intro">Overpass → PDOK → bedrijfswebsite → optionele AI-tekst → concept → handmatige publicatie.</p></div><a class="secondary" href="/ord-manage/plugins/ord-ai/settings">OpenAI-sleutel en model</a></div><section class="card"><h2>Nieuwe import</h2><form method="post" action="{ROOT}/start" class="ai-form"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="workspace_id" value="{}"><div><label for="import-collection">Doelcollectie</label><select id="import-collection" name="collection_id" required><option value="">Kies de bedrijfscollectie</option>{options}</select></div><div><label for="import-category">Categorie</label><select id="import-category" name="category">{categories}</select></div><div><label for="import-district">Stadsdeel</label><select id="import-district" name="district">{districts}</select></div><div><label for="import-count">Maximaal aantal bedrijven (1–10)</label><input id="import-count" name="count" type="number" min="1" max="10" value="5" required></div><label class="ai-checkbox"><input type="checkbox" name="with_ai" value="1"> Genereer SEO-conceptteksten met OpenAI (betaalde API-aanroep)</label><p class="field-hint">Zonder OpenAI-sleutel kun je brongegevens ophalen en als concept opslaan. Alleen expliciete openbare contactlinks op de door OSM opgegeven bedrijfswebsite worden overgenomen. Geen adressen of contactgegevens raden. Je koppelt de gegevens daarna aan je collectievelden.</p><div class="message"><strong>Controle blijft noodzakelijk.</strong> OSM kan verouderd zijn. PDOK bevestigt het adres, niet het bedrijf. De importer verifieert geen KvK-status of actuele bedrijfsactiviteit. Ontbrekende gegevens blijven leeg.</div><button class="site-action" type="submit">Bedrijven ophalen</button></form><p class="field-hint">Bronnen: © OpenStreetMap-bijdragers (ODbL), PDOK/BAG en openbare bedrijfswebsites. Bronvermeldingen blijven bij de import bewaard; publiceer passende bronvermelding wanneer je OSM-gegevens gebruikt.</p></section></section>"#,
+        r#"<section class="dashboard ai-workspace"><div class="dashboard-heading"><div><p class="eyebrow">BUSINESS IMPORTER / ALMERE</p><h1>Bedrijven toevoegen</h1><p class="intro">Zoek bedrijven in Almere, controleer de gegevens en sla ze op als concept.</p></div><a class="secondary" href="/ord-manage/plugins/ord-ai/settings">OpenAI-sleutel en model</a></div><section class="card"><h2>Nieuwe import</h2><form method="post" action="{ROOT}/start" class="ai-form"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="workspace_id" value="{}"><div><label for="import-collection">Doelcollectie</label><select id="import-collection" name="collection_id" required><option value="">Kies de bedrijfscollectie</option>{options}</select></div><div><label for="import-category">Categorie</label><select id="import-category" name="category">{categories}</select></div><div><label for="import-district">Stadsdeel</label><select id="import-district" name="district">{districts}</select></div><div><label for="import-count">Aantal bedrijven</label><select id="import-count" name="count"><option value="5">Maximaal 5</option><option value="10">Maximaal 10</option><option value="25">Maximaal 25</option><option value="50">Maximaal 50</option></select><p class="field-hint">Je krijgt alleen gevonden, nieuwe bedrijven. Een grotere import duurt langer.</p></div><label class="ai-checkbox"><input type="checkbox" name="with_ai" value="1"> Laat AI conceptteksten schrijven (OpenAI-kosten)</label><p class="field-hint">We vullen openbare gegevens en beschikbare logo’s aan. AI is optioneel; zonder sleutel kun je ook bedrijven ophalen.</p><div class="message"><strong>Controleer de resultaten.</strong> Bronnen kunnen verouderd zijn. Controleer of het bedrijf nog bestaat en op dit adres zit. Wat we niet weten, blijft leeg.</div><button class="site-action" type="submit">Bedrijven ophalen</button></form><p class="field-hint">Bronnen: © OpenStreetMap-bijdragers (ODbL), CBS Wijken en Buurten 2025 via PDOK (CC BY 4.0), PDOK/BAG en openbare bedrijfswebsites. Bronvermeldingen blijven bij de import bewaard; publiceer passende bronvermelding wanneer je OSM-gegevens gebruikt.</p></section></section>"#,
         ctx.csrf, ctx.workspace_id
     );
     Ok(page(&state, &ctx, "Business Importer", &body).await)
@@ -1151,13 +1571,18 @@ async fn start(
     content::ai_schema(&state.pool, ctx.workspace_id, collection_id).await?;
     let category = values.get("category").cloned().unwrap_or_default();
     let district = values.get("district").cloned().unwrap_or_default();
-    overpass_query(&category, &district)
-        .map_err(|error| failure(StatusCode::BAD_REQUEST, error))?;
+    district_range(&district).map_err(|error| failure(StatusCode::BAD_REQUEST, error))?;
+    if !CATEGORIES.iter().any(|(key, _, _, _)| *key == category) {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "Kies een geldige categorie.",
+        ));
+    }
     let count = values
         .get("count")
         .and_then(|value| value.parse::<usize>().ok())
-        .filter(|count| (1..=10).contains(count))
-        .ok_or_else(|| failure(StatusCode::BAD_REQUEST, "Kies 1–10 bedrijven."))?;
+        .filter(|count| (1..=MAX_IMPORT).contains(count))
+        .ok_or_else(|| failure(StatusCode::BAD_REQUEST, "Kies 1–50 bedrijven."))?;
     let permit = IMPORTING.clone().try_acquire_owned().map_err(|_| {
         failure(
             StatusCode::TOO_MANY_REQUESTS,
@@ -1190,7 +1615,7 @@ async fn start(
     tokio::spawn(async move {
         let _permit = permit;
         let result = tokio::time::timeout(
-            Duration::from_secs(600),
+            Duration::from_secs(1800),
             run_import(
                 &state,
                 ctx.workspace_id,
@@ -1236,7 +1661,7 @@ async fn load_batch(
                 "Importgegevens ongeldig.",
             )
         })?;
-    if row.get::<i64, _>("age") > 660 && !matches!(batch.state.as_str(), "ready" | "failed") {
+    if row.get::<i64, _>("age") > 1860 && !matches!(batch.state.as_str(), "ready" | "failed") {
         batch.state = "failed".into();
         batch.notes.push("Deze import is onderbroken of verlopen, mogelijk door een serverherstart. Er wordt niet automatisch opnieuw opgehaald of AI aangeroepen. Start een nieuwe import.".into());
     }
@@ -1311,7 +1736,11 @@ fn mapped_entries(
         for (key, target) in &mapping {
             entry.insert(
                 format!("f_{target}"),
-                business.facts.get(*key).cloned().unwrap_or_default(),
+                if *key == "logo" && !values.contains_key(&format!("use_logo_{index}")) {
+                    String::new()
+                } else {
+                    business.facts.get(*key).cloned().unwrap_or_default()
+                },
             );
         }
         entries.push(entry);
@@ -1320,10 +1749,76 @@ fn mapped_entries(
                 .map_err(|_| "Brongegevens konden niet worden voorbereid.")?,
         );
     }
-    if entries.is_empty() || entries.len() > 10 {
-        return Err("Selecteer 1–10 niet-dubbele bedrijven.");
+    if entries.is_empty() || entries.len() > MAX_IMPORT {
+        return Err("Selecteer 1–50 niet-dubbele bedrijven.");
     }
     Ok((entries, evidence))
+}
+
+fn progress_panel(batch: &Batch, id: &str, notes: &str) -> String {
+    let current = match batch.state.as_str() {
+        "fetching" => 0,
+        "enriching" => 1,
+        "writing" => 2,
+        _ => 3,
+    };
+    let pending = batch.state != "failed";
+    let (title, hint) = match batch.state.as_str() {
+        "fetching" => (
+            "We zoeken bedrijven",
+            "We zoeken passende bedrijven in het gekozen stadsdeel.",
+        ),
+        "enriching" => (
+            "We vullen de gegevens aan",
+            "Adressen, contactgegevens en beschikbare logo’s worden opgezocht.",
+        ),
+        "writing" => (
+            "We schrijven de conceptteksten",
+            "AI maakt beschrijvingen op basis van de gevonden gegevens.",
+        ),
+        _ => (
+            "De import is niet afgerond",
+            "Er is niets opgeslagen. Bekijk de melding en probeer eventueel opnieuw.",
+        ),
+    };
+    let steps = [
+        "Bedrijven zoeken",
+        "Gegevens aanvullen",
+        "AI-teksten (optioneel)",
+        "Controleren",
+    ]
+    .iter()
+    .enumerate()
+    .map(|(index, label)| {
+        let state = if !pending {
+            "waiting"
+        } else if index < current {
+            "done"
+        } else if index == current {
+            "active"
+        } else {
+            "waiting"
+        };
+        format!(
+            "<li class=\"import-step {state}\"><span>{}</span>{label}</li>",
+            index + 1
+        )
+    })
+    .collect::<String>();
+    format!(
+        "<section class=\"card import-progress\" {}><div class=\"import-progress-head\"><span class=\"import-pulse {}\" aria-hidden=\"true\"></span><div><p class=\"eyebrow\">BUSINESS IMPORTER</p><h1>{title}</h1><p>{hint}</p></div></div><ol class=\"import-steps\">{steps}</ol><p class=\"field-hint\">{} Je controleert de resultaten voordat je iets opslaat.</p><details class=\"import-details\"><summary>Technische details</summary><ul>{notes}</ul></details><div class=\"import-actions\"><a class=\"secondary\" href=\"{ROOT}/batches/{id}\">Status vernieuwen</a><a href=\"{ROOT}\">Nieuwe import</a></div></section>",
+        if pending {
+            "data-business-import-pending aria-live=\"polite\""
+        } else {
+            ""
+        },
+        if pending { "" } else { "is-error" },
+        if pending {
+            "De status wordt automatisch bijgewerkt."
+        } else {
+            "Je kunt veilig opnieuw beginnen."
+        }
+    )
 }
 
 async fn preview(
@@ -1346,26 +1841,7 @@ async fn preview(
         return Ok(page(&state, &ctx, "Business Importer", &body).await);
     }
     if batch.state != "ready" {
-        let pending = batch.state != "failed";
-        let stage = match batch.state.as_str() {
-            "fetching" => "Bedrijven ophalen bij Overpass",
-            "enriching" => "PDOK-adressen en bedrijfswebsites controleren",
-            "writing" => "SEO-conceptteksten genereren",
-            _ => "Import niet afgerond",
-        };
-        let body = format!(
-            "<section class=\"card ai-evidence\" {}><p class=\"eyebrow\">BUSINESS IMPORTER</p><h1>{stage}</h1><ul>{notes}</ul><p>{}</p><a class=\"secondary\" href=\"{ROOT}/batches/{id}\">Status verversen</a> <a class=\"secondary\" href=\"{ROOT}\">Nieuwe import</a></section>",
-            if pending {
-                "data-business-import-pending"
-            } else {
-                ""
-            },
-            if pending {
-                "Deze pagina ververst automatisch. Niets wordt automatisch als concept opgeslagen of gepubliceerd. Je kunt deze URL bewaren en later terugkomen."
-            } else {
-                "Er zijn geen concepten aangemaakt. Probeer later of met een kleinere selectie opnieuw."
-            }
-        );
+        let body = progress_panel(&batch, &id, &notes);
         return Ok(page(&state, &ctx, "Business Importer", &body).await);
     }
     let schema = content::ai_schema(&state.pool, ctx.workspace_id, collection_id).await?;
@@ -1398,11 +1874,12 @@ async fn preview(
             let escaped = web::escape(source);
             format!("<li><a href=\"{escaped}\" target=\"_blank\" rel=\"noopener noreferrer\">{escaped}</a></li>")
         }).collect::<String>();
+        let logo = business.facts.get("logo").filter(|url| ai::source_url(url).is_some()).map(|url| format!("<div class=\"import-logo\"><img data-import-logo src=\"{ROOT}/batches/{id}/logos/{index}\" alt=\"Gevonden logo, controleer de bron\" loading=\"lazy\" width=\"64\" height=\"64\"><a class=\"import-logo-link\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">Logo controleren</a><label class=\"ai-checkbox\"><input type=\"checkbox\" name=\"use_logo_{index}\" value=\"1\"> Logo-URL overnemen</label></div>", web::escape(url))).unwrap_or_else(|| "<span class=\"field-hint\">Geen logo gevonden</span>".into());
         let warnings = business.notes.iter().map(|note| format!("<li>{}</li>", web::escape(note))).collect::<String>();
-        format!("<article class=\"card ai-evidence\"><label class=\"ai-checkbox\"><input type=\"checkbox\" name=\"selected_{index}\" {}> {}{}</label><p class=\"field-hint\">Adres PDOK: {} · Website opgehaald: {} · OSM: {}</p><details><summary>Gegevens en SEO-tekst bekijken</summary><dl>{facts}</dl></details><h3>Bronnen</h3><ul>{links}</ul><details><summary>Controlepunten</summary><ul>{warnings}</ul></details></article>", if business.duplicate { "disabled" } else { "checked" }, web::escape(&business.name), if business.duplicate { " — mogelijk duplicaat" } else { "" }, if business.pdok_verified { "exacte match" } else { "onbevestigd" }, if business.website_checked { "ja, controleer identiteit/vestiging" } else { "nee/onvolledig" }, web::escape(&business.source_id))
+        format!("<article class=\"card ai-evidence import-company\"><label class=\"ai-checkbox\"><input type=\"checkbox\" name=\"selected_{index}\" {}> {}{}</label><p class=\"field-hint\">Adres PDOK: {} · Website opgehaald: {} · OSM: {}</p><details><summary>Gegevens en SEO-tekst bekijken</summary><dl>{facts}</dl></details>{logo}<details><summary>Bronnen bekijken</summary><ul>{links}</ul></details><details><summary>Controlepunten</summary><ul>{warnings}</ul></details></article>", if business.duplicate { "disabled" } else { "checked" }, web::escape(&business.name), if business.duplicate { " — mogelijk duplicaat" } else { "" }, if business.pdok_verified { "exacte match" } else { "onbevestigd" }, if business.website_checked { "ja, controleer identiteit/vestiging" } else { "nee/onvolledig" }, web::escape(&business.source_id))
     }).collect::<String>();
     let body = format!(
-        r#"<section class="dashboard ai-workspace"><div class="dashboard-heading"><div><p class="eyebrow">BUSINESS IMPORTER / CONTROLE</p><h1>Controleer {} bedrijfsresultaten</h1><p class="intro">Selecteer bedrijven, controleer de bronnen en koppel velden. Er is nog niets aan je collectie toegevoegd.</p></div><a class="secondary" href="{ROOT}">Nieuwe import</a></div><section class="card ai-evidence"><ul>{notes}</ul><p>De bedrijfsnaam wordt de titel; Ord maakt een unieke SEO-vriendelijke slug. Ontbrekende waarden blijven leeg. Bronbewijzen blijven intern bewaard, ook als je geen bronnenveld koppelt. Publiceer passende OSM-bronvermelding: © OpenStreetMap-bijdragers, ODbL.</p></section><form method="post" action="{ROOT}/batches/{id}/save" class="ai-form"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="workspace_id" value="{}"><section class="card"><h2>Veldkoppeling</h2><p class="field-hint">Niet-gekoppelde gegevens worden niet in collectievelden opgeslagen. Kies long_text voor lange beschrijvingen en meerdere bron-URL's. Controleer automatische koppelingen voordat je opslaat.</p><details><summary>Koppelingen bekijken en aanpassen</summary><div class="import-mapping">{fields}</div></details></section>{cards}<section class="card"><label class="ai-checkbox"><input type="checkbox" name="reviewed" value="1" required> Ik heb de selectie, brongegevens en veldkoppelingen gecontroleerd. Opslaan als concept, niet publiceren.</label><div class="ai-form-footer"><p class="field-hint">{selection_hint}</p><button class="site-action" type="submit" {save_disabled}>Geselecteerde bedrijven als concept opslaan</button></div></section></form></section>"#,
+        r#"<section class="dashboard ai-workspace"><div class="dashboard-heading"><div><p class="eyebrow">BUSINESS IMPORTER / CONTROLE</p><h1>{} bedrijven gevonden</h1><p class="intro">Bekijk de gevonden gegevens en kies welke bedrijven je wilt toevoegen.</p></div><a class="secondary" href="{ROOT}">Nieuwe import</a></div><section class="card import-summary"><div><span class="ai-status">Klaar om te controleren</span><h2>Je bedrijven staan klaar</h2><p>Kies wat je wilt toevoegen. Ontbrekende gegevens blijven leeg en alles wordt als concept opgeslagen.</p></div><details class="import-details"><summary>Bronnen en technische details</summary><ul>{notes}</ul><p>Brongegevens blijven bewaard. Gebruik bij publicatie de passende bronvermelding: © OpenStreetMap-bijdragers (ODbL), CBS/PDOK (CC BY 4.0).</p></details></section><form method="post" action="{ROOT}/batches/{id}/save" class="ai-form"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="workspace_id" value="{}"><section class="card"><h2>Veldkoppeling</h2><p class="field-hint">Kies waar de gegevens worden opgeslagen. Controleer de voorgestelde koppelingen. Gebruik een URL-veld voor het logo; mediavelden worden nog niet automatisch gevuld.</p><details><summary>Koppelingen bekijken en aanpassen</summary><div class="import-mapping">{fields}</div></details></section>{cards}<section class="card"><label class="ai-checkbox"><input type="checkbox" name="reviewed" value="1" required> Ik heb de bedrijven en veldkoppelingen gecontroleerd.</label><div class="ai-form-footer"><p class="field-hint">{selection_hint}</p><button class="site-action" type="submit" {save_disabled}>Opslaan als concepten</button></div></section></form></section>"#,
         batch.businesses.len(),
         ctx.csrf,
         ctx.workspace_id
@@ -1470,12 +1947,112 @@ pub(super) fn routes() -> Router<AppState> {
         .route(&format!("{ROOT}/start"), post(start))
         .route(&format!("{ROOT}/batches/{{id}}"), get(preview))
         .route(&format!("{ROOT}/batches/{{id}}/save"), post(save))
+        .route(
+            &format!("{ROOT}/batches/{{id}}/logos/{{index}}"),
+            get(logo_preview),
+        )
         .layer(DefaultBodyLimit::max(64 * 1024))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scope_fixture() -> Value {
+        json!({"type":"FeatureCollection","features":[{
+            "type":"Feature", "properties":{"gemeentecode":"GM0034","wijkcode":"WK003441"},
+            "geometry":{"type":"MultiPolygon","coordinates":[[[[5.2,52.3],[5.4,52.3],[5.4,52.5],[5.2,52.5],[5.2,52.3]]]]}
+        }]})
+    }
+
+    fn test_area() -> DistrictArea {
+        DistrictArea::from_pdok(&scope_fixture(), "Almere Buiten").unwrap()
+    }
+
+    #[test]
+    fn logos_are_explicit_same_site_candidates_not_guessed_images() {
+        let base = url::Url::parse("https://bedrijf.example/").unwrap();
+        assert_eq!(
+            find_logo(
+                "<img src='/photo.jpg'><img alt='Bedrijfslogo' src='/brand.svg'>",
+                &base
+            )
+            .as_deref(),
+            Some("https://bedrijf.example/brand.svg")
+        );
+        assert!(
+            find_logo(
+                "<img alt='logo' src='https://other.example/logo.png'>",
+                &base
+            )
+            .is_none()
+        );
+        assert!(find_logo("<img alt='logo' src='data:image/png;base64,123'>", &base).is_none());
+        assert!(find_logo("<meta property='og:image' content='/photo.jpg'>", &base).is_none());
+        assert!(logo_thumbnail(b"<svg onload='alert(1)'></svg>".to_vec()).is_err());
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgba8(8, 8)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        let safe = logo_thumbnail(bytes.into_inner()).unwrap();
+        assert!(safe.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    #[test]
+    fn fifty_entries_are_supported_and_logo_requires_explicit_opt_in() {
+        let mut businesses = (0..60)
+            .map(|i| Business {
+                name: format!("Bedrijf {i}"),
+                source_id: format!("node/{i}"),
+                ..Default::default()
+            })
+            .collect::<Vec<_>>();
+        select_candidates(&mut businesses, 50);
+        assert_eq!(businesses.len(), 50);
+        businesses[0]
+            .facts
+            .insert("logo".into(), "https://bedrijf.example/logo.png".into());
+        let batch = Batch {
+            businesses,
+            category: "bakkerijen".into(),
+            district: "Almere Buiten".into(),
+            notes: vec![],
+            state: "ready".into(),
+        };
+        let schema = json!({"fields":[{"key":"logo_url","label":"Logo","kind":"url"}]});
+        let mut form = Values::from([("map_logo".into(), "logo_url".into())]);
+        for i in 0..50 {
+            form.insert(format!("selected_{i}"), "1".into());
+        }
+        let (entries, _) = mapped_entries(&batch, &form, &schema).unwrap();
+        assert_eq!(entries.len(), 50);
+        assert_eq!(entries[0]["f_logo_url"], "");
+        form.insert("use_logo_0".into(), "1".into());
+        assert_eq!(
+            mapped_entries(&batch, &form, &schema).unwrap().0[0]["f_logo_url"],
+            "https://bedrijf.example/logo.png"
+        );
+        assert!(entries.iter().all(|entry| entry["status"] == "draft"));
+    }
+
+    #[test]
+    fn progress_is_clear_without_fake_percentages_and_errors_do_not_spin() {
+        let mut batch = Batch {
+            businesses: vec![],
+            category: "bakkerijen".into(),
+            district: "Almere Buiten".into(),
+            notes: vec![],
+            state: "enriching".into(),
+        };
+        let html = progress_panel(&batch, "safe-id", "<li>Details</li>");
+        assert!(html.contains("We vullen de gegevens aan"));
+        assert!(html.contains("<summary>Technische details</summary>"));
+        assert!(html.contains("data-business-import-pending"));
+        batch.state = "failed".into();
+        let failed = progress_panel(&batch, "safe-id", "");
+        assert!(!failed.contains("data-business-import-pending"));
+        assert!(failed.contains("is-error"));
+    }
 
     fn business() -> Business {
         Business {
@@ -1493,13 +2070,157 @@ mod tests {
 
     #[test]
     fn queries_are_allowlisted_and_scoped_to_a_district_polygon() {
-        let query = overpass_query("bakkerijen", "Almere Buiten").unwrap();
-        assert!(query.contains("nwr(area.district)[\"shop\"=\"bakery\"]"));
+        let query = overpass_query("bakkerijen", "Almere Buiten", &test_area()).unwrap();
+        assert!(query.contains("[\"shop\"=\"bakery\"]"));
         assert!(query.contains("[timeout:25]"));
-        assert!(query.contains("out center 80;"));
-        assert!(overpass_query("shop=bakery", "Almere Buiten").is_err());
-        assert!(overpass_query("bakkerijen", "Almere Buiten\"];nwr;").is_err());
-        assert!(overpass_query("bakkerijen", "Amsterdam").is_err());
+        assert!(query.contains("out center 501;"));
+        assert!(query.contains("nwr(52.29999900,5.19999900,52.50000100,5.40000100)"));
+        assert!(!query.contains("map_to_area"));
+        assert!(!query.contains("area(area.city)"));
+        assert!(overpass_query("shop=bakery", "Almere Buiten", &test_area()).is_err());
+        assert!(overpass_query("bakkerijen", "Almere Buiten\"];nwr;", &test_area()).is_err());
+        assert!(overpass_query("bakkerijen", "Amsterdam", &test_area()).is_err());
+    }
+
+    #[test]
+    fn pdok_scope_requires_complete_matching_district_polygons() {
+        let area = test_area();
+        assert_eq!(area.wijk_count, 1);
+        assert!(area.contains(5.3, 52.4));
+        assert!(!area.contains(5.19, 52.4));
+        assert!(area.contains(5.2, 52.4));
+        let mut missing = scope_fixture();
+        missing["features"] = json!([]);
+        assert!(DistrictArea::from_pdok(&missing, "Almere Buiten").is_err());
+        let mut partial = scope_fixture();
+        partial["links"] = json!([{"rel":"next"}]);
+        assert!(DistrictArea::from_pdok(&partial, "Almere Buiten").is_err());
+        let mut wrong = scope_fixture();
+        wrong["features"][0]["properties"]["wijkcode"] = json!("WK003417");
+        assert!(DistrictArea::from_pdok(&wrong, "Almere Buiten").is_err());
+        let mut foreign = scope_fixture();
+        foreign["features"][0]["properties"]["gemeentecode"] = json!("GM0999");
+        assert!(DistrictArea::from_pdok(&foreign, "Almere Buiten").is_err());
+        let mut node = scope_fixture();
+        node["features"][0]["geometry"] = json!({"type":"Point","coordinates":[5.3,52.4]});
+        assert!(DistrictArea::from_pdok(&node, "Almere Buiten").is_err());
+    }
+
+    #[test]
+    fn pdok_scope_supports_polygon_holes_and_disconnected_polygons() {
+        let mut fixture = scope_fixture();
+        fixture["features"][0]["geometry"]["coordinates"][0]
+            .as_array_mut()
+            .unwrap()
+            .push(json!([
+                [5.25, 52.35],
+                [5.3, 52.35],
+                [5.3, 52.4],
+                [5.25, 52.4],
+                [5.25, 52.35]
+            ]));
+        fixture["features"][0]["geometry"]["coordinates"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!([[
+                [5.5, 52.55],
+                [5.55, 52.55],
+                [5.55, 52.58],
+                [5.5, 52.58],
+                [5.5, 52.55]
+            ]]));
+        let area = DistrictArea::from_pdok(&fixture, "Almere Buiten").unwrap();
+        assert!(!area.contains(5.275, 52.375));
+        assert!(area.contains(5.22, 52.375));
+        assert!(area.contains(5.52, 52.56));
+        let mut polygon = scope_fixture();
+        polygon["features"][0]["geometry"]["type"] = json!("Polygon");
+        polygon["features"][0]["geometry"]["coordinates"] =
+            polygon["features"][0]["geometry"]["coordinates"][0].clone();
+        assert!(
+            DistrictArea::from_pdok(&polygon, "Almere Buiten")
+                .unwrap()
+                .contains(5.3, 52.4)
+        );
+    }
+
+    #[test]
+    fn bbox_candidates_outside_the_real_district_or_without_coordinates_are_excluded() {
+        let mut osm = json!({"elements":[
+            {"type":"node","id":1,"lon":5.22,"lat":52.42},
+            {"type":"node","id":2,"lon":5.5,"lat":52.42},
+            {"type":"way","id":3,"center":{"lon":5.3,"lat":52.45}},
+            {"type":"node","id":4,"lon":5.19,"lat":52.4},
+            {"type":"node","id":5}
+        ]});
+        assert_eq!(retain_district_elements(&mut osm, &test_area()).unwrap(), 3);
+        assert_eq!(osm["elements"].as_array().unwrap().len(), 2);
+        assert_eq!(osm["elements"][0]["id"], 1);
+        assert_eq!(osm["elements"][1]["id"], 3);
+        let mut empty = json!({"elements":[]});
+        assert_eq!(
+            retain_district_elements(&mut empty, &test_area()).unwrap(),
+            0
+        );
+        let mut overflow = json!({"elements":vec![json!({"type":"node","lon":5.3,"lat":52.4}); MAX_OSM_CANDIDATES + 1]});
+        assert!(retain_district_elements(&mut overflow, &test_area()).is_err());
+        let mut partial = json!({"elements":[],"remark":"timeout"});
+        assert!(retain_district_elements(&mut partial, &test_area()).is_err());
+    }
+
+    #[test]
+    fn all_districts_use_disjoint_allowlisted_almere_cbs_code_ranges() {
+        let mut seen = HashSet::new();
+        for district in DISTRICTS {
+            let (lower, upper) = district_range(district).unwrap();
+            for number in lower..=upper {
+                assert!(seen.insert(number));
+            }
+            let url = boundary_url(district).unwrap();
+            assert_eq!(url.host_str(), Some("api.pdok.nl"));
+            assert!(
+                url.query_pairs().any(
+                    |(key, value)| key == "filter" && value.contains("gemeentecode = 'GM0034'")
+                )
+            );
+        }
+        assert_eq!(district_range("Almere Buiten").unwrap(), (41, 59));
+        assert_eq!(district_range("Almere Poort").unwrap(), (60, 74));
+        assert_eq!(district_range("Almere Hout").unwrap(), (75, 85));
+    }
+
+    #[tokio::test]
+    #[ignore = "manual live PDOK/Overpass smoke test; no database or AI calls"]
+    async fn live_pdok_overpass_almere_buiten() {
+        let client = reqwest::Client::builder()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(8))
+            .timeout(Duration::from_secs(45))
+            .user_agent("OrdBusinessImporter/1.0 (OpenStreetMap directory import)")
+            .build()
+            .unwrap();
+        let area = load_district_area(&client, "Almere Buiten").await.unwrap();
+        let query = overpass_query("bakkerijen", "Almere Buiten", &area).unwrap();
+        let response = client
+            .post(OVERPASS)
+            .form(&[("data", query)])
+            .send()
+            .await
+            .unwrap();
+        let mut osm = bounded_json(response).await.unwrap();
+        let excluded = retain_district_elements(&mut osm, &area).unwrap();
+        let businesses =
+            parse_overpass(&osm, "bakkerijen", "Almere Buiten", MAX_OSM_CANDIDATES).unwrap();
+        eprintln!(
+            "Live PDOK/Overpass: {} CBS-wijken, {} bakkerijen binnen Almere Buiten, {excluded} locaties uitgesloten.",
+            area.wijk_count,
+            businesses.len()
+        );
+        assert!(
+            !businesses.is_empty(),
+            "Geen bakkerijen gevonden binnen bevestigde PDOK-wijkgrenzen"
+        );
     }
 
     #[test]
@@ -1645,6 +2366,19 @@ mod tests {
     }
 
     #[test]
+    fn existing_candidates_do_not_consume_the_import_limit() {
+        let mut old = business();
+        old.duplicate = true;
+        let mut fresh = business();
+        fresh.source_id = "node/99".into();
+        fresh.name = "Nieuwe bakker".into();
+        let mut candidates = vec![old, fresh];
+        assert_eq!(select_candidates(&mut candidates, 1), 1);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].name, "Nieuwe bakker");
+    }
+
+    #[test]
     fn duplicate_checks_cover_source_normalized_name_and_site_plus_address() {
         let first = business();
         let mut other = first.clone();
@@ -1744,6 +2478,7 @@ mod tests {
         };
         let app = routes().with_state(state);
         for (method, path) in [
+            ("GET", format!("{ROOT}/batches/{}/logos/0", "a".repeat(64))),
             ("GET", ROOT.to_owned()),
             ("POST", format!("{ROOT}/start")),
             ("GET", format!("{ROOT}/batches/{}", "a".repeat(64))),

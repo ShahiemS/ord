@@ -1384,10 +1384,11 @@ async fn save_drafts(
     entries: &[Values],
     import: Option<ImportBatch<'_>>,
 ) -> Result<(), Response> {
-    if !(1..=20).contains(&entries.len()) {
+    let limit = if import.is_some() { 50 } else { 20 };
+    if entries.is_empty() || entries.len() > limit {
         return Err(failure(
             StatusCode::BAD_REQUEST,
-            "Generate between 1 and 20 entries.",
+            &format!("Selecteer 1–{limit} concepten."),
         ));
     }
     let mut tx = database(pool.begin().await)?;

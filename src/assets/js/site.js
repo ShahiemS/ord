@@ -59,6 +59,12 @@
     });
   });
 
+  document.querySelectorAll('[data-import-logo]').forEach(image => {
+    const hideFailedLogo = () => { image.hidden = true; };
+    image.addEventListener('error', hideFailedLogo);
+    if (image.complete && image.naturalWidth === 0) hideFailedLogo();
+  });
+
   if (document.querySelector('[data-business-import-pending]')) {
     window.setTimeout(() => window.location.reload(), 4000);
   }
