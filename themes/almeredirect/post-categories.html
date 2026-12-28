@@ -9,19 +9,19 @@
 </section>
 
 <div class="mx-auto w-full max-w-[1300px]">
-  <nav class="flex min-h-[56px] flex-wrap items-center gap-2.5 text-[13px] text-muted sm:text-sm" aria-label="Broodkruimelnavigatie">
+  <nav class="ad-crumbs flex min-h-[56px] flex-wrap items-center gap-2.5 text-[13px] text-muted sm:text-sm" aria-label="Broodkruimelnavigatie">
     <a href="/" class="btn-plain text-[13px] sm:text-sm"><img src="/themes/almeredirect/assets/icons/Home01Icon.svg" class="icon" alt="" aria-hidden="true"> Home</a>
     <img src="/themes/almeredirect/assets/icons/ArrowRight01Icon.svg" class="icon" alt="" aria-hidden="true">
     <a href="/" class="btn-plain text-[13px] sm:text-sm">Categorieën</a>
     <img src="/themes/almeredirect/assets/icons/ArrowRight01Icon.svg" class="icon" alt="" aria-hidden="true">
-    <span aria-current="page" class="font-bold text-petrol">{{title}}</span>
+    <span aria-current="page" class="min-w-0 max-w-full truncate font-bold text-petrol">{{title}}</span>
   </nav>
 </div>
 
 <section class="mx-auto w-full max-w-[1300px] pb-9 pt-5 sm:pb-12 sm:pt-7 lg:pb-14 lg:pt-8">
   <div class="grid items-start gap-8 lg:grid-cols-[280px_minmax(0,1fr)] lg:gap-10">
-    <aside class="rounded-lg border border-line p-5 sm:p-6">
-      <h2 class="text-[18px] font-bold text-petrol">Filters</h2>
+    <details class="aside-filters rounded-lg border border-line p-5 sm:p-6">
+      <summary class="flex cursor-pointer list-none items-center justify-between gap-3 text-[18px] font-bold text-petrol">Filters <img src="/themes/almeredirect/assets/icons/ArrowDown01Icon.svg" class="icon filters-chevron" alt="" aria-hidden="true"></summary>
       <div class="mt-5">
         <h3 class="text-sm font-bold text-body">Stadsdeel</h3>
         <div class="mt-3 grid gap-2">
@@ -45,7 +45,7 @@
         <p class="mt-2 text-sm leading-relaxed text-body">Word zichtbaar voor klanten die zoeken naar {{title}} in Almere.</p>
         <a href="/aanmelden" class="btn-primary mt-4 w-full">Bedrijf aanmelden</a>
       </div>
-    </aside>
+    </details>
 
     <div class="min-w-0">
       <div class="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
@@ -66,7 +66,7 @@
       <div id="results-list" class="grid gap-4">
         {{#each collection:companies limit:20}}<article class="rounded-lg border border-line p-4 transition hover:border-teal sm:p-5" data-entry="{{slug}}">
           <div class="flex flex-col gap-4 sm:flex-row sm:items-start">
-            <a href="{{url}}" class="relative block h-44 shrink-0 overflow-hidden rounded-lg bg-mint/35 sm:h-36 sm:w-48">{{#if afbeelding}}<img src="{{field:afbeelding}}" class="absolute inset-0 size-full object-cover" alt="" aria-hidden="true">{{/if}}<span class="absolute bottom-3 left-3 flex size-10 items-center justify-center rounded-lg bg-white text-muted shadow-lg"><img src="/themes/almeredirect/assets/icons/Restaurant01IconGray.svg" class="icon" alt="" aria-hidden="true"></span></a>
+            <a href="{{url}}" class="relative block h-44 shrink-0 overflow-hidden rounded-lg bg-mint/35 sm:h-36 sm:w-48">{{#if afbeelding}}<img src="{{field:afbeelding}}" loading="lazy" decoding="async" class="absolute inset-0 size-full object-cover" alt="" aria-hidden="true">{{/if}}<span class="absolute bottom-3 left-3 flex size-10 items-center justify-center rounded-lg bg-white text-muted shadow-lg"><img src="/themes/almeredirect/assets/icons/Restaurant01IconGray.svg" class="icon" alt="" aria-hidden="true"></span></a>
             <div class="min-w-0 flex-1">
               <h3 class="card-title">{{title}}</h3>
               <p class="mt-1 flex items-center gap-1.5 text-sm text-muted"><img src="/themes/almeredirect/assets/icons/Location01Icon.svg" class="icon size-4" alt="" aria-hidden="true"> {{field:stadsdeel}}</p>

@@ -10,6 +10,8 @@
 @source "../js/menus.js";
 @source "../js/content.js";
 @source "../../auth/plugins.rs";
+@source "../../auth/ai.rs";
+@source "../../auth/business_importer.rs";
 @source "../../auth/not_found.rs";
 @source "../../auth/updates.rs";
 @source "../../auth/customizer.rs";
@@ -184,6 +186,44 @@
 
   .collection-nav-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .workspace-switcher > div { min-width: 0; overflow-wrap: anywhere; }
+  .import-mapping { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; margin-top: 20px; }
+  @media (max-width: 700px) { .import-mapping { grid-template-columns: minmax(0, 1fr); } }
+  [data-business-import-pending] { border-top: 3px solid var(--accent); }
+  .ai-workspace { width: 100%; max-width: none; margin: 0; }
+  .ai-layout { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 24px; align-items: start; }
+  .ai-compose { min-width: 0; }
+  .ai-section-heading { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: 16px; }
+  .ai-section-heading h2 { margin-bottom: 8px; }
+  .ai-status { display: inline-flex; padding: 5px 10px; border-radius: 999px; background: var(--lav); color: var(--accent); font-size: 12px; font-weight: 600; }
+  .ai-evidence { margin-bottom: 24px; overflow-wrap: anywhere; }
+  .ai-evidence h3 { margin: 20px 0 8px; font-weight: 700; }
+  .ai-evidence dt { margin-top: 16px; color: var(--muted); font-size: 13px; font-weight: 600; }
+  .ai-evidence dd { margin: 4px 0 0; }
+  .ai-evidence pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 14px; }
+  .ai-evidence ul { list-style: disc; padding-left: 22px; margin: 12px 0; }
+  .ai-evidence li { margin-bottom: 6px; }
+  .ai-evidence details { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
+  .ai-evidence summary { cursor: pointer; color: var(--accent); font-size: 14px; font-weight: 600; }
+  .ai-form { display: grid; gap: 24px; margin-top: 24px; }
+  .ai-form label { margin: 0 0 8px; }
+  .ai-form select { display: block; width: 100%; min-height: 50px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); padding: 11px 12px; color: var(--ink); font: inherit; }
+  .ai-form select:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .ai-form textarea { min-height: 240px; line-height: 1.8; }
+  .ai-form-footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; padding-top: 20px; border-top: 1px solid var(--line); }
+  .ai-form-footer .field-hint { margin: 0; font-size: 12px; }
+  .ai-guidance { display: grid; gap: 20px; }
+  .ai-guidance .card { padding: 24px; }
+  .ai-guidance h2 { font-size: 18px; margin-bottom: 12px; }
+  .ai-guidance .secondary { margin-top: 20px; }
+  .ai-guidance ol { list-style: decimal; padding-left: 20px; margin-bottom: 24px; }
+  .ai-guidance li { padding-left: 6px; margin-bottom: 18px; font-size: 14px; }
+  .ai-guidance li::marker { color: var(--accent); font-weight: 700; }
+  .ai-guidance li span { display: block; margin-top: 4px; color: var(--muted); font-size: 13px; }
+  .ai-form .ai-checkbox { display: flex; align-items: center; gap: 10px; font-weight: 400; }
+  .ai-checkbox input[type="checkbox"] { width: 18px; height: 18px; padding: 0; accent-color: var(--accent); }
+  @media (max-width: 1100px) { .ai-layout { grid-template-columns: minmax(0, 1fr); } .ai-guidance { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 600px) { .ai-guidance { grid-template-columns: minmax(0, 1fr); } .ai-compose { padding: 22px; } .ai-form-footer button { width: 100%; } }
+
   .content-textarea { display: block; width: 100%; padding: 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); font: inherit; resize: vertical; }
   .content-textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
   .content-media-label { display: flex; align-items: center; gap: 8px; margin: 19px 0 7px; font-size: 16px; font-weight: 600; }

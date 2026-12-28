@@ -1,0 +1,23 @@
+[plugin]
+id = "ord-ai"
+name = "Ord AI"
+description = "Create collection entries with OpenAI from a prompt. Preview generated content and save it as drafts."
+version = "1.0.0"
+author = "Ord"
+min_ord_version = "0.1.19"
+ord_version = ">=0.1.19, <0.2.0"
+entrypoint = "ord:ai"
+
+[[nav]]
+label = "Ord AI"
+url = "/ord-manage/plugins/ord-ai/generate"
+
+[[nav.children]]
+label = "Settings"
+url = "/ord-manage/plugins/ord-ai/settings"
+
+[[settings.fields]]
+key = "model"
+label = "OpenAI model"
+kind = "text"
+hint = "Defaults to gpt-4.1-mini. Choose a model available to your OpenAI API account that supports Chat Completions and JSON mode. Manage your workspace API key in Ord AI settings, or set OPENAI_API_KEY in the server environment."

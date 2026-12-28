@@ -4,18 +4,11 @@
         <div class="col-span-2 md:col-span-3 lg:col-span-1">
           <a href="/" class="brand-logo block w-48 max-w-full" aria-label="AlmereDirect, naar boven"><img src="/themes/almeredirect/assets/logo-footer.svg" class="block h-auto w-full" alt="" aria-hidden="true"></a>
           <p class="mt-5 max-w-[260px] text-[14px] leading-[1.75] text-mint">AlmereDirect is dé online stadsgids van Almere. Vind snel lokale bedrijven, winkels, horeca, diensten en specialisten per stadsdeel, van Almere Stad tot Almere Poort.</p>
-          <div class="mt-5 flex gap-3" aria-label="Social media">
-            <a href="https://www.facebook.com/" target="_blank" rel="noopener noreferrer" aria-label="AlmereDirect op Facebook" class="flex size-10 items-center justify-center rounded-full bg-white/10 transition hover:bg-teal"><img src="/themes/almeredirect/assets/icons/Facebook02IconWhite.svg" class="size-5" alt="" aria-hidden="true"></a>
-            <a href="https://www.instagram.com/" target="_blank" rel="noopener noreferrer" aria-label="AlmereDirect op Instagram" class="flex size-10 items-center justify-center rounded-full bg-white/10 transition hover:bg-teal"><img src="/themes/almeredirect/assets/icons/InstagramIconWhite.svg" class="size-5" alt="" aria-hidden="true"></a>
-          </div>
         </div>
         <div>
-          <h2 class="footer-title">Ontdekken</h2>
+          <h2 class="footer-title">Categorieën</h2>
           <ul class="footer-links">
-            <li><button data-page="Alle bedrijven" type="button">Alle bedrijven</button></li>
-            <li><button data-page="Categorieën" type="button">Categorieën</button></li>
-            <li><button data-page="Wijken" type="button">Wijken</button></li>
-            <li><button data-page="Lokale tips" type="button">Lokale tips</button></li>
+            {{#each collection:categories sort:title}}<li><a href="{{url}}">{{title}}</a></li>{{/each}}
           </ul>
         </div>
         <div>
@@ -60,3 +53,5 @@
     <div id="dialog-content" class="px-6 py-6 text-[15px] leading-relaxed text-body"></div>
     <div class="border-t border-line px-6 py-4"><button class="btn-primary w-full" id="dialog-done" type="button">Sluiten</button></div>
   </dialog>
+
+  <script src="/themes/almeredirect/assets/menu.js"></script>

@@ -1281,6 +1281,234 @@ pub(super) fn valid_date(value: &str) -> bool {
     year > 0 && day > 0 && day <= days
 }
 
+pub(super) async fn ai_schema(
+    pool: &MySqlPool,
+    workspace_id: u64,
+    id: u64,
+) -> Result<serde_json::Value, Response> {
+    let item = load_collection(pool, workspace_id, id).await?;
+    let definitions = fields_with_plugins(pool, workspace_id, id).await?;
+    Ok(serde_json::json!({
+        "name": item.name,
+        "description": item.description,
+        "fields": definitions.iter().map(|field| serde_json::json!({
+            "key": field.key, "label": field.label, "kind": field.kind,
+            "required": field.required, "config": field.config,
+        })).collect::<Vec<_>>(),
+    }))
+}
+
+pub(super) async fn ai_issues(
+    pool: &MySqlPool,
+    workspace_id: u64,
+    id: u64,
+    entries: &[Values],
+) -> Result<Vec<String>, Response> {
+    let item = load_collection(pool, workspace_id, id).await?;
+    let definitions = fields_with_plugins(pool, workspace_id, id).await?;
+    let mut issues = Vec::new();
+    if entries.is_empty() {
+        issues.push(
+            "No businesses could be supported by the research evidence. Nothing to save.".into(),
+        );
+    }
+    for (index, entry) in entries.iter().enumerate() {
+        if let Err(error) = validate_entry(&definitions, entry, item.permalink_pattern.as_deref()) {
+            issues.push(format!("Entry {}: {error}", index + 1));
+        }
+    }
+    let existing = database(
+        sqlx::query_scalar::<_, String>(&crate::db::sql(
+            "SELECT title FROM content_entries WHERE content_type_id = ?",
+        ))
+        .bind(id)
+        .fetch_all(pool)
+        .await,
+    )?;
+    if ai_duplicate_titles(entries, &existing) {
+        issues.push("Duplicate business/entry titles found in this batch or collection. Nothing will be saved. Research different businesses or check existing entries.".into());
+    }
+    Ok(issues)
+}
+
+fn ai_duplicate_titles(entries: &[Values], existing: &[String]) -> bool {
+    let identity = |title: &str| {
+        title
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+    };
+    let mut seen: std::collections::HashSet<String> =
+        existing.iter().map(|title| identity(title)).collect();
+    entries
+        .iter()
+        .any(|entry| !seen.insert(identity(value(entry, "title"))))
+}
+
+pub(super) async fn ai_save(
+    pool: &MySqlPool,
+    workspace_id: u64,
+    id: u64,
+    entries: &[Values],
+) -> Result<(), Response> {
+    save_drafts(pool, workspace_id, id, entries, None).await
+}
+
+pub(super) struct ImportBatch<'a> {
+    pub id: &'a str,
+    pub user_id: u64,
+    pub evidence: &'a [serde_json::Value],
+}
+
+pub(super) async fn business_import_save(
+    pool: &MySqlPool,
+    workspace_id: u64,
+    id: u64,
+    entries: &[Values],
+    batch: ImportBatch<'_>,
+) -> Result<(), Response> {
+    if batch.evidence.len() != entries.len() {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "Importbronnen passen niet bij de selectie.",
+        ));
+    }
+    save_drafts(pool, workspace_id, id, entries, Some(batch)).await
+}
+
+async fn save_drafts(
+    pool: &MySqlPool,
+    workspace_id: u64,
+    id: u64,
+    entries: &[Values],
+    import: Option<ImportBatch<'_>>,
+) -> Result<(), Response> {
+    if !(1..=20).contains(&entries.len()) {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "Generate between 1 and 20 entries.",
+        ));
+    }
+    let mut tx = database(pool.begin().await)?;
+    database(
+        sqlx::query(&crate::db::sql(
+            "SELECT id FROM content_types WHERE id = ? AND workspace_id = ? FOR UPDATE",
+        ))
+        .bind(id)
+        .bind(workspace_id)
+        .fetch_one(&mut *tx)
+        .await,
+    )?;
+    if let Some(batch) = &import {
+        let available = database(sqlx::query_scalar::<_, String>(&crate::db::sql("SELECT id FROM business_import_batches WHERE id = ? AND workspace_id = ? AND user_id = ? AND content_type_id = ? AND consumed = 0 AND created_at >= UTC_TIMESTAMP() - INTERVAL 1 DAY FOR UPDATE"))
+            .bind(batch.id).bind(workspace_id).bind(batch.user_id).bind(id).fetch_optional(&mut *tx).await)?;
+        if available.is_none() {
+            return Err(failure(
+                StatusCode::BAD_REQUEST,
+                "Deze import is al opgeslagen, verlopen of hoort bij een andere werkruimte.",
+            ));
+        }
+    }
+    let item = load_collection(pool, workspace_id, id).await?;
+    let definitions = fields_with_plugins(pool, workspace_id, id).await?;
+    let existing = database(
+        sqlx::query_scalar::<_, String>(&crate::db::sql(
+            "SELECT title FROM content_entries WHERE content_type_id = ? FOR UPDATE",
+        ))
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await,
+    )?;
+    if ai_duplicate_titles(entries, &existing) {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "Duplicate titles found in this batch or collection. No entries were saved.",
+        ));
+    }
+    let mut saved = Vec::new();
+    for (index, entry) in entries.iter().enumerate() {
+        if value(entry, "status") != "draft" {
+            return Err(failure(
+                StatusCode::BAD_REQUEST,
+                "AI entries must be saved as drafts.",
+            ));
+        }
+        let data = validate_entry(&definitions, entry, item.permalink_pattern.as_deref())
+            .map_err(|error| failure(StatusCode::BAD_REQUEST, &error))?;
+        let payload = super::plugins::transform(
+            pool,
+            workspace_id,
+            "content.before_save",
+            serde_json::json!(data),
+        )
+        .await;
+        let data: Values = serde_json::from_value(payload).map_err(|_| {
+            failure(
+                StatusCode::BAD_REQUEST,
+                "A plugin returned invalid entry fields.",
+            )
+        })?;
+        let mut checked = entry.clone();
+        checked.extend(data.into_iter().map(|(key, value)| {
+            let value = if value == "false"
+                && definitions
+                    .iter()
+                    .any(|field| field.key == key && field.kind == "boolean")
+            {
+                String::new()
+            } else {
+                value
+            };
+            (format!("f_{key}"), value)
+        }));
+        let data = validate_entry(&definitions, &checked, item.permalink_pattern.as_deref())
+            .map_err(|error| failure(StatusCode::BAD_REQUEST, &error))?;
+        let base = permalinks::slugify(value(entry, "title"));
+        let base = if item.permalink_pattern.as_deref() == Some("/{slug}")
+            && permalinks::RESERVED_ROOT_SLUGS.contains(&base.as_str())
+        {
+            format!("{base}-entry")
+        } else {
+            base
+        };
+        let slug = database(permalinks::available_slug(&mut tx, id, &base).await)?;
+        let data = serde_json::to_string(&data).map_err(|_| {
+            failure(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not encode entries.",
+            )
+        })?;
+        let entry_id = database(sqlx::query(&crate::db::sql("INSERT INTO content_entries (content_type_id, title, status, data, slug, created_at, updated_at) VALUES (?, ?, 'draft', ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP())"))
+            .bind(id).bind(value(entry, "title").trim()).bind(data).bind(&slug).execute(&mut *tx).await)?.last_insert_id();
+        if let Some(batch) = &import {
+            let evidence = &batch.evidence[index];
+            let source_id = evidence["source_id"]
+                .as_str()
+                .filter(|value| value.len() <= 64)
+                .ok_or_else(|| failure(StatusCode::BAD_REQUEST, "Ongeldige importbron."))?;
+            database(sqlx::query(&crate::db::sql("INSERT INTO business_import_sources (workspace_id, content_type_id, source_id, entry_id, evidence) VALUES (?, ?, ?, ?, ?)"))
+                .bind(workspace_id).bind(id).bind(source_id).bind(entry_id).bind(evidence.to_string()).execute(&mut *tx).await)?;
+        }
+        saved.push(serde_json::json!({"id": entry_id, "title": value(entry, "title").trim(), "status": "draft", "slug": slug}));
+    }
+    if let Some(batch) = &import {
+        let changed = database(sqlx::query(&crate::db::sql("UPDATE business_import_batches SET consumed = 1 WHERE id = ? AND workspace_id = ? AND user_id = ? AND consumed = 0"))
+            .bind(batch.id).bind(workspace_id).bind(batch.user_id).execute(&mut *tx).await)?;
+        if changed.rows_affected() != 1 {
+            return Err(failure(
+                StatusCode::CONFLICT,
+                "Import is ondertussen gewijzigd. Niets opgeslagen.",
+            ));
+        }
+    }
+    database(tx.commit().await)?;
+    for entry in saved {
+        let _ = super::plugins::transform(pool, workspace_id, "content.after_save", entry).await;
+    }
+    Ok(())
+}
+
 fn validate_entry(
     definitions: &[Field],
     values: &Values,
@@ -3434,6 +3662,23 @@ mod tests {
             ("f_custom".into(), input.into()),
         ]
         .into()
+    }
+
+    #[test]
+    fn ai_duplicates_are_checked_against_batch_and_existing_titles() {
+        let entry = |title: &str| Values::from([("title".into(), title.into())]);
+        assert!(ai_duplicate_titles(
+            &[entry("Bakkerij Buiten")],
+            &["bakkerij-buiten".into()]
+        ));
+        assert!(ai_duplicate_titles(
+            &[entry("Bakkerij Buiten"), entry("BAKKERIJ  BUITEN")],
+            &[]
+        ));
+        assert!(!ai_duplicate_titles(
+            &[entry("Bakkerij Buiten"), entry("Bakkerij Centrum")],
+            &[]
+        ));
     }
 
     #[test]

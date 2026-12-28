@@ -12,6 +12,9 @@ const TABLES: &[&str] = &[
     "media_filenames",
     "site_fields",
     "workspace_plugins",
+    "workspace_ai_credentials",
+    "business_import_batches",
+    "business_import_sources",
     "plugin_not_found",
 ];
 
@@ -77,6 +80,16 @@ mod tests {
     #[test]
     fn prefixes_whole_words_only() {
         set_prefix("ord_".to_owned());
+        assert_eq!(
+            sql(
+                "SELECT id FROM business_import_batches JOIN business_import_sources ON business_import_batches.id = ?"
+            ),
+            "SELECT id FROM ord_business_import_batches JOIN ord_business_import_sources ON ord_business_import_batches.id = ?"
+        );
+        assert_eq!(
+            sql("SELECT api_key FROM workspace_ai_credentials WHERE workspace_id = ?"),
+            "SELECT api_key FROM ord_workspace_ai_credentials WHERE workspace_id = ?"
+        );
         assert_eq!(
             sql("SELECT id FROM users JOIN workspaces ON users.id = workspaces.owner_id"),
             "SELECT id FROM ord_users JOIN ord_workspaces ON ord_users.id = ord_workspaces.owner_id"

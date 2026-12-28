@@ -1,0 +1,13 @@
+[plugin]
+id = "business-importer"
+name = "Business Importer"
+description = "Vind bedrijven in Almere via Overpass, controleer adressen met PDOK en openbare contactgegevens op bedrijfswebsites, maak optioneel SEO-teksten en importeer gecontroleerde concepten."
+version = "1.0.0"
+author = "Ord"
+min_ord_version = "0.1.19"
+ord_version = ">=0.1.19, <0.2.0"
+entrypoint = "ord:business-importer"
+
+[[nav]]
+label = "Business Importer"
+url = "/ord-manage/plugins/business-importer"

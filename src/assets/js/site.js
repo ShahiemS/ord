@@ -28,6 +28,41 @@
     toggle.setAttribute('aria-expanded', String(open));
   });
 
+  document.addEventListener('submit', (event) => {
+    const form = event.target.closest('[data-ai-generate]');
+    if (!form || event.defaultPrevented) return;
+    if (form.dataset.aiBusy === 'true') {
+      event.preventDefault();
+      return;
+    }
+    form.dataset.aiBusy = 'true';
+    form.setAttribute('aria-busy', 'true');
+    const button = form.querySelector('button[type="submit"]');
+    button.dataset.idleLabel = button.textContent;
+    button.disabled = true;
+    button.textContent = 'Working…';
+    const status = form.querySelector('[data-ai-status]');
+    status.hidden = false;
+    status.textContent = form.elements.mode.value === 'research'
+      ? 'Researching public sources, mapping collection fields and checking websites. This may take several minutes. Keep this page open; nothing is saved automatically.'
+      : 'Preparing your content preview. Keep this page open; nothing is saved automatically.';
+  });
+
+  window.addEventListener('pageshow', () => {
+    document.querySelectorAll('[data-ai-generate][data-ai-busy="true"]').forEach((form) => {
+      delete form.dataset.aiBusy;
+      form.removeAttribute('aria-busy');
+      const button = form.querySelector('button[type="submit"]');
+      button.disabled = false;
+      button.textContent = button.dataset.idleLabel;
+      form.querySelector('[data-ai-status]').hidden = true;
+    });
+  });
+
+  if (document.querySelector('[data-business-import-pending]')) {
+    window.setTimeout(() => window.location.reload(), 4000);
+  }
+
   const sidebar = document.getElementById('dashboard-sidebar');
   const sidebarToggle = document.querySelector('[data-sidebar-toggle]');
   const backdrop = document.querySelector('.sidebar-backdrop');

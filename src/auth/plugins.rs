@@ -15,6 +15,11 @@ type Values = std::collections::HashMap<String, String>;
 use sqlx::{MySqlPool, Row};
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
+#[path = "ai.rs"]
+mod ai;
+#[path = "business_importer.rs"]
+mod business_importer;
+
 const MAX_UPLOAD: usize = 8 * 1024 * 1024;
 const MAX_FILE: u64 = 2 * 1024 * 1024;
 const MAX_ZIP_FILES: usize = 200;
@@ -137,6 +142,14 @@ pub(super) struct Plugin {
     hooks: Vec<&'static str>,
     preview: String,
     editor_assets: Vec<String>,
+    native_ai: bool,
+    native_importer: bool,
+}
+
+impl Plugin {
+    fn ready(&self) -> bool {
+        self.wasm.is_some() || self.native_ai || self.native_importer
+    }
 }
 
 fn valid_id(id: &str) -> bool {
@@ -207,7 +220,14 @@ fn load_plugin(path: &std::path::Path) -> Option<Plugin> {
     {
         return None;
     }
-    let wasm = crate::wasm::load(&path.join(&manifest.plugin.entrypoint));
+    let native_ai = manifest.plugin.id == "ord-ai" && manifest.plugin.entrypoint == "ord:ai";
+    let native_importer = manifest.plugin.id == "business-importer"
+        && manifest.plugin.entrypoint == "ord:business-importer";
+    let wasm = if native_ai || native_importer {
+        None
+    } else {
+        crate::wasm::load(&path.join(&manifest.plugin.entrypoint))
+    };
     let hooks = wasm.as_ref().map_or(Vec::new(), |wasm| {
         HOOKS
             .iter()
@@ -246,6 +266,8 @@ fn load_plugin(path: &std::path::Path) -> Option<Plugin> {
             .collect::<Vec<_>>()
             .join(" "),
         editor_assets: manifest.plugin.editor_assets,
+        native_ai,
+        native_importer,
     })
 }
 
@@ -276,6 +298,15 @@ pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
     ))
     .execute(pool)
     .await?;
+    sqlx::query(&crate::db::sql(
+        "CREATE TABLE IF NOT EXISTS workspace_ai_credentials (
+        workspace_id BIGINT UNSIGNED NOT NULL PRIMARY KEY,
+        api_key VARCHAR(512) CHARACTER SET ascii NOT NULL
+    ) ENGINE=InnoDB",
+    ))
+    .execute(pool)
+    .await?;
+    business_importer::initialize(pool).await?;
     super::not_found::initialize(pool).await?;
     Ok(())
 }
@@ -313,7 +344,7 @@ async fn active(pool: &MySqlPool, workspace_id: u64) -> Vec<(Plugin, serde_json:
     };
     discover()
         .into_iter()
-        .filter(|plugin| plugin.compatible && plugin.wasm.is_some())
+        .filter(|plugin| plugin.compatible && plugin.ready())
         .filter_map(|plugin| {
             let (active, settings) = states.get(&plugin.id)?;
             active.then(|| (plugin, settings.clone()))
@@ -705,7 +736,7 @@ async fn list(State(state): State<AppState>, headers: HeaderMap) -> PageResult {
                 let (active, _) = states.get(&plugin.id).cloned().unwrap_or((false, serde_json::Value::Null));
                 let status = if !plugin.compatible {
                     "incompatible"
-                } else if plugin.wasm.is_none() {
+                } else if !plugin.ready() {
                     "broken"
                 } else if active {
                     "active"
@@ -714,11 +745,14 @@ async fn list(State(state): State<AppState>, headers: HeaderMap) -> PageResult {
                 };
                 let mut actions = String::new();
                 let hidden = format!(r#"<input type="hidden" name="csrf" value="{}">"#, ctx.csrf);
-                if plugin.compatible && plugin.wasm.is_some() {
+                if plugin.compatible && plugin.ready() {
                     if active {
                         actions.push_str(&format!(r#"<form method="post" action="/ord-manage/plugins/{}/deactivate">{hidden}<button class="secondary" type="submit">Deactivate</button></form>"#, plugin.id));
                     } else {
                         actions.push_str(&format!(r#"<form method="post" action="/ord-manage/plugins/{}/activate">{hidden}<button class="site-action" type="submit">Activate</button></form>"#, plugin.id));
+                    }
+                    if plugin.native_ai && active {
+                        actions.push_str(&format!(r#"<a class="secondary" href="/ord-manage/plugins/{}/generate">Generate</a>"#, plugin.id));
                     }
                     if !plugin.settings_fields.is_empty() {
                         actions.push_str(&format!(r#"<a class="secondary" href="/ord-manage/plugins/{}/settings">Settings</a>"#, plugin.id));
@@ -744,7 +778,7 @@ async fn list(State(state): State<AppState>, headers: HeaderMap) -> PageResult {
                         web::escape(&plugin.min_ord_version),
                         env!("CARGO_PKG_VERSION")
                     )
-                } else if plugin.wasm.is_none() {
+                } else if !plugin.ready() {
                     r#"<p class="field-hint">The entrypoint could not be loaded — check plugin.wasm.</p>"#.to_owned()
                 } else {
                     String::new()
@@ -939,7 +973,7 @@ async fn toggle(
     verify(state, headers, &ctx, values)?;
     if discover()
         .iter()
-        .any(|p| p.id == id && p.compatible && p.wasm.is_some())
+        .any(|p| p.id == id && p.compatible && p.ready())
         || !active
     {
         let _ = set_active(&state.pool, ctx.workspace_id, id, active).await;
@@ -1112,6 +1146,9 @@ async fn settings(
     let Some(plugin) = discover().into_iter().find(|p| p.id == id) else {
         return Err(failure(StatusCode::NOT_FOUND, "Plugin not found."));
     };
+    if plugin.native_ai {
+        return ai::settings_page(&state, &ctx, &query).await;
+    }
     let saved: HashMap<String, String> = states(&state.pool, ctx.workspace_id)
         .await
         .ok()
@@ -1393,6 +1430,9 @@ async fn save_settings(
     let Some(plugin) = discover().into_iter().find(|p| p.id == id) else {
         return Err(failure(StatusCode::NOT_FOUND, "Plugin not found."));
     };
+    if plugin.native_ai {
+        return ai::save_settings(&state, &headers, &ctx, &values).await;
+    }
     let collections = if plugin
         .settings_fields
         .iter()
@@ -1527,6 +1567,8 @@ async fn asset(Path((id, file)): Path<(String, String)>) -> Response {
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
+        .merge(ai::routes())
+        .merge(business_importer::routes())
         .route("/ord-manage/plugins", get(list))
         .route(
             "/ord-manage/plugins/install",
@@ -1555,6 +1597,32 @@ mod tests {
         let plugin = load_plugin(std::path::Path::new("plugins/ord-seo")).expect("Ord SEO");
         assert!(plugin.compatible && plugin.wasm.is_some());
         assert!(plugin.hooks.contains(&"theme.head"));
+    }
+
+    #[test]
+    fn bundled_business_importer_uses_a_separate_native_bridge() {
+        let plugin = load_plugin(std::path::Path::new("plugins/business-importer"))
+            .expect("Business Importer");
+        assert!(plugin.compatible && plugin.ready() && plugin.native_importer);
+        assert!(!plugin.native_ai);
+        assert!(plugin.wasm.is_none());
+        assert!(plugin.hooks.is_empty());
+        assert_eq!(plugin.nav[0].url, "/ord-manage/plugins/business-importer");
+    }
+
+    #[test]
+    fn bundled_ai_plugin_uses_only_the_native_bridge() {
+        let plugin = load_plugin(std::path::Path::new("plugins/ord-ai")).expect("Ord AI");
+        assert!(plugin.compatible && plugin.ready() && plugin.native_ai);
+        assert!(plugin.wasm.is_none());
+        assert!(plugin.hooks.is_empty());
+        assert_eq!(plugin.nav[0].url, "/ord-manage/plugins/ord-ai/generate");
+        assert!(
+            plugin
+                .settings_fields
+                .iter()
+                .all(|field| field.key != "api_key")
+        );
     }
 
     #[test]
