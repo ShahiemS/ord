@@ -10,7 +10,7 @@ pub(in crate::auth) async fn legacy_data(
     workspace_id: u64,
     request_base: &str,
 ) -> Result<Value, sqlx::Error> {
-    let rows = sqlx::query(&crate::db::sql("SELECT e.id AS entry_id, e.title, e.slug, DATE_FORMAT(e.updated_at, '%Y-%m-%d') AS updated, CAST(e.data AS CHAR) AS data, t.id AS collection_id, t.permalink_pattern, t.permalink_slash, w.homepage_entry_id, w.domain FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE t.workspace_id = ? AND e.status = 'published' ORDER BY e.updated_at DESC LIMIT 10000"))
+    let rows = sqlx::query(&crate::db::sql("SELECT e.id AS entry_id, e.title, e.slug, DATE_FORMAT(e.updated_at, '%Y-%m-%d') AS updated, CAST(e.data AS CHAR) AS data, t.id AS collection_id, t.permalink_pattern, t.permalink_slash, w.homepage_entry_id, w.domain FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE t.workspace_id = ? AND e.status = 'published' AND e.hidden = 0 ORDER BY e.updated_at DESC LIMIT 10000"))
         .bind(workspace_id).fetch_all(pool).await?;
     let domain = rows
         .first()
@@ -193,7 +193,7 @@ fn visibility<'a>(
     collections: &[Collection],
     home: Option<u64>,
 ) {
-    query.push(" WHERE e.status = 'published' AND e.content_type_id IN (");
+    query.push(" WHERE e.status = 'published' AND e.hidden = 0 AND e.content_type_id IN (");
     let mut ids = query.separated(", ");
     for c in collections {
         ids.push_bind(c.id);

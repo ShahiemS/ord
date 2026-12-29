@@ -92,6 +92,16 @@ pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
         .execute(pool)
         .await?;
     }
+    let exists: i64 = sqlx::query_scalar(&crate::db::sql(
+        "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = 'hidden'",
+    )).bind(crate::db::table("content_entries")).fetch_one(pool).await?;
+    if exists == 0 {
+        sqlx::query(&crate::db::sql(
+            "ALTER TABLE content_entries ADD COLUMN hidden TINYINT(1) NOT NULL DEFAULT 0",
+        ))
+        .execute(pool)
+        .await?;
+    }
     Ok(())
 }
 
@@ -1143,7 +1153,7 @@ async fn entries(
     )).bind(id).fetch_one(&state.pool).await)?;
     let active_count: i64 = counts.get("active_count");
     let trash_count: i64 = counts.get("trash_count");
-    let rows = database(sqlx::query(&crate::db::sql("SELECT e.id, e.title, e.status, e.slug, CAST(e.data AS CHAR) AS data, DATE_FORMAT(e.updated_at, '%Y-%m-%d %H:%i:%s') AS updated, w.timezone, w.date_format, w.time_format, w.homepage_entry_id FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE t.id = ? AND w.id = ? AND w.owner_id = ? AND (e.status = 'trash') = ? ORDER BY e.updated_at DESC, e.id DESC"))
+    let rows = database(sqlx::query(&crate::db::sql("SELECT e.id, e.title, e.status, e.slug, e.hidden, CAST(e.data AS CHAR) AS data, DATE_FORMAT(e.updated_at, '%Y-%m-%d %H:%i:%s') AS updated, w.timezone, w.date_format, w.time_format, w.homepage_entry_id FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE t.id = ? AND w.id = ? AND w.owner_id = ? AND (e.status = 'trash') = ? ORDER BY e.updated_at DESC, e.id DESC"))
         .bind(id).bind(ctx.workspace_id).bind(ctx.user.id).bind(trash).fetch_all(&state.pool).await)?;
     let mut cards = String::new();
     let mut restore_forms = String::new();
@@ -1204,6 +1214,11 @@ async fn entries(
         } else {
             ""
         };
+        let hidden_badge = if row.get::<i32, _>("hidden") != 0 {
+            r#"<span class="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800"><svg class="size-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 12s3.5-7 10-7c2 0 3.7.6 5.1 1.5M22 12s-3.5 7-10 7c-2 0-3.7-.6-5.1-1.5"/><path d="M3 3l18 18"/></svg>Hidden</span>"#
+        } else {
+            ""
+        };
         let mut column_meta = String::new();
         if !column_fields.is_empty() {
             let data: serde_json::Value = row
@@ -1251,7 +1266,7 @@ async fn entries(
 <{entry_tag} class="flex min-w-0 flex-1 items-center gap-4 text-[var(--ink)] no-underline hover:text-brand"{entry_link}>
 <span class="hidden h-16 w-14 shrink-0 place-items-center rounded-xl bg-brand/10 text-brand sm:grid" aria-hidden="true"><svg class="size-7" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></svg></span>
 <div class="min-w-0 flex-1"><h2 class="mb-2 text-[21px] leading-snug [overflow-wrap:anywhere]">{title} {permalink}</h2>
-<div class="flex flex-wrap items-center gap-x-4 gap-y-2"><span class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold {status_classes}" data-status="{status}"><span class="size-1.5 rounded-full bg-current" aria-hidden="true"></span>{status_label}</span>{homepage_badge}{column_meta}
+<div class="flex flex-wrap items-center gap-x-4 gap-y-2"><span class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold {status_classes}" data-status="{status}"><span class="size-1.5 rounded-full bg-current" aria-hidden="true"></span>{status_label}</span>{homepage_badge}{hidden_badge}{column_meta}
 <span class="inline-flex items-center gap-1.5 text-[13px] text-slate-500"><svg class="size-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Updated {updated}</span></div></div></{entry_tag}>
 <div class="flex shrink-0 flex-wrap items-center gap-2 sm:ml-auto">{actions}</div></section>"#
         ));
@@ -2252,8 +2267,20 @@ fn entry_form(
     let is_published = value(values, "status") == "published";
     let published = if is_published { " checked" } else { "" };
     let draft = if is_published { "" } else { " checked" };
+    let hide_option = if item.permalink_pattern.is_some() {
+        let hidden_checked = if value(values, "hidden") == "1" {
+            " checked"
+        } else {
+            ""
+        };
+        format!(
+            r#"<label class="content-checkbox mt-4" for="entry-hidden"><input id="entry-hidden" type="checkbox" name="hidden" value="1"{hidden_checked}> Hide permalink</label><p class="field-hint">The public page returns a 404 while the entry stays published — it is also removed from listings, menus and the sitemap.</p>"#
+        )
+    } else {
+        String::new()
+    };
     let mut html = format!(
-        r#"<section class="entry-editor w-full"><nav class="entry-breadcrumbs" aria-label="Breadcrumb"><ol><li><a href="/ord-manage/">Dashboard</a></li><li><a href="/ord-manage/content-types/{id}/entries">{name}</a></li><li aria-current="page">{heading}</li></ol></nav>{message}<form class="entry-editor-layout" method="post" action="{action}">{hidden}<div class="entry-editor-main"><section class="card"><p class="eyebrow">{name}</p><h1>{heading}</h1><label for="entry-title">Entry title</label><input id="entry-title" name="title" value="{title}" maxlength="120" required><div class="entry-permalink"><span class="field-hint">Permalink</span>{path}<details id="permalink-editor" class="entry-permalink-editor"{expanded}><summary aria-label="Edit permalink" title="Edit permalink"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg></summary><label class="sr-only" for="entry-slug">Entry slug</label><div class="entry-permalink-input"><span>{prefix}</span><input id="entry-slug" name="slug" value="{slug}" maxlength="120" pattern="[a-z0-9]+(-[a-z0-9]+)*" placeholder="generated-from-title" title="Changing a saved slug changes its public URL."></div></details></div>{inputs}</section>{plugin_cards}</div><aside class="entry-publish card" aria-labelledby="publishing-heading"><h2 id="publishing-heading">Publishing</h2><fieldset class="entry-status"><legend>Status</legend><div class="entry-status-options"><label class="entry-status-choice" data-status="draft"><input class="sr-only" type="radio" name="status" value="draft"{draft}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></svg><span>Draft</span></label><label class="entry-status-choice" data-status="published"><input class="sr-only" type="radio" name="status" value="published"{published}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg><span>Published</span></label></div></fieldset><p class="field-hint">Published entries are public only when the collection has a permalink pattern enabled.</p><button class="primary" type="submit">Save</button>{links}{delete_link}</aside></form></section>"#
+        r#"<section class="entry-editor w-full"><nav class="entry-breadcrumbs" aria-label="Breadcrumb"><ol><li><a href="/ord-manage/">Dashboard</a></li><li><a href="/ord-manage/content-types/{id}/entries">{name}</a></li><li aria-current="page">{heading}</li></ol></nav>{message}<form class="entry-editor-layout" method="post" action="{action}">{hidden}<div class="entry-editor-main"><section class="card"><p class="eyebrow">{name}</p><h1>{heading}</h1><label for="entry-title">Entry title</label><input id="entry-title" name="title" value="{title}" maxlength="120" required><div class="entry-permalink"><span class="field-hint">Permalink</span>{path}<details id="permalink-editor" class="entry-permalink-editor"{expanded}><summary aria-label="Edit permalink" title="Edit permalink"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg></summary><label class="sr-only" for="entry-slug">Entry slug</label><div class="entry-permalink-input"><span>{prefix}</span><input id="entry-slug" name="slug" value="{slug}" maxlength="120" pattern="[a-z0-9]+(-[a-z0-9]+)*" placeholder="generated-from-title" title="Changing a saved slug changes its public URL."></div></details></div>{inputs}</section>{plugin_cards}</div><aside class="entry-publish card" aria-labelledby="publishing-heading"><h2 id="publishing-heading">Publishing</h2><fieldset class="entry-status"><legend>Status</legend><div class="entry-status-options"><label class="entry-status-choice" data-status="draft"><input class="sr-only" type="radio" name="status" value="draft"{draft}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></svg><span>Draft</span></label><label class="entry-status-choice" data-status="published"><input class="sr-only" type="radio" name="status" value="published"{published}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg><span>Published</span></label></div></fieldset><p class="field-hint">Published entries are public only when the collection has a permalink pattern enabled.</p>{hide_option}<button class="primary" type="submit">Save</button>{links}{delete_link}</aside></form></section>"#
     );
     if definitions
         .iter()
@@ -3165,7 +3192,7 @@ async fn edit_entry(
 ) -> PageResult {
     let ctx = context(&state, &headers).await?;
     let item = load_collection(&state.pool, ctx.workspace_id, id).await?;
-    let row = database(sqlx::query(&crate::db::sql("SELECT title, status, slug, CAST(data AS CHAR) AS data FROM content_entries WHERE id = ? AND content_type_id = ? AND status <> 'trash'"))
+    let row = database(sqlx::query(&crate::db::sql("SELECT title, status, slug, hidden, CAST(data AS CHAR) AS data FROM content_entries WHERE id = ? AND content_type_id = ? AND status <> 'trash'"))
         .bind(entry_id).bind(id).fetch_optional(&state.pool).await)?
         .ok_or_else(|| failure(StatusCode::NOT_FOUND, "Entry not found."))?;
     let stored: Values = serde_json::from_str(row.get::<&str, _>("data")).map_err(|_| {
@@ -3183,6 +3210,14 @@ async fn edit_entry(
     values.insert(
         "slug".into(),
         row.get::<Option<String>, _>("slug").unwrap_or_default(),
+    );
+    values.insert(
+        "hidden".into(),
+        if row.get::<i32, _>("hidden") != 0 {
+            "1".into()
+        } else {
+            String::new()
+        },
     );
     Ok(entry_page(
         &state,
@@ -3479,13 +3514,14 @@ async fn save_entry(
         *response.status_mut() = StatusCode::CONFLICT;
         return Ok(response);
     }
+    let hidden = i32::from(value(&values, "hidden") == "1");
     let saved_id = if let Some(entry_id) = entry_id {
-        database(sqlx::query(&crate::db::sql("UPDATE content_entries SET title = ?, status = ?, data = ?, slug = ?, updated_at = UTC_TIMESTAMP() WHERE id = ? AND content_type_id = ?"))
-            .bind(value(&values, "title").trim()).bind(value(&values, "status")).bind(data).bind(&slug).bind(entry_id).bind(id).execute(&mut *tx).await)?;
+        database(sqlx::query(&crate::db::sql("UPDATE content_entries SET title = ?, status = ?, data = ?, slug = ?, hidden = ?, updated_at = UTC_TIMESTAMP() WHERE id = ? AND content_type_id = ?"))
+            .bind(value(&values, "title").trim()).bind(value(&values, "status")).bind(data).bind(&slug).bind(hidden).bind(entry_id).bind(id).execute(&mut *tx).await)?;
         entry_id
     } else {
-        database(sqlx::query(&crate::db::sql("INSERT INTO content_entries (content_type_id, title, status, data, slug, created_at, updated_at) VALUES (?, ?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP())"))
-            .bind(id).bind(value(&values, "title").trim()).bind(value(&values, "status")).bind(data).bind(&slug).execute(&mut *tx).await)?.last_insert_id()
+        database(sqlx::query(&crate::db::sql("INSERT INTO content_entries (content_type_id, title, status, data, slug, hidden, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP())"))
+            .bind(id).bind(value(&values, "title").trim()).bind(value(&values, "status")).bind(data).bind(&slug).bind(hidden).execute(&mut *tx).await)?.last_insert_id()
     };
     database(tx.commit().await)?;
     let _ = super::plugins::transform(

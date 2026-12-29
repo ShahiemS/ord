@@ -527,7 +527,7 @@ async fn llms(pool: &MySqlPool, workspace_id: u64, request_base: &str) -> Respon
         format!("https://{domain}")
     };
     let rows = match sqlx::query(&crate::db::sql(
-        "SELECT e.id, e.title, e.slug, t.permalink_pattern, t.permalink_slash FROM content_entries e JOIN content_types t ON t.id = e.content_type_id WHERE t.workspace_id = ? AND e.status = 'published' ORDER BY e.title, e.id LIMIT 100",
+        "SELECT e.id, e.title, e.slug, t.permalink_pattern, t.permalink_slash FROM content_entries e JOIN content_types t ON t.id = e.content_type_id WHERE t.workspace_id = ? AND e.status = 'published' AND e.hidden = 0 ORDER BY e.title, e.id LIMIT 100",
     ))
     .bind(workspace_id)
     .fetch_all(pool)
@@ -710,7 +710,7 @@ async fn schema_breadcrumbs(
     title: &str,
 ) -> Vec<serde_json::Value> {
     let rows = sqlx::query(&crate::db::sql(
-        "SELECT e.id, e.title, e.slug, t.permalink_pattern, t.permalink_slash, w.homepage_entry_id FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE t.workspace_id = ? AND e.status = 'published' AND (e.id = w.homepage_entry_id OR LOCATE(CONCAT(REPLACE(t.permalink_pattern, '{slug}', e.slug), '/'), ?) = 1)",
+        "SELECT e.id, e.title, e.slug, t.permalink_pattern, t.permalink_slash, w.homepage_entry_id FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE t.workspace_id = ? AND e.status = 'published' AND e.hidden = 0 AND (e.id = w.homepage_entry_id OR LOCATE(CONCAT(REPLACE(t.permalink_pattern, '{slug}', e.slug), '/'), ?) = 1)",
     ))
     .bind(workspace_id)
     .bind(path)
@@ -935,7 +935,7 @@ fn collection_query<'a>(
     )));
     query.push_bind(workspace_id)
         .push(" AND t.slug = ").push_bind(&collection.slug)
-        .push(" AND e.status = 'published' AND t.permalink_pattern IS NOT NULL AND e.slug IS NOT NULL");
+        .push(" AND e.status = 'published' AND e.hidden = 0 AND t.permalink_pattern IS NOT NULL AND e.slug IS NOT NULL");
     if let Some(filter) = &collection.filter {
         query
             .push(" AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(e.data, ")
@@ -1059,7 +1059,7 @@ async fn public_entry(
         let Some(entry_id) = homepage else {
             return themed_not_found(pool, workspace_id, path, base_url).await;
         };
-        let row = match sqlx::query(&crate::db::sql("SELECT e.id AS entry_id, e.title, CAST(e.data AS CHAR) AS data, e.slug, DATE_FORMAT(e.created_at, '%Y-%m-%dT%H:%i:%sZ') AS created, DATE_FORMAT(e.updated_at, '%Y-%m-%dT%H:%i:%sZ') AS updated, t.id AS collection_id, t.theme AS collection_theme, t.slug AS collection_slug, t.permalink_pattern, t.permalink_slash, w.site_title, w.site_language, w.noindex, w.domain, w.timezone, w.date_format FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE e.id = ? AND t.workspace_id = ? AND e.status = 'published'"))
+        let row = match sqlx::query(&crate::db::sql("SELECT e.id AS entry_id, e.title, e.hidden, CAST(e.data AS CHAR) AS data, e.slug, DATE_FORMAT(e.created_at, '%Y-%m-%dT%H:%i:%sZ') AS created, DATE_FORMAT(e.updated_at, '%Y-%m-%dT%H:%i:%sZ') AS updated, t.id AS collection_id, t.theme AS collection_theme, t.slug AS collection_slug, t.permalink_pattern, t.permalink_slash, w.site_title, w.site_language, w.noindex, w.domain, w.timezone, w.date_format FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE e.id = ? AND t.workspace_id = ? AND e.status = 'published'"))
             .bind(entry_id).bind(workspace_id).fetch_optional(pool).await {
             Ok(Some(row)) => row,
             Ok(None) => return themed_not_found(pool, workspace_id, path, base_url).await,
@@ -1074,7 +1074,7 @@ async fn public_entry(
         let Some((pattern, slug)) = split_path(trimmed) else {
             return themed_not_found(pool, workspace_id, path, base_url).await;
         };
-        let row = match sqlx::query(&crate::db::sql("SELECT e.id AS entry_id, e.title, CAST(e.data AS CHAR) AS data, e.slug, DATE_FORMAT(e.created_at, '%Y-%m-%dT%H:%i:%sZ') AS created, DATE_FORMAT(e.updated_at, '%Y-%m-%dT%H:%i:%sZ') AS updated, t.id AS collection_id, t.theme AS collection_theme, t.slug AS collection_slug, t.permalink_slash, w.site_title, w.site_language, w.noindex, w.domain, w.timezone, w.date_format FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE w.id = ? AND t.permalink_pattern = ? AND e.slug = ? AND e.status = 'published'"))
+        let row = match sqlx::query(&crate::db::sql("SELECT e.id AS entry_id, e.title, e.hidden, CAST(e.data AS CHAR) AS data, e.slug, DATE_FORMAT(e.created_at, '%Y-%m-%dT%H:%i:%sZ') AS created, DATE_FORMAT(e.updated_at, '%Y-%m-%dT%H:%i:%sZ') AS updated, t.id AS collection_id, t.theme AS collection_theme, t.slug AS collection_slug, t.permalink_slash, w.site_title, w.site_language, w.noindex, w.domain, w.timezone, w.date_format FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE w.id = ? AND t.permalink_pattern = ? AND e.slug = ? AND e.status = 'published'"))
             .bind(workspace_id).bind(&pattern).bind(slug).fetch_optional(pool).await {
             Ok(Some(row)) => row,
             Ok(None) => return themed_not_found(pool, workspace_id, path, base_url).await,
@@ -1099,6 +1099,9 @@ async fn public_entry(
         }
         (row, pattern)
     };
+    if row.get::<i32, _>("hidden") != 0 {
+        return themed_not_found(pool, workspace_id, path, base_url).await;
+    }
     let mut values: HashMap<String, String> = match serde_json::from_str(row.get::<&str, _>("data"))
     {
         Ok(values) => values,
@@ -1359,7 +1362,7 @@ async fn public_entry(
         ""
     };
     let page = if let Some(theme) = theme {
-        let siblings = sqlx::query(&crate::db::sql("SELECT title, slug, CAST(data AS CHAR) AS data, DATE_FORMAT(created_at, '%Y-%m-%dT%H:%i:%sZ') AS created FROM content_entries WHERE content_type_id = ? AND status = 'published' ORDER BY updated_at DESC, id DESC LIMIT 50"))
+        let siblings = sqlx::query(&crate::db::sql("SELECT title, slug, CAST(data AS CHAR) AS data, DATE_FORMAT(created_at, '%Y-%m-%dT%H:%i:%sZ') AS created FROM content_entries WHERE content_type_id = ? AND status = 'published' AND hidden = 0 ORDER BY updated_at DESC, id DESC LIMIT 50"))
             .bind(row.get::<u64, _>("collection_id"))
             .fetch_all(pool)
             .await
