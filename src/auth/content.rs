@@ -82,6 +82,16 @@ pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
             "ALTER TABLE content_types ADD COLUMN icon VARCHAR(100) CHARACTER SET ascii NOT NULL DEFAULT ''",
         )).execute(pool).await?;
     }
+    let exists: i64 = sqlx::query_scalar(&crate::db::sql(
+        "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = 'list_columns'",
+    )).bind(crate::db::table("content_types")).fetch_one(pool).await?;
+    if exists == 0 {
+        sqlx::query(&crate::db::sql(
+            "ALTER TABLE content_types ADD COLUMN list_columns JSON NULL",
+        ))
+        .execute(pool)
+        .await?;
+    }
     Ok(())
 }
 
@@ -115,6 +125,7 @@ pub(super) fn routes() -> Router<AppState> {
             post(save_permalink),
         )
         .route("/ord-manage/content-types/{id}/entries", get(entries))
+        .route("/ord-manage/content-types/{id}/columns", post(save_columns))
         .route(
             "/ord-manage/content-types/{id}/entries/status",
             post(bulk_entry_status),
@@ -439,6 +450,7 @@ struct Collection {
     description: String,
     theme: Option<String>,
     icon: String,
+    list_columns: Vec<String>,
 }
 
 async fn load_collection(
@@ -446,7 +458,7 @@ async fn load_collection(
     workspace_id: u64,
     id: u64,
 ) -> Result<Collection, Response> {
-    let row = database(sqlx::query(&crate::db::sql("SELECT id, name, slug, description, permalink_pattern, permalink_slash, theme, icon FROM content_types WHERE id = ? AND workspace_id = ?"))
+    let row = database(sqlx::query(&crate::db::sql("SELECT id, name, slug, description, permalink_pattern, permalink_slash, theme, icon, COALESCE(CAST(list_columns AS CHAR), '[]') AS list_columns FROM content_types WHERE id = ? AND workspace_id = ?"))
         .bind(id).bind(workspace_id).fetch_optional(pool).await)?
         .ok_or_else(|| failure(StatusCode::NOT_FOUND, "Collection not found in the active workspace."))?;
     Ok(Collection {
@@ -459,6 +471,7 @@ async fn load_collection(
         slug: row.get("slug"),
         description: row.get("description"),
         icon: row.get("icon"),
+        list_columns: serde_json::from_str(row.get("list_columns")).unwrap_or_default(),
     })
 }
 
@@ -734,7 +747,10 @@ async fn save_collection(
     }
     let icon = values.get("icon").map(String::as_str).unwrap_or(&item.icon);
     if !super::icons::valid(icon) {
-        return Err(failure(StatusCode::BAD_REQUEST, "Choose an icon from the Hugeicons library or use the default."));
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "Choose an icon from the Hugeicons library or use the default.",
+        ));
     }
     let result = sqlx::query(&crate::db::sql(
         "UPDATE content_types SET name = ?, slug = ?, icon = ? WHERE id = ? AND workspace_id = ?",
@@ -1110,18 +1126,31 @@ async fn entries(
 ) -> PageResult {
     let ctx = context(&state, &headers).await?;
     let item = load_collection(&state.pool, ctx.workspace_id, id).await?;
+    let definitions = fields(&state.pool, id).await?;
+    let column_options: Vec<&Field> = definitions
+        .iter()
+        .filter(|field| !matches!(field.kind.as_str(), "blocks" | "rich_text"))
+        .collect();
+    let column_fields: Vec<&Field> = item
+        .list_columns
+        .iter()
+        .filter_map(|key| column_options.iter().find(|field| &field.key == key))
+        .copied()
+        .collect();
     let trash = value(&flags, "view") == "trash";
     let counts = database(sqlx::query(&crate::db::sql(
         "SELECT COUNT(CASE WHEN status <> 'trash' THEN 1 END) AS active_count, COUNT(CASE WHEN status = 'trash' THEN 1 END) AS trash_count FROM content_entries WHERE content_type_id = ?",
     )).bind(id).fetch_one(&state.pool).await)?;
     let active_count: i64 = counts.get("active_count");
     let trash_count: i64 = counts.get("trash_count");
-    let rows = database(sqlx::query(&crate::db::sql("SELECT e.id, e.title, e.status, e.slug, DATE_FORMAT(e.updated_at, '%Y-%m-%d %H:%i:%s') AS updated, w.timezone, w.date_format, w.time_format FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE t.id = ? AND w.id = ? AND w.owner_id = ? AND (e.status = 'trash') = ? ORDER BY e.updated_at DESC, e.id DESC"))
+    let rows = database(sqlx::query(&crate::db::sql("SELECT e.id, e.title, e.status, e.slug, CAST(e.data AS CHAR) AS data, DATE_FORMAT(e.updated_at, '%Y-%m-%d %H:%i:%s') AS updated, w.timezone, w.date_format, w.time_format, w.homepage_entry_id FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE t.id = ? AND w.id = ? AND w.owner_id = ? AND (e.status = 'trash') = ? ORDER BY e.updated_at DESC, e.id DESC"))
         .bind(id).bind(ctx.workspace_id).bind(ctx.user.id).bind(trash).fetch_all(&state.pool).await)?;
     let mut cards = String::new();
     let mut restore_forms = String::new();
     for row in rows {
         let entry_id: u64 = row.get("id");
+        let homepage: Option<u64> = row.get("homepage_entry_id");
+        let is_homepage = !trash && homepage == Some(entry_id);
         let title = web::escape(row.get::<&str, _>("title"));
         let status = web::escape(row.get::<&str, _>("status"));
         let timezone = row
@@ -1146,18 +1175,23 @@ async fn entries(
             )
         })?;
         let updated = web::escape(&updated);
-        let permalink = item
-            .permalink_pattern
-            .as_deref()
-            .zip(row.get::<Option<&str>, _>("slug"))
-            .and_then(|(pattern, slug)| permalinks::entry_url(pattern, slug, item.permalink_slash))
-            .map(|path| {
-                format!(
-                    "<code class=\"rounded bg-slate-50 px-2 py-0.5 align-middle text-sm font-normal text-slate-500 [overflow-wrap:anywhere]\">{}</code>",
-                    web::escape(&path)
-                )
-            })
-            .unwrap_or_default();
+        let permalink = if is_homepage {
+            "<code class=\"rounded bg-slate-50 px-2 py-0.5 align-middle text-sm font-normal text-slate-500 [overflow-wrap:anywhere]\">/</code>".to_owned()
+        } else {
+            item.permalink_pattern
+                .as_deref()
+                .zip(row.get::<Option<&str>, _>("slug"))
+                .and_then(|(pattern, slug)| {
+                    permalinks::entry_url(pattern, slug, item.permalink_slash)
+                })
+                .map(|path| {
+                    format!(
+                        "<code class=\"rounded bg-slate-50 px-2 py-0.5 align-middle text-sm font-normal text-slate-500 [overflow-wrap:anywhere]\">{}</code>",
+                        web::escape(&path)
+                    )
+                })
+                .unwrap_or_default()
+        };
         let (status_label, status_classes) = if trash {
             ("In Trash", "bg-red-50 text-red-700")
         } else if status == "published" {
@@ -1165,6 +1199,29 @@ async fn entries(
         } else {
             ("Draft", "bg-slate-100 text-slate-600")
         };
+        let homepage_badge = if is_homepage {
+            r#"<span class="inline-flex items-center gap-1.5 rounded-full bg-brand/10 px-2.5 py-1 text-xs font-semibold text-brand"><svg class="size-3.5" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg>Homepage</span>"#
+        } else {
+            ""
+        };
+        let mut column_meta = String::new();
+        if !column_fields.is_empty() {
+            let data: serde_json::Value = row
+                .get::<Option<&str>, _>("data")
+                .and_then(|data| serde_json::from_str(data).ok())
+                .unwrap_or_default();
+            for field in &column_fields {
+                let raw = data
+                    .get(&field.key)
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default();
+                column_meta.push_str(&format!(
+                    r#"<span class="inline-flex items-center gap-1.5 text-[13px] text-slate-500"><span class="font-semibold text-slate-400">{}</span>{}</span>"#,
+                    web::escape(&field.label),
+                    entry_column_value(&field.kind, raw)
+                ));
+            }
+        }
         let preview = entry_list_preview(&item, &status, row.get("slug"));
         let (entry_tag, entry_link) = if trash {
             ("div", String::new())
@@ -1179,7 +1236,9 @@ async fn entries(
                 r#"<form id="restore-entry-{entry_id}" method="post" action="/ord-manage/content-types/{id}/entries/status" hidden>{hidden}<input type="hidden" name="status" value="restore"><input type="hidden" name="entry_{entry_id}" value="1"></form>"#,
                 hidden = hidden(&state, &headers, &ctx),
             ));
-            format!(r#"<button class="collection-secondary-action" type="submit" form="restore-entry-{entry_id}" aria-label="Restore entry: {title}">Restore</button>"#)
+            format!(
+                r#"<button class="collection-secondary-action" type="submit" form="restore-entry-{entry_id}" aria-label="Restore entry: {title}">Restore</button>"#
+            )
         } else {
             format!(
                 r#"{preview}<a class="inline-flex h-10 items-center gap-2 rounded-md bg-brand/10 px-3 text-sm font-semibold text-brand no-underline transition-colors hover:bg-brand/15 hover:text-brand-dark" href="/ord-manage/content-types/{id}/entries/{entry_id}/edit"><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg>Edit</a>
@@ -1192,7 +1251,7 @@ async fn entries(
 <{entry_tag} class="flex min-w-0 flex-1 items-center gap-4 text-[var(--ink)] no-underline hover:text-brand"{entry_link}>
 <span class="hidden h-16 w-14 shrink-0 place-items-center rounded-xl bg-brand/10 text-brand sm:grid" aria-hidden="true"><svg class="size-7" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></svg></span>
 <div class="min-w-0 flex-1"><h2 class="mb-2 text-[21px] leading-snug [overflow-wrap:anywhere]">{title} {permalink}</h2>
-<div class="flex flex-wrap items-center gap-x-4 gap-y-2"><span class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold {status_classes}" data-status="{status}"><span class="size-1.5 rounded-full bg-current" aria-hidden="true"></span>{status_label}</span>
+<div class="flex flex-wrap items-center gap-x-4 gap-y-2"><span class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold {status_classes}" data-status="{status}"><span class="size-1.5 rounded-full bg-current" aria-hidden="true"></span>{status_label}</span>{homepage_badge}{column_meta}
 <span class="inline-flex items-center gap-1.5 text-[13px] text-slate-500"><svg class="size-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Updated {updated}</span></div></div></{entry_tag}>
 <div class="flex shrink-0 flex-wrap items-center gap-2 sm:ml-auto">{actions}</div></section>"#
         ));
@@ -1235,8 +1294,31 @@ async fn entries(
         format!(
             r#"<p class="mb-5 rounded-md border border-emerald-200 bg-emerald-50 px-4 py-3 text-base text-emerald-800" role="status">{count} {word} updated.</p>"#
         )
+    } else if value(&flags, "columns") == "saved" {
+        r#"<p class="mb-5 rounded-md border border-emerald-200 bg-emerald-50 px-4 py-3 text-base text-emerald-800" role="status">Columns updated.</p>"#.to_owned()
     } else {
         String::new()
+    };
+    let column_picker = if trash || column_options.is_empty() {
+        String::new()
+    } else {
+        let mut options = String::new();
+        for field in &column_options {
+            let checked = if item.list_columns.contains(&field.key) {
+                " checked"
+            } else {
+                ""
+            };
+            options.push_str(&format!(
+                r#"<label class="entry-columns-option"><input class="size-4 shrink-0 accent-brand" type="checkbox" name="col_{}" value="1"{checked}><span class="min-w-0 flex-1 [overflow-wrap:anywhere]">{}</span></label>"#,
+                field.key,
+                web::escape(&field.label)
+            ));
+        }
+        format!(
+            r#"<details class="entry-columns"><summary class="inline-flex cursor-pointer select-none items-center gap-2 rounded-md border border-slate-200 px-4 py-3 text-sm font-semibold text-slate-600 transition-colors hover:border-slate-300 hover:text-slate-800"><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v14H3z"/><path d="M9 5v14M15 5v14"/></svg>Columns</summary><form class="entry-columns-panel" method="post" action="/ord-manage/content-types/{id}/columns">{}<p class="entry-columns-title">Fields shown on each entry</p>{options}<button class="primary mt-3 w-full text-sm" type="submit">Apply</button></form></details>"#,
+            hidden(&state, &headers, &ctx)
+        )
     };
     let active_current = if trash { "" } else { r#" aria-current="page""# };
     let trash_current = if trash { r#" aria-current="page""# } else { "" };
@@ -1246,7 +1328,7 @@ async fn entries(
         ""
     };
     let body = format!(
-        r#"<section class="w-full"><div class="mb-6 flex flex-col items-start justify-between gap-6 sm:flex-row"><div><p class="mb-2 text-xs font-bold tracking-[.12em] text-slate-500">COLLECTION ENTRIES</p><h1>{name}</h1><a class="text-sm font-semibold text-brand underline-offset-4 hover:underline" href="/ord-manage/content-types/{id}">Fields &amp; settings</a></div><div class="flex shrink-0 flex-wrap items-center gap-2"><a class="inline-flex items-center gap-2 rounded-md border border-slate-200 px-4 py-3 text-sm font-semibold text-slate-600 no-underline transition-colors hover:border-slate-300 hover:text-slate-800" href="/ord-manage/content-types/{id}/import"><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 16v5h16v-5"/></svg>Import CSV</a><a class="inline-flex items-center gap-2 rounded-md bg-brand px-4 py-3 text-sm font-semibold text-white no-underline transition-colors hover:bg-brand-dark hover:text-white" href="/ord-manage/content-types/{id}/entries/new"><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add entry</a></div></div><nav class="forms-nav" aria-label="Entry views"><a href="/ord-manage/content-types/{id}/entries"{active_current}>All entries ({active_count})</a><a href="/ord-manage/content-types/{id}/entries?view=trash"{trash_current}>Trash ({trash_count})</a></nav>{message}{trash_note}{list}<script src="/assets/content.js" defer></script></section>"#
+        r#"<section class="w-full"><div class="mb-6 flex flex-col items-start justify-between gap-6 sm:flex-row"><div><p class="mb-2 text-xs font-bold tracking-[.12em] text-slate-500">COLLECTION ENTRIES</p><h1>{name}</h1><a class="text-sm font-semibold text-brand underline-offset-4 hover:underline" href="/ord-manage/content-types/{id}">Fields &amp; settings</a></div><div class="flex shrink-0 flex-wrap items-center gap-2">{column_picker}<a class="inline-flex items-center gap-2 rounded-md border border-slate-200 px-4 py-3 text-sm font-semibold text-slate-600 no-underline transition-colors hover:border-slate-300 hover:text-slate-800" href="/ord-manage/content-types/{id}/import"><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 16v5h16v-5"/></svg>Import CSV</a><a class="inline-flex items-center gap-2 rounded-md bg-brand px-4 py-3 text-sm font-semibold text-white no-underline transition-colors hover:bg-brand-dark hover:text-white" href="/ord-manage/content-types/{id}/entries/new"><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add entry</a></div></div><nav class="forms-nav" aria-label="Entry views"><a href="/ord-manage/content-types/{id}/entries"{active_current}>All entries ({active_count})</a><a href="/ord-manage/content-types/{id}/entries?view=trash"{trash_current}>Trash ({trash_count})</a></nav>{message}{trash_note}{list}<script src="/assets/content.js" defer></script></section>"#
     );
     Ok(page(
         &state,
@@ -1306,6 +1388,65 @@ fn entry_list_preview(item: &Collection, status: &str, slug: Option<&str>) -> St
             web::escape(&path)
         ))
         .unwrap_or_default()
+}
+
+/// Formats one entry field value for the entries overview meta row.
+/// Returned text is already HTML-safe.
+fn entry_column_value(kind: &str, raw: &str) -> String {
+    const EMPTY: &str = r#"<span class="text-slate-300">&mdash;</span>"#;
+    if raw.is_empty() {
+        return EMPTY.to_owned();
+    }
+    let clipped = |text: &str| -> String {
+        let mut text: String = text.chars().take(80).collect();
+        if text.chars().count() == 80 {
+            text.push('…');
+        }
+        web::escape(&text)
+    };
+    match kind {
+        "boolean" => web::escape(if raw == "true" { "Yes" } else { "No" }),
+        "media" if raw.starts_with("/uploads/") => format!(
+            r#"<img class="size-8 rounded-md object-cover" src="{}" alt="" loading="lazy">"#,
+            web::escape(raw)
+        ),
+        "media" => EMPTY.to_owned(),
+        _ => clipped(raw),
+    }
+}
+
+async fn save_columns(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<u64>,
+    Form(values): Form<Values>,
+) -> PageResult {
+    let ctx = context(&state, &headers).await?;
+    verify(&state, &headers, &ctx, &values)?;
+    load_collection(&state.pool, ctx.workspace_id, id).await?;
+    let definitions = fields(&state.pool, id).await?;
+    let columns: Vec<String> = definitions
+        .iter()
+        .filter(|field| {
+            !matches!(field.kind.as_str(), "blocks" | "rich_text")
+                && value(&values, &format!("col_{}", field.key)) == "1"
+        })
+        .map(|field| field.key.clone())
+        .collect();
+    database(
+        sqlx::query(&crate::db::sql(
+            "UPDATE content_types SET list_columns = ? WHERE id = ? AND workspace_id = ?",
+        ))
+        .bind(serde_json::to_string(&columns).unwrap_or_else(|_| "[]".into()))
+        .bind(id)
+        .bind(ctx.workspace_id)
+        .execute(&state.pool)
+        .await,
+    )?;
+    Ok(web::redirect(
+        &headers,
+        &format!("/ord-manage/content-types/{id}/entries?columns=saved"),
+    ))
 }
 
 async fn bulk_entry_status(
@@ -2075,7 +2216,13 @@ fn entry_form(
             )
         };
         let preview = if has_preview("serp") {
-            serp_preview(&fields, values, site, item.permalink_pattern.as_deref(), item.permalink_slash)
+            serp_preview(
+                &fields,
+                values,
+                site,
+                item.permalink_pattern.as_deref(),
+                item.permalink_slash,
+            )
         } else {
             String::new()
         };
@@ -2222,7 +2369,9 @@ fn rich_editor(hidden_input: &str, labelledby: &str) -> String {
 /// `<template>` markup for each `blocks` field block type. Inner inputs never
 /// carry a `name`, so only the serialized JSON hidden input reaches the server.
 fn block_add_buttons(defs: &[BlockDef]) -> String {
-    let mut html = String::from(r#"<button type="button" class="content-blocks-menu-item" role="menuitem" data-blocks-add="form" hidden>Form</button>"#);
+    let mut html = String::from(
+        r#"<button type="button" class="content-blocks-menu-item" role="menuitem" data-blocks-add="form" hidden>Form</button>"#,
+    );
     if defs.is_empty() {
         for (slug, label) in [
             ("text", "Text"),
@@ -2343,7 +2492,9 @@ fn block_templates(text_editor: &str, defs: &[BlockDef]) -> String {
     html
 }
 
-const BUILTIN_BLOCKS: &[&str] = &["text", "heading", "image", "quote", "button", "divider", "form"];
+const BUILTIN_BLOCKS: &[&str] = &[
+    "text", "heading", "image", "quote", "button", "divider", "form",
+];
 const SUB_KINDS: &[&str] = &[
     "text",
     "long_text",
@@ -2439,7 +2590,11 @@ fn link_pair_label(label: &str) -> String {
     } else {
         label
     };
-    if merged.is_empty() { "Link".into() } else { merged.into() }
+    if merged.is_empty() {
+        "Link".into()
+    } else {
+        merged.into()
+    }
 }
 
 /// Existing block configs often model a link as separate `<key>_label` and
@@ -2460,7 +2615,8 @@ fn merge_link_pairs(fields: Vec<SubFieldDef>) -> Vec<SubFieldDef> {
         let target_index = fields.iter().position(|item| item.key == target_key);
         if field.kind != "text"
             || fields[url_index].kind != "url"
-            || target_index.is_some_and(|item| !matches!(fields[item].kind.as_str(), "text" | "url"))
+            || target_index
+                .is_some_and(|item| !matches!(fields[item].kind.as_str(), "text" | "url"))
             || fields.iter().any(|item| item.key == base)
         {
             continue;
@@ -3175,7 +3331,15 @@ async fn delete_entry(
             "Confirm deletion before deleting this entry.",
         ));
     }
-    change_entry_status(&state.pool, ctx.workspace_id, id, &[entry_id], "trash", false).await?;
+    change_entry_status(
+        &state.pool,
+        ctx.workspace_id,
+        id,
+        &[entry_id],
+        "trash",
+        false,
+    )
+    .await?;
     Ok(web::redirect(
         &headers,
         &format!("/ord-manage/content-types/{id}/entries?trashed=1"),
@@ -3941,6 +4105,7 @@ mod tests {
             description: String::new(),
             theme: None,
             icon: "News01Icon".into(),
+            list_columns: Vec::new(),
         };
         let html = collection_settings_form(&item, "csrf");
         assert!(html.contains(r#"action="/ord-manage/content-types/7/settings""#));
@@ -4261,6 +4426,7 @@ mod tests {
             description: String::new(),
             theme: None,
             icon: String::new(),
+            list_columns: Vec::new(),
         };
         let html = entry_list_preview(&item, "published", Some("first-post"));
         assert!(html.contains("href=\"/sites/7/post/first-post\""));
@@ -4280,6 +4446,20 @@ mod tests {
     }
 
     #[test]
+    fn entry_column_values_follow_field_kinds() {
+        assert_eq!(entry_column_value("boolean", "true"), "Yes");
+        assert_eq!(entry_column_value("boolean", "false"), "No");
+        assert!(entry_column_value("text", "Almere").contains("Almere"));
+        assert!(entry_column_value("text", "<b>x</b>").contains("&lt;b&gt;"));
+        assert!(entry_column_value("text", "").contains("&mdash;"));
+        assert!(entry_column_value("media", "/uploads/logo.png").contains("<img"));
+        assert!(entry_column_value("media", "https://evil.example/x.png").contains("&mdash;"));
+        assert_eq!(entry_column_value("number", "12.5"), "12.5");
+        let long = "x".repeat(200);
+        assert!(entry_column_value("text", &long).ends_with("…"));
+    }
+
+    #[test]
     fn published_permalink_actions_are_in_the_sidebar() {
         let item = Collection {
             id: 1,
@@ -4291,6 +4471,7 @@ mod tests {
             description: String::new(),
             theme: None,
             icon: String::new(),
+            list_columns: Vec::new(),
         };
         let mut input = values("test");
         input.insert("slug".into(), "entry-1".into());
@@ -4340,6 +4521,7 @@ mod tests {
             description: String::new(),
             theme: None,
             icon: String::new(),
+            list_columns: Vec::new(),
         };
         let mut field = field("text");
         field.group = "Ord SEO".into();
@@ -4379,6 +4561,7 @@ mod tests {
             description: String::new(),
             theme: None,
             icon: String::new(),
+            list_columns: Vec::new(),
         };
         let html = entry_form(
             &item,
@@ -4474,6 +4657,7 @@ mod tests {
             description: "".into(),
             theme: None,
             icon: String::new(),
+            list_columns: Vec::new(),
         };
         let html = entry_form(
             &item,
@@ -4595,53 +4779,138 @@ mod tests {
             let site = sqlx::query(&crate::db::sql(
                 "INSERT INTO workspaces (owner_id, domain, site_title, timezone, site_language, created_at) VALUES (?, ?, 'Icons', 'UTC', 'en', UTC_TIMESTAMP())",
             )).bind(user).bind(format!("{name}.test")).execute(&pool).await.unwrap().last_insert_id();
-            sqlx::query(&crate::db::sql("UPDATE users SET current_workspace_id = ? WHERE id = ?"))
-                .bind(site).bind(user).execute(&pool).await.unwrap();
+            sqlx::query(&crate::db::sql(
+                "UPDATE users SET current_workspace_id = ? WHERE id = ?",
+            ))
+            .bind(site)
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
             sqlx::query(&crate::db::sql(
                 "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, TIMESTAMPADD(HOUR, 1, UTC_TIMESTAMP()))",
             )).bind(super::super::token_hash(&session)).bind(user).execute(&pool).await.unwrap();
-            owners.push((user, site, format!("ord_session={session}; __Host-ord_csrf={csrf}"), csrf));
+            owners.push((
+                user,
+                site,
+                format!("ord_session={session}; __Host-ord_csrf={csrf}"),
+                csrf,
+            ));
         }
         let (_, site, cookies, csrf) = &owners[0];
         let settings = format!("csrf={csrf}&workspace_id={site}&name=Articles&slug=articles");
-        let (status, headers, _) = request(&app, "POST", "/ord-manage/content-types/new",
-            &format!("{settings}&icon=News01Icon"), cookies, form).await;
+        let (status, headers, _) = request(
+            &app,
+            "POST",
+            "/ord-manage/content-types/new",
+            &format!("{settings}&icon=News01Icon"),
+            cookies,
+            form,
+        )
+        .await;
         assert_eq!(status, StatusCode::SEE_OTHER);
         let path = headers[header::LOCATION].to_str().unwrap();
         let id = path.rsplit('/').next().unwrap().parse().unwrap();
-        assert_eq!(load_collection(&pool, *site, id).await.unwrap().icon, "News01Icon");
+        assert_eq!(
+            load_collection(&pool, *site, id).await.unwrap().icon,
+            "News01Icon"
+        );
         let (_, _, html) = request(&app, "GET", path, "", cookies, form).await;
         assert!(html.contains(r#"name="icon" value="News01Icon""#));
         assert!(html.contains(&super::super::icons::svg("News01Icon")));
         let edit = format!("{path}/settings");
         for invalid in ["NotARealIcon", "%22%3E%3Csvg+onload%3Dalert%281%29%3E"] {
-            assert_eq!(request(&app, "POST", &edit,
-                &format!("{settings}&icon={invalid}"), cookies, form).await.0, StatusCode::BAD_REQUEST);
+            assert_eq!(
+                request(
+                    &app,
+                    "POST",
+                    &edit,
+                    &format!("{settings}&icon={invalid}"),
+                    cookies,
+                    form
+                )
+                .await
+                .0,
+                StatusCode::BAD_REQUEST
+            );
         }
-        assert_eq!(load_collection(&pool, *site, id).await.unwrap().icon, "News01Icon");
-        assert_eq!(request(&app, "POST", &edit,
-            &format!("{settings}&icon=Briefcase01Icon"), cookies, form).await.0, StatusCode::SEE_OTHER);
-        assert_eq!(load_collection(&pool, *site, id).await.unwrap().icon, "Briefcase01Icon");
+        assert_eq!(
+            load_collection(&pool, *site, id).await.unwrap().icon,
+            "News01Icon"
+        );
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &edit,
+                &format!("{settings}&icon=Briefcase01Icon"),
+                cookies,
+                form
+            )
+            .await
+            .0,
+            StatusCode::SEE_OTHER
+        );
+        assert_eq!(
+            load_collection(&pool, *site, id).await.unwrap().icon,
+            "Briefcase01Icon"
+        );
         // Legacy form posts that omit icon must preserve the current selection.
-        assert_eq!(request(&app, "POST", &edit, &settings, cookies, form).await.0, StatusCode::SEE_OTHER);
-        assert_eq!(load_collection(&pool, *site, id).await.unwrap().icon, "Briefcase01Icon");
-        let (_, _, html) = request(&app, "GET", "/ord-manage/content-types", "", cookies, form).await;
+        assert_eq!(
+            request(&app, "POST", &edit, &settings, cookies, form)
+                .await
+                .0,
+            StatusCode::SEE_OTHER
+        );
+        assert_eq!(
+            load_collection(&pool, *site, id).await.unwrap().icon,
+            "Briefcase01Icon"
+        );
+        let (_, _, html) =
+            request(&app, "GET", "/ord-manage/content-types", "", cookies, form).await;
         assert!(html.contains(&super::super::icons::svg("Briefcase01Icon")));
         let (_, foreign_site, foreign_cookies, foreign_csrf) = &owners[1];
         assert_eq!(request(&app, "POST", &edit,
             &format!("csrf={foreign_csrf}&workspace_id={foreign_site}&name=Articles&slug=articles&icon=News01Icon"),
             foreign_cookies, form).await.0, StatusCode::NOT_FOUND);
-        assert_eq!(request(&app, "POST", &edit,
-            &format!("workspace_id={site}&name=Articles&slug=articles&icon=News01Icon"),
-            cookies, form).await.0, StatusCode::FORBIDDEN);
-        assert_eq!(load_collection(&pool, *site, id).await.unwrap().icon, "Briefcase01Icon");
-        assert_eq!(request(&app, "POST", &edit,
-            &format!("{settings}&icon="), cookies, form).await.0, StatusCode::SEE_OTHER);
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &edit,
+                &format!("workspace_id={site}&name=Articles&slug=articles&icon=News01Icon"),
+                cookies,
+                form
+            )
+            .await
+            .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            load_collection(&pool, *site, id).await.unwrap().icon,
+            "Briefcase01Icon"
+        );
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &edit,
+                &format!("{settings}&icon="),
+                cookies,
+                form
+            )
+            .await
+            .0,
+            StatusCode::SEE_OTHER
+        );
         assert_eq!(load_collection(&pool, *site, id).await.unwrap().icon, "");
         assert_eq!(sidebar_navigation(&pool, *site).await.unwrap()[0].2, "");
         for (user, _, _, _) in owners {
             sqlx::query(&crate::db::sql("DELETE FROM users WHERE id = ?"))
-                .bind(user).execute(&pool).await.unwrap();
+                .bind(user)
+                .execute(&pool)
+                .await
+                .unwrap();
         }
         pool.close().await;
     }
@@ -4677,8 +4946,14 @@ mod tests {
         }
         let (site, collection, entry) = fixtures[0];
         let (other_site, other_collection, other_entry) = fixtures[1];
-        sqlx::query(&crate::db::sql("UPDATE users SET current_workspace_id = ? WHERE id = ?"))
-            .bind(site).bind(user).execute(&pool).await.unwrap();
+        sqlx::query(&crate::db::sql(
+            "UPDATE users SET current_workspace_id = ? WHERE id = ?",
+        ))
+        .bind(site)
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
         sqlx::query(&crate::db::sql(
             "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, TIMESTAMPADD(HOUR, 1, UTC_TIMESTAMP()))",
         )).bind(super::super::token_hash(&session)).bind(user).execute(&pool).await.unwrap();
@@ -4691,18 +4966,43 @@ mod tests {
         let preview = format!("/sites/{site}/trash-test/recoverable-post");
         let snapshot: (String, String, String) = sqlx::query_as(&crate::db::sql(
             "SELECT title, CAST(data AS CHAR), slug FROM content_entries WHERE id = ?",
-        )).bind(entry).fetch_one(&pool).await.unwrap();
-        assert_eq!(request(&app, "GET", &preview, "", "", form).await.0, StatusCode::OK);
+        ))
+        .bind(entry)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            request(&app, "GET", &preview, "", "", form).await.0,
+            StatusCode::OK
+        );
         let (_, _, listing) = request(&app, "GET", &base, "", &cookies, form).await;
         assert!(listing.contains("Select all"));
         assert!(listing.contains("Move to Trash"));
         assert!(listing.contains("All entries (1)"));
         assert_eq!(
-            request(&app, "POST", &delete, &format!("workspace_id={site}&confirm=delete"), &cookies, form).await.0,
+            request(
+                &app,
+                "POST",
+                &delete,
+                &format!("workspace_id={site}&confirm=delete"),
+                &cookies,
+                form
+            )
+            .await
+            .0,
             StatusCode::FORBIDDEN
         );
         assert_eq!(
-            request(&app, "POST", &delete, &format!("{hidden}&confirm=delete"), &cookies, form).await.0,
+            request(
+                &app,
+                "POST",
+                &delete,
+                &format!("{hidden}&confirm=delete"),
+                &cookies,
+                form
+            )
+            .await
+            .0,
             StatusCode::SEE_OTHER
         );
         let (_, _, listing) = request(&app, "GET", &base, "", &cookies, form).await;
@@ -4719,40 +5019,97 @@ mod tests {
             "SELECT title, CAST(data AS CHAR), slug FROM content_entries WHERE id = ? AND status = 'trash'",
         )).bind(entry).fetch_one(&pool).await.unwrap();
         assert_eq!(retained, snapshot);
-        assert_eq!(request(&app, "GET", &preview, "", "", form).await.0, StatusCode::NOT_FOUND);
-        assert_eq!(request(&app, "GET", &edit, "", &cookies, form).await.0, StatusCode::NOT_FOUND);
         assert_eq!(
-            request(&app, "POST", &edit, &format!("{hidden}&title=Changed&status=published"), &cookies, form).await.0,
+            request(&app, "GET", &preview, "", "", form).await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            request(&app, "GET", &edit, "", &cookies, form).await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &edit,
+                &format!("{hidden}&title=Changed&status=published"),
+                &cookies,
+                form
+            )
+            .await
+            .0,
             StatusCode::NOT_FOUND
         );
         for action in ["published", "draft", "trash"] {
             assert_eq!(
-                request(&app, "POST", &bulk, &format!("{hidden}&status={action}&entry_{entry}=1"), &cookies, form).await.0,
+                request(
+                    &app,
+                    "POST",
+                    &bulk,
+                    &format!("{hidden}&status={action}&entry_{entry}=1"),
+                    &cookies,
+                    form
+                )
+                .await
+                .0,
                 StatusCode::NOT_FOUND
             );
         }
         let restore = format!("{hidden}&status=restore&entry_{entry}=1");
         for (body, expected) in [
-            (format!("workspace_id={site}&status=restore&entry_{entry}=1"), StatusCode::FORBIDDEN),
-            (format!("csrf={csrf}&workspace_id={other_site}&status=restore&entry_{entry}=1"), StatusCode::CONFLICT),
-            (format!("{restore}&entry_{other_entry}=1"), StatusCode::NOT_FOUND),
+            (
+                format!("workspace_id={site}&status=restore&entry_{entry}=1"),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                format!("csrf={csrf}&workspace_id={other_site}&status=restore&entry_{entry}=1"),
+                StatusCode::CONFLICT,
+            ),
+            (
+                format!("{restore}&entry_{other_entry}=1"),
+                StatusCode::NOT_FOUND,
+            ),
         ] {
-            assert_eq!(request(&app, "POST", &bulk, &body, &cookies, form).await.0, expected);
+            assert_eq!(
+                request(&app, "POST", &bulk, &body, &cookies, form).await.0,
+                expected
+            );
         }
         assert_eq!(
-            request(&app, "POST", &format!("/ord-manage/content-types/{other_collection}/entries/status"), &restore, &cookies, form).await.0,
+            request(
+                &app,
+                "POST",
+                &format!("/ord-manage/content-types/{other_collection}/entries/status"),
+                &restore,
+                &cookies,
+                form
+            )
+            .await
+            .0,
             StatusCode::NOT_FOUND
         );
-        assert_eq!(request(&app, "POST", &bulk, &restore, "", form).await.0, StatusCode::SEE_OTHER);
+        assert_eq!(
+            request(&app, "POST", &bulk, &restore, "", form).await.0,
+            StatusCode::SEE_OTHER
+        );
         let (status, headers, _) = request(&app, "POST", &bulk, &restore, &cookies, form).await;
         assert_eq!(status, StatusCode::SEE_OTHER);
-        assert_eq!(headers[header::LOCATION], format!("{base}?view=trash&restored=1"));
+        assert_eq!(
+            headers[header::LOCATION],
+            format!("{base}?view=trash&restored=1")
+        );
         let restored: (String, String, String) = sqlx::query_as(&crate::db::sql(
             "SELECT title, CAST(data AS CHAR), slug FROM content_entries WHERE id = ? AND status = 'draft'",
         )).bind(entry).fetch_one(&pool).await.unwrap();
         assert_eq!(restored, snapshot);
-        assert_eq!(request(&app, "GET", &edit, "", &cookies, form).await.0, StatusCode::OK);
-        assert_eq!(request(&app, "GET", &preview, "", "", form).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(
+            request(&app, "GET", &edit, "", &cookies, form).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            request(&app, "GET", &preview, "", "", form).await.0,
+            StatusCode::NOT_FOUND
+        );
         let (_, _, trash) = request(&app, "GET", &trash_path, "", &cookies, form).await;
         assert!(trash.contains("Trash is empty"));
         assert!(!trash.contains("Recoverable post"));
@@ -4766,24 +5123,48 @@ mod tests {
             selection.push_str(&format!("&entry_{selected}=1"));
         }
         assert_eq!(
-            request(&app, "POST", &bulk, &format!("{hidden}&status=trash{selection}&entry_{other_entry}=1"), &cookies, form).await.0,
+            request(
+                &app,
+                "POST",
+                &bulk,
+                &format!("{hidden}&status=trash{selection}&entry_{other_entry}=1"),
+                &cookies,
+                form
+            )
+            .await
+            .0,
             StatusCode::NOT_FOUND
         );
         for (action, expected, feedback) in [
             ("trash", "trash", "trashed"),
             ("restore", "draft", "restored"),
         ] {
-            let (status, headers, _) = request(&app, "POST", &bulk,
-                &format!("{hidden}&status={action}{selection}"), &cookies, form).await;
+            let (status, headers, _) = request(
+                &app,
+                "POST",
+                &bulk,
+                &format!("{hidden}&status={action}{selection}"),
+                &cookies,
+                form,
+            )
+            .await;
             assert_eq!(status, StatusCode::SEE_OTHER);
-            assert!(headers[header::LOCATION].to_str().unwrap().ends_with(&format!("{feedback}=205")));
+            assert!(
+                headers[header::LOCATION]
+                    .to_str()
+                    .unwrap()
+                    .ends_with(&format!("{feedback}=205"))
+            );
             let count: i64 = sqlx::query_scalar(&crate::db::sql(
                 "SELECT COUNT(*) FROM content_entries WHERE content_type_id = ? AND title = 'Bulk trash test' AND status = ?",
             )).bind(collection).bind(expected).fetch_one(&pool).await.unwrap();
             assert_eq!(count, 205);
         }
         sqlx::query(&crate::db::sql("DELETE FROM users WHERE id = ?"))
-            .bind(user).execute(&pool).await.unwrap();
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

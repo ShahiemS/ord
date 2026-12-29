@@ -538,7 +538,7 @@ pub(super) async fn settings_page(state: &AppState, ctx: &Context, query: &Value
         model_options(model),
         web::escape(research_model)
     );
-    Ok(page(state, ctx, "AI settings", &body).await)
+    Ok(page(state, ctx, Some("ord-ai"), "AI settings", &body).await)
 }
 
 pub(super) async fn save_settings(
@@ -650,7 +650,7 @@ async fn generate_page(State(state): State<AppState>, headers: HeaderMap) -> Pag
         r#"<section class="dashboard ai-workspace"><div class="dashboard-heading"><div><p class="eyebrow">ORD AI / CONTENT STUDIO</p><h1>Create with AI</h1><p class="intro">From an idea to your next draft. You stay in control.</p></div><a class="secondary" href="/ord-manage/plugins/ord-ai/settings">AI settings</a></div><div class="ai-layout"><section class="card ai-compose"><div class="ai-section-heading"><div><p class="eyebrow">01 / DESCRIBE</p><h2>What would you like to create?</h2></div><span class="ai-status">{connection}</span></div><form method="post" action="/ord-manage/plugins/ord-ai/generate" class="ai-form" data-ai-generate><input type="hidden" name="csrf" value="{}"><input type="hidden" name="workspace_id" value="{}"><div><label for="ai-collection">Collection</label><select id="ai-collection" name="collection_id" required><option value="">Choose a collection</option>{options}</select><p class="field-hint">Your collection’s fields shape the generated content.</p></div><div><label for="ai-mode">Task</label><select id="ai-mode" name="mode"><option value="research">Research real businesses — web search + sources</option><option value="write">Write content — no web research</option></select><p class="field-hint">Research searches public sources and checks business website reachability. It may return fewer entries if evidence is insufficient. Uses additional API credits and may take several minutes.</p></div><div><label for="ai-prompt">Your prompt</label><textarea class="content-textarea" id="ai-prompt" name="prompt" rows="9" maxlength="8000" required placeholder="Zoek 5 bestaande en actieve bakkerijen in Almere Buiten. Verzamel contactgegevens, openingstijden en bron-URLs. Schrijf unieke Nederlandse beschrijvingen. Laat onbekende gegevens leeg."></textarea><p class="field-hint">Include a topic, language, tone and number of entries (1–20).</p></div><div class="ai-form-footer"><p class="field-hint">Nothing is published automatically.<br>Generation uses your OpenAI API credits.</p><button class="site-action" type="submit" {disabled}>Generate preview</button></div><p class="message" data-ai-status role="status" hidden></p></form></section><aside class="ai-guidance"><section class="card"><p class="eyebrow">YOUR CONNECTION</p><h2>{connection}</h2><p>Model: <strong>{model}</strong></p><p class="field-hint">Manage your API key and model in settings. OpenAI API billing is separate from ChatGPT.</p><a class="secondary" href="/ord-manage/plugins/ord-ai/settings">Manage connection</a></section><section class="card"><p class="eyebrow">HOW IT WORKS</p><h2>Ideas in. Drafts out.</h2><ol><li><strong>Describe your content</strong><span>Choose a collection and write a specific prompt.</span></li><li><strong>Review the preview</strong><span>Check generated facts, wording and fields.</span></li><li><strong>Save as drafts</strong><span>Publish only when you’re ready.</span></li></ol><p class="field-hint">Your prompt and collection field definitions are sent to OpenAI, not existing entries. Research also uses OpenAI web search. Source evidence must still be reviewed.</p></section></aside></div></section>"#,
         ctx.csrf, ctx.workspace_id
     );
-    Ok(page(&state, &ctx, "Ord AI", &body).await)
+    Ok(page(&state, &ctx, Some("ord-ai"), "Ord AI", &body).await)
 }
 
 fn collection_id(values: &Values, ctx: &Context) -> Result<u64, Response> {
@@ -848,7 +848,7 @@ async fn generate(
         ctx.workspace_id,
         web::escape(&encoded)
     );
-    Ok(page(&state, &ctx, "Review AI entries", &body).await)
+    Ok(page(&state, &ctx, Some("ord-ai"), "Review AI entries", &body).await)
 }
 
 async fn save(

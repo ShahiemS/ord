@@ -311,6 +311,19 @@ pub(super) struct Theme {
     has_css: bool,
 }
 
+impl Theme {
+    /// Opt in to a dedicated homepage results template for non-empty ?q= requests.
+    pub(super) fn select_search(&mut self) -> bool {
+        let Some(template) = read_part(&self.slug, "search.html").filter(|s| !s.trim().is_empty())
+        else {
+            return false;
+        };
+        self.post = template;
+        self.posts.clear();
+        true
+    }
+}
+
 pub(super) async fn resolved_theme(
     pool: &MySqlPool,
     workspace_id: u64,
@@ -352,6 +365,7 @@ pub(super) struct CollectionQuery {
     pub(super) skip: u16,
     pub(super) filter: Option<CollectionFilter>,
     pub(super) match_title: Option<String>,
+    pub(super) search_fields: Vec<String>,
     pub(super) paginated: bool,
 }
 
@@ -364,6 +378,7 @@ impl CollectionQuery {
         let mut skip = 0;
         let mut filter = None;
         let mut match_title = None;
+        let mut search_fields = Vec::new();
         let mut paginated = false;
         let mut has_limit = false;
         let mut has_skip = false;
@@ -386,6 +401,16 @@ impl CollectionQuery {
                 }
                 skip = parsed;
                 has_skip = true;
+            } else if let Some(keys) = option.strip_prefix("search:") {
+                if !search_fields.is_empty() {
+                    return None;
+                }
+                for key in keys.split(',') {
+                    if search_fields.len() == 8 || !content::valid_key(key, b'_') {
+                        return None;
+                    }
+                    search_fields.push(key.to_owned());
+                }
             } else if let Some(key) = option.strip_prefix("match:") {
                 if match_title.is_some() || !content::valid_key(key, b'_') {
                     return None;
@@ -416,6 +441,7 @@ impl CollectionQuery {
             skip,
             filter,
             match_title,
+            search_fields,
             paginated,
         })
     }
@@ -435,22 +461,48 @@ fn entry_template<'a>(theme: &'a Theme, collection_slug: Option<&str>) -> &'a st
         .unwrap_or(&theme.post)
 }
 
+fn template_collections<'a>(
+    templates: impl Iterator<Item = &'a str> + 'a,
+) -> impl Iterator<Item = CollectionQuery> + 'a {
+    templates
+        .flat_map(|template| template.split("{{").skip(1))
+        .filter_map(|part| part.split_once("}}"))
+        .filter_map(|(token, _)| token.trim().strip_prefix("#each "))
+        .filter_map(|name| CollectionQuery::parse(name.trim()))
+}
+
 pub(super) fn referenced_collections(
     theme: &Theme,
     collection_slug: Option<&str>,
 ) -> std::collections::BTreeSet<CollectionQuery> {
-    [
-        entry_template(theme, collection_slug),
-        &theme.header,
-        &theme.footer,
-        &theme.page,
-    ]
-    .into_iter()
-    .chain(theme.blocks.values().map(String::as_str))
-    .flat_map(|template| template.split("{{").skip(1))
-    .filter_map(|part| part.split_once("}}"))
-    .filter_map(|(token, _)| token.trim().strip_prefix("#each "))
-    .filter_map(|name| CollectionQuery::parse(name.trim()))
+    template_collections(
+        [
+            entry_template(theme, collection_slug),
+            &theme.header,
+            &theme.footer,
+            &theme.page,
+        ]
+        .into_iter()
+        .chain(theme.blocks.values().map(String::as_str)),
+    )
+    .collect()
+}
+
+/// Collection loops available on the themed 404 page: `404.html` plus the
+/// shared header/footer. `paginate` and `match:` need a routable entry and
+/// page context that a 404 response does not have, so those loops stay empty.
+pub(super) fn not_found_collections(theme: &Theme) -> std::collections::BTreeSet<CollectionQuery> {
+    template_collections(
+        [
+            theme.not_found.as_deref().unwrap_or_default(),
+            &theme.header,
+            &theme.footer,
+        ]
+        .into_iter(),
+    )
+    .filter(|query| {
+        !query.paginated && query.match_title.is_none() && query.search_fields.is_empty()
+    })
     .collect()
 }
 
@@ -853,6 +905,7 @@ pub(super) fn render_blocks(
 pub(super) fn render_not_found(
     theme: &Theme,
     vars: &Values,
+    entries: &[Entry],
     menus: &Values,
     site: &Values,
     site_html: &std::collections::HashSet<String>,
@@ -866,7 +919,7 @@ pub(super) fn render_not_found(
         vars,
         &fields,
         &html_fields,
-        &[],
+        entries,
         menus,
         site,
         site_html,
@@ -877,7 +930,7 @@ pub(super) fn render_not_found(
         vars,
         &fields,
         &html_fields,
-        &[],
+        entries,
         menus,
         site,
         site_html,
@@ -903,7 +956,7 @@ pub(super) fn render_not_found(
         &page_vars,
         &fields,
         &html_fields,
-        &[],
+        entries,
         menus,
         site,
         site_html,
@@ -1663,6 +1716,54 @@ mod tests {
     }
 
     #[test]
+    fn not_found_page_renders_collection_loops() {
+        let theme = Theme {
+            slug: "t".into(),
+            name: "T".into(),
+            page: "{{#each collection:news}}{{title}}{{/each}}".into(),
+            post: "{{#each collection:posts}}{{title}}{{/each}}".into(),
+            posts: HashMap::new(),
+            blocks: HashMap::new(),
+            header: "{{#each collection:city sort:title}}{{title}}{{/each}}".into(),
+            footer: "{{#each collection:companies match:stadsdeel paginate limit:15}}{{title}}{{/each}}{{menu:footer}}".into(),
+            has_css: false,
+            not_found: Some(
+                "<html><body>{{header}}<h1>{{title}}</h1>{{#each collection:city sort:title}}<a href=\"{{url}}\">{{title}}</a>{{/each}}{{footer}}</body></html>"
+                    .into(),
+            ),
+        };
+        assert_eq!(
+            not_found_collections(&theme),
+            std::collections::BTreeSet::from([CollectionQuery::parse(
+                "collection:city sort:title"
+            )
+            .unwrap(),])
+        );
+        let entries = vec![Entry {
+            vars: Values::from([
+                ("title".into(), "Almere Stad".into()),
+                ("url".into(), "/steden/almere-stad".into()),
+            ]),
+            fields: Values::new(),
+            collection: CollectionQuery::parse("collection:city sort:title"),
+        }];
+        let html = render_not_found(
+            &theme,
+            &Values::from([("title".into(), "Page not found".into())]),
+            &entries,
+            &Values::from([("footer".into(), "footer-menu".into())]),
+            &Values::new(),
+            &Default::default(),
+            &Values::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            html,
+            "<html><body>Almere Stad<h1>Page not found</h1><a href=\"/steden/almere-stad\">Almere Stad</a>footer-menu</body></html>"
+        );
+    }
+
+    #[test]
     fn collection_post_templates_override_the_default_post_template() {
         let theme = Theme {
             slug: "t".into(),
@@ -1703,12 +1804,7 @@ mod tests {
         }
     }
 
-    fn empty_block_scope() -> (
-        Values,
-        Values,
-        std::collections::HashSet<String>,
-        Values,
-    ) {
+    fn empty_block_scope() -> (Values, Values, std::collections::HashSet<String>, Values) {
         (
             Values::new(),
             Values::new(),
@@ -1757,14 +1853,34 @@ mod tests {
     fn form_helpers_and_form_blocks_share_workspace_resolved_markers() {
         let (menus, site, site_html, plugins) = empty_block_scope();
         let scope = BlockScope {
-            entries: &[], menus: &menus, site: &site, site_html: &site_html, plugins: &plugins,
+            entries: &[],
+            menus: &menus,
+            site: &site,
+            site_html: &site_html,
+            plugins: &plugins,
         };
         let data = r#"[{"type":"form","form_id":"12"}]"#;
-        assert_eq!(render_blocks(data, &HashMap::new(), &scope), "<!--ord-form:12-->");
-        let templates = HashMap::from([("form".into(), "<section>{{form:form_id}}</section>".into())]);
-        assert_eq!(render_blocks(data, &templates, &scope), "<section><!--ord-form:12--></section>");
-        let html = fill("{{form:12}}{{form:not-an-id}}", &Values::new(), &Values::new(),
-            &Default::default(), &[], &menus, &site, &site_html, &plugins);
+        assert_eq!(
+            render_blocks(data, &HashMap::new(), &scope),
+            "<!--ord-form:12-->"
+        );
+        let templates =
+            HashMap::from([("form".into(), "<section>{{form:form_id}}</section>".into())]);
+        assert_eq!(
+            render_blocks(data, &templates, &scope),
+            "<section><!--ord-form:12--></section>"
+        );
+        let html = fill(
+            "{{form:12}}{{form:not-an-id}}",
+            &Values::new(),
+            &Values::new(),
+            &Default::default(),
+            &[],
+            &menus,
+            &site,
+            &site_html,
+            &plugins,
+        );
         assert_eq!(html, "<!--ord-form:12-->");
     }
 
@@ -1944,6 +2060,15 @@ mod tests {
             &Values::new(),
         );
         assert_eq!(html, "Stad|Buiten|Getoond");
+    }
+
+    #[test]
+    fn search_fields_are_explicit_and_validated() {
+        let query = CollectionQuery::parse("collection:companies search:title,stadsdeel paginate").unwrap();
+        assert_eq!(query.search_fields, ["title", "stadsdeel"]);
+        for invalid in ["search:", "search:title,", "search:a.b", "search:a search:b", "search:a,b,c,d,e,f,g,h,i"] {
+            assert!(CollectionQuery::parse(&format!("collection:companies {invalid}")).is_none());
+        }
     }
 
     #[test]

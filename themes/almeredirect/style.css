@@ -135,3 +135,6 @@ fieldset.ord-form-field{border:0;padding:0}
 .ord-form-page{background:#f4f8f6}
 .ord-form-page main{max-width:640px;margin:0 auto;padding:48px 20px}
 .ord-form-page h1{margin:0 0 24px;font-size:28px;font-weight:700;color:#123a3d}
+
+#company-search{overflow-wrap:anywhere}
+.ad-search-description{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}

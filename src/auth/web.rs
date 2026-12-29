@@ -440,13 +440,19 @@ fn sidebar_icon(path: &str) -> String {
     format!(r#"<svg viewBox="0 0 24 24" aria-hidden="true"><path d="{path}"/></svg>"#)
 }
 
+/// Which sidebar entries are marked active: a collection and/or a plugin page.
+struct SidebarSelection<'a> {
+    collection: Option<u64>,
+    plugin: Option<&'a str>,
+}
+
 fn dashboard_sidebar(
     user: &User,
     token: &str,
     section: &str,
     site: Option<&super::workspaces::WorkspaceSummary>,
     collections: &[(u64, String, String)],
-    selected_collection: Option<u64>,
+    selection: SidebarSelection<'_>,
     plugin_items: &[super::plugins::PluginNav],
 ) -> String {
     let dashboard_active = if section == "Dashboard" {
@@ -549,12 +555,19 @@ fn dashboard_sidebar(
     };
     let mut plugin_links = String::new();
     for item in plugin_items {
+        let item_active = selection.plugin == Some(item.id.as_str());
+        let item_active_class = if item_active { " active" } else { "" };
+        let item_current = if item_active {
+            " aria-current=\"page\""
+        } else {
+            ""
+        };
         plugin_links.push_str(&format!(
-            r#"<a class="workspace-nav-item nav-plugin" href="{}">{plugins_icon}<span class="collection-nav-name">{}</span></a>"#,
+            r#"<div class="nav-plugin-group"><a class="workspace-nav-item nav-plugin{item_active_class}" href="{}"{item_current}>{plugins_icon}<span class="collection-nav-name">{}</span></a>"#,
             escape(&item.url),
             escape(&item.label)
         ));
-        if section == "Plugins" {
+        if section == "Plugins" || item_active {
             for (label, url) in &item.children {
                 plugin_links.push_str(&format!(
                     r#"<a class="workspace-nav-item nav-plugin-child" href="{}"><span class="collection-nav-name">{}</span></a>"#,
@@ -563,6 +576,7 @@ fn dashboard_sidebar(
                 ));
             }
         }
+        plugin_links.push_str("</div>");
     }
     let plugins_nav = if plugin_links.is_empty() {
         format!(
@@ -578,12 +592,12 @@ fn dashboard_sidebar(
     for (id, name, icon) in collections {
         let name = escape(name);
         let icon = super::icons::svg(icon);
-        let active = if selected_collection == Some(*id) {
+        let active = if selection.collection == Some(*id) {
             " active"
         } else {
             ""
         };
-        let current = if selected_collection == Some(*id) {
+        let current = if selection.collection == Some(*id) {
             " aria-current=\"page\""
         } else {
             ""
@@ -648,7 +662,19 @@ pub(super) async fn workspace_content(
     title: &str,
     body: &str,
 ) -> String {
-    workspace_content_for_collection(state, user, token, title, title, body, None).await
+    workspace_content_inner(
+        state,
+        user,
+        token,
+        title,
+        title,
+        body,
+        SidebarSelection {
+            collection: None,
+            plugin: None,
+        },
+    )
+    .await
 }
 
 pub(super) async fn workspace_content_for_collection(
@@ -659,6 +685,53 @@ pub(super) async fn workspace_content_for_collection(
     crumb: &str,
     body: &str,
     selected_collection: Option<u64>,
+) -> String {
+    workspace_content_inner(
+        state,
+        user,
+        token,
+        title,
+        crumb,
+        body,
+        SidebarSelection {
+            collection: selected_collection,
+            plugin: None,
+        },
+    )
+    .await
+}
+
+pub(super) async fn workspace_content_for_plugin(
+    state: &AppState,
+    user: &User,
+    token: &str,
+    title: &str,
+    body: &str,
+    current_plugin: Option<&str>,
+) -> String {
+    workspace_content_inner(
+        state,
+        user,
+        token,
+        title,
+        title,
+        body,
+        SidebarSelection {
+            collection: None,
+            plugin: current_plugin,
+        },
+    )
+    .await
+}
+
+async fn workspace_content_inner(
+    state: &AppState,
+    user: &User,
+    token: &str,
+    title: &str,
+    crumb: &str,
+    body: &str,
+    selection: SidebarSelection<'_>,
 ) -> String {
     let site = super::workspaces::current_workspace(state, user.id).await;
     let collections = if let Some(site) = &site {
@@ -679,7 +752,7 @@ pub(super) async fn workspace_content_for_collection(
         title,
         site.as_ref(),
         &collections,
-        selected_collection,
+        selection,
         &plugin_items,
     );
     let crumb = escape(crumb);
@@ -1117,9 +1190,79 @@ mod tests {
                 registered_at: String::new(),
                 last_login_at: None,
             };
-            let html = dashboard_sidebar(&user, "test-csrf", "Updates", None, &[], None, &[]);
+            let html = dashboard_sidebar(
+                &user,
+                "test-csrf",
+                "Updates",
+                None,
+                &[],
+                SidebarSelection {
+                    collection: None,
+                    plugin: None,
+                },
+                &[],
+            );
             assert!(html.contains("class=\"workspace-nav-item active\" href=\"/ord-manage/updates\" aria-current=\"page\""));
         }
+    }
+
+    #[test]
+    fn sidebar_marks_active_plugin_and_groups_items() {
+        let user = User {
+            id: 1,
+            username: "member".into(),
+            email: "member@example.com".into(),
+            registered_at: String::new(),
+            last_login_at: None,
+        };
+        let items = vec![
+            crate::auth::plugins::PluginNav {
+                id: "ord-mail".into(),
+                label: "Mail".into(),
+                url: "/ord-manage/plugins/ord-mail/settings".into(),
+                children: vec![],
+            },
+            crate::auth::plugins::PluginNav {
+                id: "ord-forms".into(),
+                label: "Forms".into(),
+                url: "/ord-manage/forms".into(),
+                children: vec![(
+                    "Submissions".into(),
+                    "/ord-manage/forms/submissions".into(),
+                )],
+            },
+        ];
+        let html = dashboard_sidebar(
+            &user,
+            "test-csrf",
+            "Ord Mail",
+            None,
+            &[],
+            SidebarSelection {
+                collection: None,
+                plugin: Some("ord-mail"),
+            },
+            &items,
+        );
+        assert!(html.contains("class=\"workspace-nav-item nav-plugin active\" href=\"/ord-manage/plugins/ord-mail/settings\" aria-current=\"page\""));
+        assert_eq!(html.matches("nav-plugin-group").count(), 2);
+        // Inactive plugins keep their children collapsed.
+        assert!(!html.contains("/ord-manage/forms/submissions"));
+
+        let html = dashboard_sidebar(
+            &user,
+            "test-csrf",
+            "Plugins",
+            None,
+            &[],
+            SidebarSelection {
+                collection: None,
+                plugin: None,
+            },
+            &items,
+        );
+        assert!(html.contains("/ord-manage/forms/submissions"));
+        assert!(!html.contains("nav-plugin active"));
     }
 
     #[test]
@@ -1499,7 +1642,10 @@ mod tests {
                 "My account",
                 None,
                 &[],
-                None,
+                SidebarSelection {
+                    collection: None,
+                    plugin: None
+                },
                 &[]
             )
             .contains("workspace-credit")

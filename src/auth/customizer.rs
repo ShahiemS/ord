@@ -365,9 +365,7 @@ async fn update_field(
     }
     let label = value(&values, "label").trim();
     let kind = value(&values, "kind");
-    if !content::valid_label(label, 100)
-        || !content::KINDS.iter().any(|(code, _)| *code == kind)
-    {
+    if !content::valid_label(label, 100) || !content::KINDS.iter().any(|(code, _)| *code == kind) {
         return Err(failure(
             StatusCode::BAD_REQUEST,
             "Provide a valid field label and type.",

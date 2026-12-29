@@ -11,12 +11,12 @@
   const related = all('.ad-list a');
   const entries = related.map(a => [a.textContent.trim(),a.getAttribute('href')]);
   related.forEach(a => { if(a.getAttribute('href') === current || a.dataset.entry === $('.ad-entry')?.dataset.slug) a.remove() });
-  if (current === '/' && page && Object.hasOwn(pages,page)) {
+  if (current === '/' && !params.has('q') && page && Object.hasOwn(pages,page)) {
     const [title,markup] = pages[page];
     document.title = title;
     main.innerHTML = markup;
     if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView();
-  } else if (current === '/') document.title = 'AlmereDirect — ' + $('#page-title').textContent.trim();
+  } else if (current === '/' && !$('#company-search') && $('#page-title')) document.title = 'AlmereDirect — ' + $('#page-title').textContent.trim();
   const cat=['Eten & drinken','Winkelen','Gezondheid','Huis & tuin','Diensten','Vrije tijd','Auto & mobiliteit','Beauty'];
   const districts=['Heel Almere','Almere Stad','Almere Buiten','Almere Poort','Almere Haven','Almere Hout','Almere Pampus'];
   const directory=document.createElement('template');
@@ -25,7 +25,7 @@
     card.dataset.name,card.querySelector('p').textContent.trim(),card.textContent.replace(/\s+/g,' ').trim()
   ]);
   const menu=$('#header-menu'), options=$('#menu-options'), area=$('#selected-location');
-  const suggest=$('#search-suggestions'), input=$('#search-query');
+  const searchForm=$('#site-search');
   const modal=$('#preview-dialog'), content=$('#dialog-content');
   const norm=t=>t.toLocaleLowerCase('nl').normalize('NFD').replace(/[\u0300-\u036f]/g,'');
   const go=slug=>location.assign('/?gids='+slug);
@@ -48,28 +48,11 @@
     message(name,Array.from(card.querySelectorAll('p')).map(p=>p.textContent.trim()).join(' · '));
     link(content,'Alle eet- en drinkadressen',()=>go('eten-drinken'));
   }
-  function matches(q){
-    const key=norm(q), hit=text=>norm(text).includes(key);
-    return [
-      ...entries.filter(([title])=>hit(title)).map(([title,url])=>[title,()=>location.assign(url)]),
-      ...companies.filter(([name,d,text])=>hit(text)||key==='eten & drinken'||key==='heel almere').map(([name,d])=>[name+' · '+d,()=>showCompany(name)]),
-      ...cat.filter(hit).map(name=>[name,()=>go(name===cat[0]?'eten-drinken':'categorie')])
-    ];
-  }
   function search(query){
-    suggest.classList.add('hidden');
-    const q=query.trim();
-    if(!q)return message('Zoeken','Vul een bedrijfsnaam, dienst of stadsdeel in.');
-    const found=matches(q);
-    message('Zoeken naar “'+q+'”',found.length?'':'Geen resultaten gevonden. Probeer een andere zoekterm.');
-    found.forEach(([text,fn])=>link(content,text,fn));
+    const target=new URL(searchForm.action);
+    target.searchParams.set('q',query.trim());
+    location.assign(target);
   }
-  input.addEventListener('input',()=>{
-    const q=input.value.trim(); suggest.replaceChildren();
-    if(q) matches(q).slice(0,6).forEach(([text,fn])=>link(suggest,text,()=>{suggest.classList.add('hidden');fn()}));
-    suggest.classList.toggle('hidden',!suggest.childElementCount);
-  });
-  all('form[role="search"]').forEach(form=>form.addEventListener('submit',e=>{e.preventDefault();search(form.querySelector('input[type="search"]').value)}));
   all('form[data-demo]').forEach(form=>form.addEventListener('submit',e=>{e.preventDefault();message('Voorbeeldformulier','Deze aanvraag is niet verzonden. De formulierkoppeling is nog niet beschikbaar.')}));
   const results=$('#results-list');
   const cards=all('#results-list article');
@@ -99,7 +82,7 @@
   function choose(name){
     closeMenu();
     const district=districts.find(d=>name.endsWith(d));
-    if(district){area.textContent=district;return results?filter(district):search(district)}
+    if(district){area.textContent=district;return cards.length?filter(district):search(district)}
     if(name==='Home')return location.assign('/');
     if(name==='Wijken')return location.assign('/#wijken');
     if(name==='Lokale tips')return go('blog');
@@ -141,8 +124,8 @@
   });
   all('[data-page]').forEach(b=>b.onclick=()=>choose(b.dataset.page));
   all('.toc-link').forEach(b=>b.onclick=()=>all('.toc-link').forEach(a=>a.classList.toggle('is-current',a===b)));
-  document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeMenu();suggest.classList.add('hidden')}});
-  document.addEventListener('click',e=>{if(!e.target.closest('header'))closeMenu();if(!e.target.closest('#site-search'))suggest.classList.add('hidden')});
+  document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeMenu()}});
+  document.addEventListener('click',e=>{if(!e.target.closest('header'))closeMenu()});
   modal.setAttribute('aria-labelledby','dialog-title');
   $('#dialog-close').onclick=$('#dialog-done').onclick=()=>modal.close();
   modal.addEventListener('click',e=>{if(e.target===modal)modal.close()});

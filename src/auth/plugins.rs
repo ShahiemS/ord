@@ -96,6 +96,7 @@ fn valid_nav(item: &NavItem) -> bool {
 
 /// A plugin sidebar entry with optional child links.
 pub(super) struct PluginNav {
+    pub id: String,
     pub label: String,
     pub url: String,
     pub children: Vec<(String, String)>,
@@ -567,11 +568,13 @@ fn invoke_named(
 pub(super) async fn navigation_items(pool: &MySqlPool, workspace_id: u64) -> Vec<PluginNav> {
     let mut items: Vec<PluginNav> = Vec::new();
     let push = |items: &mut Vec<PluginNav>,
+                id: String,
                 label: String,
                 url: String,
                 children: Vec<(String, String)>| {
         if !items.iter().any(|existing| existing.url == url) {
             items.push(PluginNav {
+                id,
                 label,
                 url,
                 children,
@@ -585,7 +588,13 @@ pub(super) async fn navigation_items(pool: &MySqlPool, workspace_id: u64) -> Vec
                 .iter()
                 .map(|child| (child.label.clone(), child.url.clone()))
                 .collect();
-            push(&mut items, item.label.clone(), item.url.clone(), children);
+            push(
+                &mut items,
+                plugin.id.clone(),
+                item.label.clone(),
+                item.url.clone(),
+                children,
+            );
         }
         if let Some(output) = invoke(
             &plugin,
@@ -620,7 +629,7 @@ pub(super) async fn navigation_items(pool: &MySqlPool, workspace_id: u64) -> Vec
                     (label.len() <= 60 && url.starts_with('/') && url.len() <= 200)
                         .then_some((label, url, children))
                 }) {
-                    push(&mut items, item.0, item.1, item.2);
+                    push(&mut items, plugin.id.clone(), item.0, item.1, item.2);
                 }
             }
         }
@@ -729,8 +738,15 @@ fn verify(
     Ok(())
 }
 
-async fn page(state: &AppState, ctx: &Context, title: &str, body: &str) -> Response {
-    let content = web::workspace_content(state, &ctx.user, &ctx.csrf, title, body).await;
+async fn page(
+    state: &AppState,
+    ctx: &Context,
+    plugin: Option<&str>,
+    title: &str,
+    body: &str,
+) -> Response {
+    let content =
+        web::workspace_content_for_plugin(state, &ctx.user, &ctx.csrf, title, body, plugin).await;
     (
         [(
             header::SET_COOKIE,
@@ -833,7 +849,7 @@ async fn list(State(state): State<AppState>, headers: HeaderMap) -> PageResult {
     let body = format!(
         r#"<section class="w-full"><header class="mb-6 flex flex-wrap items-start justify-between gap-4"><div><h1>Plugins</h1><p class="text-slate-500">Extend this workspace with WebAssembly plugins.</p></div></header><section class="card mb-6"><h2>Install plugin</h2><p class="field-hint">Upload a plugin ZIP containing <code>plugin.toml</code> and <code>plugin.wasm</code>.</p><form method="post" action="/ord-manage/plugins/install" enctype="multipart/form-data" class="plugin-install"><input type="hidden" name="csrf" value="{token}"><input class="site-file" type="file" name="plugin" accept=".zip,application/zip" required><button class="site-action" type="submit">Install</button></form></section><div class="plugin-grid">{cards}</div></section>"#
     );
-    Ok(page(&state, &ctx, "Plugins", &body).await)
+    Ok(page(&state, &ctx, None, "Plugins", &body).await)
 }
 
 fn unpack_zip(bytes: &[u8]) -> Result<String, &'static str> {
@@ -1450,7 +1466,7 @@ async fn settings(
         body.push_str(content::media_picker_dialog());
         body.push_str(r#"<script src="/assets/content.js" defer></script>"#);
     }
-    Ok(page(&state, &ctx, "Plugins", &body).await)
+    Ok(page(&state, &ctx, Some(id.as_str()), "Plugins", &body).await)
 }
 
 async fn save_settings(

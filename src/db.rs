@@ -120,7 +120,9 @@ mod tests {
             "SELECT path FROM ord_plugin_not_found WHERE workspace_id = ? AND plugin_id = ?"
         );
         assert_eq!(
-            sql("SELECT f.id FROM forms f JOIN form_fields ff ON ff.form_id = f.id JOIN form_submissions s ON s.form_id = f.id JOIN form_settings c ON c.workspace_id = f.workspace_id JOIN form_tokens t ON t.form_id = f.id JOIN form_rate_limits r ON r.key_hash = t.token_hash"),
+            sql(
+                "SELECT f.id FROM forms f JOIN form_fields ff ON ff.form_id = f.id JOIN form_submissions s ON s.form_id = f.id JOIN form_settings c ON c.workspace_id = f.workspace_id JOIN form_tokens t ON t.form_id = f.id JOIN form_rate_limits r ON r.key_hash = t.token_hash"
+            ),
             "SELECT f.id FROM ord_forms f JOIN ord_form_fields ff ON ff.form_id = f.id JOIN ord_form_submissions s ON s.form_id = f.id JOIN ord_form_settings c ON c.workspace_id = f.workspace_id JOIN ord_form_tokens t ON t.form_id = f.id JOIN ord_form_rate_limits r ON r.key_hash = t.token_hash"
         );
     }

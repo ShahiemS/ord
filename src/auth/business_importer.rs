@@ -1552,7 +1552,7 @@ async fn index(State(state): State<AppState>, headers: HeaderMap) -> PageResult 
         r#"<section class="dashboard ai-workspace"><div class="dashboard-heading"><div><p class="eyebrow">BUSINESS IMPORTER / ALMERE</p><h1>Bedrijven toevoegen</h1><p class="intro">Zoek bedrijven in Almere, controleer de gegevens en sla ze op als concept.</p></div><a class="secondary" href="/ord-manage/plugins/ord-ai/settings">OpenAI-sleutel en model</a></div><section class="card"><h2>Nieuwe import</h2><form method="post" action="{ROOT}/start" class="ai-form"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="workspace_id" value="{}"><div><label for="import-collection">Doelcollectie</label><select id="import-collection" name="collection_id" required><option value="">Kies de bedrijfscollectie</option>{options}</select></div><div><label for="import-category">Categorie</label><select id="import-category" name="category">{categories}</select></div><div><label for="import-district">Stadsdeel</label><select id="import-district" name="district">{districts}</select></div><div><label for="import-count">Aantal bedrijven</label><select id="import-count" name="count"><option value="5">Maximaal 5</option><option value="10">Maximaal 10</option><option value="25">Maximaal 25</option><option value="50">Maximaal 50</option></select><p class="field-hint">Je krijgt alleen gevonden, nieuwe bedrijven. Een grotere import duurt langer.</p></div><label class="ai-checkbox"><input type="checkbox" name="with_ai" value="1"> Laat AI conceptteksten schrijven (OpenAI-kosten)</label><p class="field-hint">We vullen openbare gegevens en beschikbare logo’s aan. AI is optioneel; zonder sleutel kun je ook bedrijven ophalen.</p><div class="message"><strong>Controleer de resultaten.</strong> Bronnen kunnen verouderd zijn. Controleer of het bedrijf nog bestaat en op dit adres zit. Wat we niet weten, blijft leeg.</div><button class="site-action" type="submit">Bedrijven ophalen</button></form><p class="field-hint">Bronnen: © OpenStreetMap-bijdragers (ODbL), CBS Wijken en Buurten 2025 via PDOK (CC BY 4.0), PDOK/BAG en openbare bedrijfswebsites. Bronvermeldingen blijven bij de import bewaard; publiceer passende bronvermelding wanneer je OSM-gegevens gebruikt.</p></section></section>"#,
         ctx.csrf, ctx.workspace_id
     );
-    Ok(page(&state, &ctx, "Business Importer", &body).await)
+    Ok(page(&state, &ctx, Some(ID), "Business Importer", &body).await)
 }
 
 async fn start(
@@ -1838,11 +1838,11 @@ async fn preview(
         let body = format!(
             "<section class=\"card\"><h1>Concepten opgeslagen</h1><p>Controleer de gegevens en publiceer afzonderlijk wanneer ze kloppen.</p><a class=\"secondary\" href=\"/ord-manage/content-types/{collection_id}/entries\">Open concepten</a></section>"
         );
-        return Ok(page(&state, &ctx, "Business Importer", &body).await);
+        return Ok(page(&state, &ctx, Some(ID), "Business Importer", &body).await);
     }
     if batch.state != "ready" {
         let body = progress_panel(&batch, &id, &notes);
-        return Ok(page(&state, &ctx, "Business Importer", &body).await);
+        return Ok(page(&state, &ctx, Some(ID), "Business Importer", &body).await);
     }
     let schema = content::ai_schema(&state.pool, ctx.workspace_id, collection_id).await?;
     mark_duplicates(
@@ -1884,7 +1884,7 @@ async fn preview(
         ctx.csrf,
         ctx.workspace_id
     );
-    Ok(page(&state, &ctx, "Business Importer", &body).await)
+    Ok(page(&state, &ctx, Some(ID), "Business Importer", &body).await)
 }
 
 async fn save(

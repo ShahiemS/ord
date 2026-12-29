@@ -1,7 +1,7 @@
 mod assets;
 mod content;
-mod icons;
 mod customizer;
+mod icons;
 mod media;
 mod menus;
 mod not_found;
@@ -242,8 +242,13 @@ async fn site_or_admin_home(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
 ) -> Response {
     if let Some(response) = permalinks::public_home(
-        &state, &headers, &uri, peer.map(|Extension(ConnectInfo(peer))| peer),
-    ).await {
+        &state,
+        &headers,
+        &uri,
+        peer.map(|Extension(ConnectInfo(peer))| peer),
+    )
+    .await
+    {
         return response;
     }
     Redirect::to("/ord-manage/").into_response()

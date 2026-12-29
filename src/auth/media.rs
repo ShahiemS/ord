@@ -1416,7 +1416,10 @@ mod tests {
         let payload = asset_payload(&asset);
         assert_eq!(payload["id"], 4);
         assert_eq!(payload["url"], asset.url());
-        assert_eq!(payload["thumbnail_url"], "/uploads/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/thumbnail");
+        assert_eq!(
+            payload["thumbnail_url"],
+            "/uploads/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/thumbnail"
+        );
         let mut headers = HeaderMap::new();
         headers.insert(header::ACCEPT, "application/json".parse().unwrap());
         assert!(accepts_json(&headers));

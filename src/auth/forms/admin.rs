@@ -39,7 +39,7 @@ async fn screen(
     active: &str,
     body: &str,
 ) -> Response {
-    page(state, ctx, "Plugins", &format!(
+    page(state, ctx, Some(ID), "Plugins", &format!(
         r#"<section class="dashboard forms-admin"><p class="eyebrow">ORD FORMS</p><div class="dashboard-heading"><div><h1>{}</h1><p class="intro">Build a conversation. Keep every response in one place.</p></div></div>{}{body}</section>"#, e(title), nav(active)
     )).await
 }

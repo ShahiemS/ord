@@ -7,14 +7,13 @@
         <button id="mobile-menu" class="btn-plain ml-auto lg:hidden" aria-label="Categorieën openen" aria-controls="header-menu" aria-expanded="false" type="button" data-menu="categories">
           <img src="/themes/almeredirect/assets/icons/Menu01Icon.svg" class="icon" alt="" aria-hidden="true">
         </button>
-        <form id="site-search" class="relative order-3 flex w-full flex-1 items-center gap-3 rounded-lg border border-line bg-surface p-1.5 pl-4 text-muted transition focus-within:border-teal lg:order-none lg:min-w-[180px]" role="search">
+        <form id="site-search" method="get" action="{{home_url}}" class="relative order-3 flex w-full flex-1 items-center gap-3 rounded-lg border border-line bg-surface p-1.5 pl-4 text-muted transition focus-within:border-teal lg:order-none lg:min-w-[180px]" role="search">
           <img src="/themes/almeredirect/assets/icons/Search01Icon.svg" class="icon" alt="" aria-hidden="true">
           <label for="search-query" class="sr-only">Zoek een bedrijf of dienst</label>
-          <input id="search-query" name="q" type="search" placeholder="Zoek een bedrijf of dienst" class="min-w-0 flex-1 bg-transparent py-2 text-sm text-ink outline-none placeholder:text-muted sm:text-[15px]" autocomplete="off" list="business-suggestions">
+          <input id="search-query" name="q" type="search" value="{{search_query}}" required maxlength="120" placeholder="Zoek een bedrijf of dienst" class="min-w-0 flex-1 bg-transparent py-2 text-sm text-ink outline-none placeholder:text-muted sm:text-[15px]" autocomplete="off">
           <button type="submit" class="flex size-9 shrink-0 items-center justify-center rounded-md bg-teal text-white transition hover:bg-petrol" aria-label="Zoeken">
             <img src="/themes/almeredirect/assets/icons/ArrowRight02Icon.svg" class="icon" alt="" aria-hidden="true">
           </button>
-          <div id="search-suggestions" class="absolute left-0 right-0 top-full z-30 mt-2 hidden overflow-hidden rounded-lg border border-line bg-white shadow-xl" role="listbox" aria-label="Zoeksuggesties"></div>
         </form>
         <div class="hidden shrink-0 items-center gap-6 lg:flex">
           <a href="/?gids=aanmelden" class="btn-primary">

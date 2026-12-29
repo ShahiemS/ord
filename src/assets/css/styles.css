@@ -215,6 +215,9 @@
   .nav-plugin-toggle svg { width: 16px; height: 16px; transition: transform .15s; }
   .nav-plugin-toggle[aria-expanded="false"] svg { transform: rotate(-90deg); }
   .nav-plugin-items { margin-bottom: 4px; }
+  .nav-plugin-group + .nav-plugin-group { margin-top: 4px; padding-top: 4px; border-top: 1px solid #252e43; }
+  .nav-plugin-group .workspace-nav-item.nav-plugin { margin-bottom: 0; }
+  .nav-plugin-group .workspace-nav-item.nav-plugin-child:last-child { margin-bottom: 4px; }
   .nav-soon { margin-left: auto; font-size: 9px; font-weight: 400; color: #a7afc2; }
   .workspace-sidebar-bottom { margin-top: auto; padding-top: 22px; }
   .workspace-user { display: flex; align-items: center; gap: 10px; padding: 15px 8px; border-top: 1px solid #30384a; text-decoration: none; }
@@ -554,6 +557,13 @@
   .entry-public-links a:hover { background: var(--lav); border-color: var(--accent); }
   .entry-public-links svg { width: 22px; height: 22px; flex-shrink: 0; }
   .entry-public-links span { min-width: 0; }
+  .entry-columns { position: relative; }
+  .entry-columns > summary { list-style: none; }
+  .entry-columns > summary::-webkit-details-marker { display: none; }
+  .entry-columns[open] > summary { border-color: var(--accent); color: var(--accent); }
+  .entry-columns-panel { position: absolute; top: calc(100% + 6px); right: 0; z-index: 30; display: grid; gap: 4px; width: 260px; max-height: 340px; margin: 0; padding: 14px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; background: #fff; box-shadow: 0 12px 30px rgba(15, 23, 42, .12); }
+  .entry-columns-title { margin: 0 0 6px; font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+  .entry-columns-option { display: flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 14px; font-weight: 500; color: var(--ink); cursor: pointer; }
   @media (max-width: 1100px) {
     .entry-editor-layout { grid-template-columns: minmax(0, 1fr); }
     .entry-publish { position: static; }

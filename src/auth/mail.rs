@@ -323,7 +323,7 @@ async fn mail_page(
         csrf = ctx.csrf,
         ws = ctx.workspace_id,
     );
-    Ok(page(state, ctx, "Ord Mail", &body).await)
+    Ok(page(state, ctx, Some(ID), "Ord Mail", &body).await)
 }
 
 pub(super) async fn settings_page(state: &AppState, ctx: &Context, query: &Values) -> PageResult {
