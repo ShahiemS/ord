@@ -282,9 +282,8 @@ async fn themed_not_found(
         let mut query = collection_query(
             &collection,
             workspace_id,
+            None,
             "",
-            "",
-            &HashMap::new(),
             None,
             CollectionSelect::Entries,
         );
@@ -933,13 +932,19 @@ enum CollectionSelect {
     Suggestions,
 }
 
+#[derive(Clone, Copy)]
+struct CurrentEntry<'a> {
+    id: u64,
+    title: &'a str,
+    fields: &'a HashMap<String, String>,
+}
+
 // Counts, results and suggestions share all visibility and field predicates.
 fn collection_query<'a>(
     collection: &'a super::themes::CollectionQuery,
     workspace_id: u64,
-    title: &'a str,
+    current: Option<CurrentEntry<'a>>,
     search: &'a str,
-    fields: &HashMap<String, String>,
     sort: Option<&'static str>,
     select: CollectionSelect,
 ) -> QueryBuilder<'a, MySql> {
@@ -967,18 +972,26 @@ fn collection_query<'a>(
             "NOT IN ('', 'false', '0', 'null')"
         });
     }
+    if collection.related {
+        query.push(crate::db::sql(" AND EXISTS (SELECT 1 FROM content_entry_relations r WHERE r.entry_id = e.id AND r.target_id = "))
+            .push_bind(current.map(|entry| entry.id))
+            .push(")");
+    }
     if let Some(key) = &collection.match_title {
         query
             .push(" AND LOWER(TRIM(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(e.data, ")
             .push_bind(format!("$.{key}"))
             .push(")), ''))) = LOWER(TRIM(")
-            .push_bind(title)
+            .push_bind(current.map(|entry| entry.title))
             .push("))");
     }
     // Inverse of `match:` — keep entries whose title equals the current
     // entry's `key` field (e.g. `collection:city matchfield:stadsdeel`).
     if let Some(key) = &collection.match_field {
-        let value = fields.get(key).map(String::as_str).unwrap_or_default();
+        let value = current
+            .and_then(|entry| entry.fields.get(key))
+            .map(String::as_str)
+            .unwrap_or_default();
         query
             .push(" AND LOWER(TRIM(e.title)) = LOWER(TRIM(")
             .push_bind(value.to_owned())
@@ -1033,9 +1046,8 @@ async fn search_suggestions(
     pool: &MySqlPool,
     workspace_id: u64,
     collection: &super::themes::CollectionQuery,
-    title: &str,
+    current: CurrentEntry<'_>,
     search: &str,
-    fields: &HashMap<String, String>,
     preview_prefix: &str,
 ) -> Response {
     if search.chars().count() < 2 {
@@ -1044,9 +1056,8 @@ async fn search_suggestions(
     let mut query = collection_query(
         collection,
         workspace_id,
-        title,
+        Some(current),
         search,
-        fields,
         None,
         CollectionSelect::Suggestions,
     );
@@ -1243,6 +1254,11 @@ async fn public_entry(
         if paginated_count > 1 {
             return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
+        let current = CurrentEntry {
+            id: row.get("entry_id"),
+            title: &title_raw,
+            fields: &values,
+        };
         // A typeahead request only needs the main search loop. Skip counts,
         // unrelated collections, and rendering the page and its plugins.
         if !search.is_empty()
@@ -1256,9 +1272,8 @@ async fn public_entry(
                 pool,
                 workspace_id,
                 collection,
-                &title_raw,
+                current,
                 &search,
-                &values,
                 if is_preview { &preview } else { "" },
             )
             .await;
@@ -1276,9 +1291,8 @@ async fn public_entry(
                 let total = match collection_query(
                     &collection,
                     workspace_id,
-                    &title_raw,
+                    Some(current),
                     &search,
-                    &values,
                     sort,
                     CollectionSelect::Count,
                 )
@@ -1303,9 +1317,8 @@ async fn public_entry(
             let mut query = collection_query(
                 &collection,
                 workspace_id,
-                &title_raw,
+                Some(current),
                 &search,
-                &values,
                 sort,
                 CollectionSelect::Entries,
             );
@@ -1740,9 +1753,9 @@ mod tests {
                 .bind(format!("almere-{}", district.to_lowercase()))
                 .execute(&pool).await.unwrap();
         }
-        sqlx::query(&crate::db::sql(
+        let category_id = sqlx::query(&crate::db::sql(
             "INSERT INTO content_entries (content_type_id, title, slug, status, data, created_at, updated_at) VALUES (?, 'Winkelen', 'winkelen', 'published', '{}', UTC_TIMESTAMP(), UTC_TIMESTAMP())",
-        )).bind(sites[0].1["categories"]).execute(&pool).await.unwrap();
+        )).bind(sites[0].1["categories"]).execute(&pool).await.unwrap().last_insert_id();
         for (site, district, count, status) in [
             (0, "Haven", 31, "published"),
             (0, "Buiten", 55, "published"),
@@ -1758,6 +1771,16 @@ mod tests {
                     .execute(&pool).await.unwrap();
             }
         }
+        // Only the 31 published Haven entries belong on this category page.
+        sqlx::query(&crate::db::sql(
+            "INSERT INTO content_entry_relations (entry_id, target_id)
+             SELECT id, ? FROM content_entries WHERE content_type_id = ? AND title LIKE 'Haven %'",
+        ))
+        .bind(category_id)
+        .bind(sites[0].1["companies"])
+        .execute(&pool)
+        .await
+        .unwrap();
         let homepage = sqlx::query(&crate::db::sql(
             "INSERT INTO content_entries (content_type_id, title, slug, status, data, created_at, updated_at) VALUES (?, 'Home', 'home', 'published', '{}', UTC_TIMESTAMP(), UTC_TIMESTAMP())",
         )).bind(sites[0].1["pages"]).execute(&pool).await.unwrap().last_insert_id();
@@ -1855,6 +1878,19 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(titles(&category).len(), 15);
+        assert!(
+            titles(&category)
+                .iter()
+                .all(|title| title.starts_with("Haven "))
+        );
+        let (_, last) = get(&app, &format!("{home}/categorie/winkelen?page=3&sort=az")).await;
+        assert_eq!(titles(&last), ["Haven 30 published site0"]);
+        assert_eq!(
+            get(&app, &format!("{home}/categorie/winkelen?page=4"))
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
         assert!(category.contains(r#"aria-current="page">2</span>"#));
         let (status, third) = get(&app, &format!("{base}/almere-haven?page=3")).await;
         assert_eq!(status, StatusCode::OK);

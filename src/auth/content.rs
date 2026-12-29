@@ -57,6 +57,13 @@ pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
             INDEX type_updated (content_type_id, updated_at),
             FOREIGN KEY (content_type_id) REFERENCES content_types(id) ON DELETE CASCADE
         ) ENGINE=InnoDB",
+        "CREATE TABLE IF NOT EXISTS content_entry_relations (
+            entry_id BIGINT UNSIGNED NOT NULL PRIMARY KEY,
+            target_id BIGINT UNSIGNED NOT NULL,
+            INDEX related_entries (target_id, entry_id),
+            FOREIGN KEY (entry_id) REFERENCES content_entries(id) ON DELETE CASCADE,
+            FOREIGN KEY (target_id) REFERENCES content_entries(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB",
     ] {
         sqlx::query(&crate::db::sql(statement))
             .execute(pool)
@@ -1676,10 +1683,119 @@ pub(super) async fn ai_save(
     save_drafts(pool, workspace_id, id, entries, None).await
 }
 
+// Keep links outside field data so normal edits and category renames preserve them.
+const RELATION_TARGETS: &str =
+    " FROM content_entries e JOIN content_types t ON t.id = e.content_type_id
+    WHERE t.workspace_id = ? AND t.id <> ? AND e.status = 'published' AND e.hidden = 0
+    AND t.permalink_pattern IS NOT NULL AND e.slug IS NOT NULL";
+
+pub(super) async fn relation_options(
+    pool: &MySqlPool,
+    workspace_id: u64,
+    collection_id: u64,
+    selected: &str,
+) -> Result<String, Response> {
+    let rows = database(
+        sqlx::query(&crate::db::sql(&format!(
+            "SELECT t.id AS collection_id, t.name, e.id, e.title, e.slug {RELATION_TARGETS}
+         ORDER BY t.name, t.id, e.title, e.id"
+        )))
+        .bind(workspace_id)
+        .bind(collection_id)
+        .fetch_all(pool)
+        .await,
+    )?;
+    let mut options = String::new();
+    let mut group = None;
+    let mut found = false;
+    for row in rows {
+        let collection = row.get::<u64, _>("collection_id");
+        if group != Some(collection) {
+            if group.is_some() {
+                options.push_str("</optgroup>");
+            }
+            group = Some(collection);
+            options.push_str(&format!(
+                r#"<optgroup label="{}">"#,
+                web::escape(row.get("name"))
+            ));
+        }
+        let id = row.get::<u64, _>("id");
+        let active = if id.to_string() == selected {
+            found = true;
+            " selected"
+        } else {
+            ""
+        };
+        options.push_str(&format!(
+            r#"<option value="{id}"{active}>{} ({})</option>"#,
+            web::escape(row.get("title")),
+            web::escape(row.get("slug"))
+        ));
+    }
+    if group.is_some() {
+        options.push_str("</optgroup>");
+    }
+    if !selected.is_empty() && !found {
+        // A temporarily unpublished target must not be silently unlinked on edit.
+        options
+            .push_str(r#"<option value="keep" selected>Keep existing link (unavailable)</option>"#);
+    }
+    Ok(options)
+}
+
+pub(super) fn relation_id(raw: &str) -> Result<Option<u64>, Response> {
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    raw.parse::<u64>()
+        .ok()
+        .filter(|id| *id != 0)
+        .map(Some)
+        .ok_or_else(|| failure(StatusCode::BAD_REQUEST, "Ongeldige koppeling."))
+}
+
+async fn check_relation(
+    connection: &mut sqlx::MySqlConnection,
+    workspace_id: u64,
+    collection_id: u64,
+    target: u64,
+) -> Result<(), Response> {
+    let exists = database(
+        sqlx::query_scalar::<_, u64>(&crate::db::sql(&format!(
+            "SELECT e.id {RELATION_TARGETS} AND e.id = ? LOCK IN SHARE MODE"
+        )))
+        .bind(workspace_id)
+        .bind(collection_id)
+        .bind(target)
+        .fetch_optional(connection)
+        .await,
+    )?;
+    if exists.is_none() {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "Kies een gepubliceerde, zichtbare pagina uit een andere collectie in deze werkruimte.",
+        ));
+    }
+    Ok(())
+}
+
+async fn link_entry(
+    connection: &mut sqlx::MySqlConnection,
+    entry_id: u64,
+    target: u64,
+) -> Result<(), Response> {
+    database(sqlx::query(&crate::db::sql(
+        "INSERT INTO content_entry_relations (entry_id, target_id) VALUES (?, ?) ON DUPLICATE KEY UPDATE target_id = ?"
+    )).bind(entry_id).bind(target).bind(target).execute(connection).await)?;
+    Ok(())
+}
+
 pub(super) struct ImportBatch<'a> {
     pub id: &'a str,
     pub user_id: u64,
     pub evidence: &'a [serde_json::Value],
+    pub relation: Option<u64>,
 }
 
 pub(super) async fn business_import_save(
@@ -1730,6 +1846,9 @@ async fn save_drafts(
                 StatusCode::BAD_REQUEST,
                 "Deze import is al opgeslagen, verlopen of hoort bij een andere werkruimte.",
             ));
+        }
+        if let Some(target) = batch.relation {
+            check_relation(&mut tx, workspace_id, id, target).await?;
         }
     }
     let item = load_collection(pool, workspace_id, id).await?;
@@ -1804,6 +1923,9 @@ async fn save_drafts(
         let entry_id = database(sqlx::query(&crate::db::sql("INSERT INTO content_entries (content_type_id, title, status, data, slug, created_at, updated_at) VALUES (?, ?, 'draft', ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP())"))
             .bind(id).bind(value(entry, "title").trim()).bind(data).bind(&slug).execute(&mut *tx).await)?.last_insert_id();
         if let Some(batch) = &import {
+            if let Some(target) = batch.relation {
+                link_entry(&mut tx, entry_id, target).await?;
+            }
             let evidence = &batch.evidence[index];
             let source_id = evidence["source_id"]
                 .as_str()
@@ -1850,8 +1972,16 @@ fn validate_entry(
         return Err("This slug is reserved for system routes. Choose a different slug.".into());
     }
     if values.keys().any(|key| {
-        !["csrf", "workspace_id", "title", "status", "slug", "hidden"]
-            .contains(&key.as_str())
+        ![
+            "csrf",
+            "workspace_id",
+            "title",
+            "status",
+            "slug",
+            "hidden",
+            "relation_id",
+        ]
+        .contains(&key.as_str())
             && !definitions
                 .iter()
                 .any(|field| *key == format!("f_{}", field.key))
@@ -2064,7 +2194,7 @@ fn entry_form(
     hidden: &str,
     entry_id: Option<u64>,
     feedback: Option<EntryFeedback<'_>>,
-    links: &str,
+    (relation, links): (&str, &str),
     media: &[(String, String)],
     site: (&str, &str, &str),
 ) -> String {
@@ -2281,7 +2411,7 @@ fn entry_form(
         String::new()
     };
     let mut html = format!(
-        r#"<section class="entry-editor w-full"><nav class="entry-breadcrumbs" aria-label="Breadcrumb"><ol><li><a href="/ord-manage/">Dashboard</a></li><li><a href="/ord-manage/content-types/{id}/entries">{name}</a></li><li aria-current="page">{heading}</li></ol></nav>{message}<form class="entry-editor-layout" method="post" action="{action}">{hidden}<div class="entry-editor-main"><section class="card"><p class="eyebrow">{name}</p><h1>{heading}</h1><label for="entry-title">Entry title</label><input id="entry-title" name="title" value="{title}" maxlength="120" required><div class="entry-permalink"><span class="field-hint">Permalink</span>{path}<details id="permalink-editor" class="entry-permalink-editor"{expanded}><summary aria-label="Edit permalink" title="Edit permalink"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg></summary><label class="sr-only" for="entry-slug">Entry slug</label><div class="entry-permalink-input"><span>{prefix}</span><input id="entry-slug" name="slug" value="{slug}" maxlength="120" pattern="[a-z0-9]+(-[a-z0-9]+)*" placeholder="generated-from-title" title="Changing a saved slug changes its public URL."></div></details></div>{inputs}</section>{plugin_cards}</div><aside class="entry-publish card" aria-labelledby="publishing-heading"><h2 id="publishing-heading">Publishing</h2><fieldset class="entry-status"><legend>Status</legend><div class="entry-status-options"><label class="entry-status-choice" data-status="draft"><input class="sr-only" type="radio" name="status" value="draft"{draft}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></svg><span>Draft</span></label><label class="entry-status-choice" data-status="published"><input class="sr-only" type="radio" name="status" value="published"{published}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg><span>Published</span></label></div></fieldset><p class="field-hint">Published entries are public only when the collection has a permalink pattern enabled.</p>{hide_option}<button class="primary" type="submit">Save</button>{links}{delete_link}</aside></form></section>"#
+        r#"<section class="entry-editor w-full"><nav class="entry-breadcrumbs" aria-label="Breadcrumb"><ol><li><a href="/ord-manage/">Dashboard</a></li><li><a href="/ord-manage/content-types/{id}/entries">{name}</a></li><li aria-current="page">{heading}</li></ol></nav>{message}<form class="entry-editor-layout" method="post" action="{action}">{hidden}<div class="entry-editor-main"><section class="card"><p class="eyebrow">{name}</p><h1>{heading}</h1><label for="entry-title">Entry title</label><input id="entry-title" name="title" value="{title}" maxlength="120" required><div class="entry-permalink"><span class="field-hint">Permalink</span>{path}<details id="permalink-editor" class="entry-permalink-editor"{expanded}><summary aria-label="Edit permalink" title="Edit permalink"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg></summary><label class="sr-only" for="entry-slug">Entry slug</label><div class="entry-permalink-input"><span>{prefix}</span><input id="entry-slug" name="slug" value="{slug}" maxlength="120" pattern="[a-z0-9]+(-[a-z0-9]+)*" placeholder="generated-from-title" title="Changing a saved slug changes its public URL."></div></details></div>{inputs}</section>{plugin_cards}</div><aside class="entry-publish card" aria-labelledby="publishing-heading"><h2 id="publishing-heading">Publishing</h2><fieldset class="entry-status"><legend>Status</legend><div class="entry-status-options"><label class="entry-status-choice" data-status="draft"><input class="sr-only" type="radio" name="status" value="draft"{draft}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></svg><span>Draft</span></label><label class="entry-status-choice" data-status="published"><input class="sr-only" type="radio" name="status" value="published"{published}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg><span>Published</span></label></div></fieldset><p class="field-hint">Published entries are public only when the collection has a permalink pattern enabled.</p>{hide_option}{relation}<button class="primary" type="submit">Save</button>{links}{delete_link}</aside></form></section>"#
     );
     if definitions
         .iter()
@@ -3135,6 +3265,19 @@ async fn entry_page(
     } else {
         entry_metadata(None)
     };
+    let relation = if item.slug == "companies" || values.contains_key("relation_id") {
+        let selected = value(values, "relation_id");
+        let options = match relation_options(&state.pool, ctx.workspace_id, item.id, selected).await
+        {
+            Ok(options) => options,
+            Err(response) => return response,
+        };
+        format!(
+            r#"<label for="entry-relation">Linked entry</label><select class="site-select" id="entry-relation" name="relation_id"><option value="">No link</option>{options}</select>"#
+        )
+    } else {
+        String::new()
+    };
     let links = format!(
         "{metadata}{}",
         permalink_links(item, values, entry_id.is_some() && error.is_none())
@@ -3151,7 +3294,7 @@ async fn entry_page(
         &hidden(state, headers, ctx),
         entry_id,
         feedback,
-        &links,
+        (&relation, &links),
         &media,
         (&ctx.site_title, &ctx.domain, &favicon_url(&ctx)),
     );
@@ -3193,9 +3336,19 @@ async fn edit_entry(
 ) -> PageResult {
     let ctx = context(&state, &headers).await?;
     let item = load_collection(&state.pool, ctx.workspace_id, id).await?;
-    let row = database(sqlx::query(&crate::db::sql("SELECT title, status, slug, hidden, CAST(data AS CHAR) AS data FROM content_entries WHERE id = ? AND content_type_id = ? AND status <> 'trash'"))
-        .bind(entry_id).bind(id).fetch_optional(&state.pool).await)?
-        .ok_or_else(|| failure(StatusCode::NOT_FOUND, "Entry not found."))?;
+    let row = database(
+        sqlx::query(&crate::db::sql(
+            "SELECT title, status, slug, hidden, CAST(data AS CHAR) AS data,
+        (SELECT target_id FROM content_entry_relations WHERE entry_id = e.id) AS relation_id,
+        EXISTS(SELECT 1 FROM business_import_sources WHERE entry_id = e.id) AS imported
+        FROM content_entries e WHERE id = ? AND content_type_id = ? AND status <> 'trash'",
+        ))
+        .bind(entry_id)
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await,
+    )?
+    .ok_or_else(|| failure(StatusCode::NOT_FOUND, "Entry not found."))?;
     let stored: Values = serde_json::from_str(row.get::<&str, _>("data")).map_err(|_| {
         failure(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -3206,6 +3359,11 @@ async fn edit_entry(
         .into_iter()
         .map(|(key, value)| (format!("f_{key}"), value))
         .collect();
+    if let Some(target) = row.get::<Option<u64>, _>("relation_id") {
+        values.insert("relation_id".into(), target.to_string());
+    } else if row.get::<i32, _>("imported") != 0 {
+        values.insert("relation_id".into(), String::new());
+    }
     values.insert("title".into(), row.get("title"));
     values.insert("status".into(), row.get("status"));
     values.insert(
@@ -3524,6 +3682,23 @@ async fn save_entry(
         database(sqlx::query(&crate::db::sql("INSERT INTO content_entries (content_type_id, title, status, data, slug, hidden, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP())"))
             .bind(id).bind(value(&values, "title").trim()).bind(value(&values, "status")).bind(data).bind(&slug).bind(hidden).execute(&mut *tx).await)?.last_insert_id()
     };
+    if let Some(raw) = values.get("relation_id")
+        && raw != "keep"
+    {
+        if let Some(target) = relation_id(raw)? {
+            check_relation(&mut tx, ctx.workspace_id, id, target).await?;
+            link_entry(&mut tx, saved_id, target).await?;
+        } else {
+            database(
+                sqlx::query(&crate::db::sql(
+                    "DELETE FROM content_entry_relations WHERE entry_id = ?",
+                ))
+                .bind(saved_id)
+                .execute(&mut *tx)
+                .await,
+            )?;
+        }
+    }
     database(tx.commit().await)?;
     let _ = super::plugins::transform(
         &state.pool,
@@ -4521,7 +4696,7 @@ mod tests {
             "",
             Some(1),
             None,
-            &links,
+            ("", &links),
             &[],
             ("", "", ""),
         );
@@ -4573,7 +4748,7 @@ mod tests {
             "",
             Some(1),
             None,
-            "",
+            ("", ""),
             &[],
             ("", "", ""),
         );
@@ -4607,7 +4782,7 @@ mod tests {
             "",
             Some(2),
             Some(EntryFeedback::Saved),
-            "",
+            ("", ""),
             &[],
             ("", "", ""),
         );
@@ -4621,7 +4796,7 @@ mod tests {
                 "",
                 None,
                 None,
-                "",
+                ("", ""),
                 &[],
                 ("", "", "")
             )
@@ -4703,7 +4878,7 @@ mod tests {
             "",
             None,
             Some(EntryFeedback::Error(malicious)),
-            "",
+            ("", ""),
             &[],
             ("", "", ""),
         );
@@ -4723,7 +4898,7 @@ mod tests {
                 "",
                 Some(1),
                 None,
-                "",
+                ("", ""),
                 &[],
                 ("", "", "")
             )
@@ -4794,6 +4969,145 @@ mod tests {
         (status, headers, body)
     }
 
+    async fn test_owners(pool: &MySqlPool) -> Vec<(u64, u64, String, String)> {
+        let mut owners = Vec::new();
+        for _ in 0..2 {
+            let session = super::super::new_token();
+            let csrf = super::super::new_token();
+            let name = format!("ico_{}", &session[..16]);
+            let user = sqlx::query(&crate::db::sql(
+                "INSERT INTO users (username, email, password_hash, registered_at) VALUES (?, ?, 'unused', UTC_TIMESTAMP())",
+            )).bind(&name).bind(format!("{name}@example.test")).execute(pool).await.unwrap().last_insert_id();
+            let site = sqlx::query(&crate::db::sql(
+                "INSERT INTO workspaces (owner_id, domain, site_title, timezone, site_language, created_at) VALUES (?, ?, 'Icons', 'UTC', 'en', UTC_TIMESTAMP())",
+            )).bind(user).bind(format!("{name}.test")).execute(pool).await.unwrap().last_insert_id();
+            sqlx::query(&crate::db::sql(
+                "UPDATE users SET current_workspace_id = ? WHERE id = ?",
+            ))
+            .bind(site)
+            .bind(user)
+            .execute(pool)
+            .await
+            .unwrap();
+            sqlx::query(&crate::db::sql(
+                "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, TIMESTAMPADD(HOUR, 1, UTC_TIMESTAMP()))",
+            )).bind(super::super::token_hash(&session)).bind(user).execute(pool).await.unwrap();
+            owners.push((
+                user,
+                site,
+                format!("ord_session={session}; __Host-ord_csrf={csrf}"),
+                csrf,
+            ));
+        }
+        owners
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a dedicated disposable TEST_DATABASE_URL ending in _test"]
+    async fn mysql_business_import_relations() {
+        let url = std::env::var("TEST_DATABASE_URL").unwrap();
+        assert!(url::Url::parse(&url).unwrap().path().ends_with("_test"));
+        crate::db::set_prefix("ord_link_test_".into());
+        let pool = MySqlPool::connect(&url).await.unwrap();
+        super::super::initialize(&pool).await.unwrap();
+        let app = super::super::router(pool.clone(), true).await.unwrap();
+        let owners = test_owners(&pool).await;
+        let (user, site, cookies, csrf) = &owners[0];
+        let form = "application/x-www-form-urlencoded";
+        sqlx::query(&crate::db::sql(
+            "UPDATE workspaces SET theme = 'almeredirect' WHERE id = ?",
+        ))
+        .bind(site)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(&crate::db::sql("INSERT INTO workspace_plugins (workspace_id, plugin_id, active) VALUES (?, 'business-importer', 1)"))
+            .bind(site).execute(&pool).await.unwrap();
+        let companies = sqlx::query(&crate::db::sql(
+            "INSERT INTO content_types (workspace_id, name, slug, description, permalink_pattern, created_at) VALUES (?, 'Bedrijven', 'companies', '', '/bedrijf/{slug}', UTC_TIMESTAMP())"
+        )).bind(site).execute(&pool).await.unwrap().last_insert_id();
+        let mut targets = Vec::new();
+        for (_, workspace, _, _) in &owners {
+            let categories = sqlx::query(&crate::db::sql(
+                "INSERT INTO content_types (workspace_id, name, slug, description, permalink_pattern, permalink_slash, created_at) VALUES (?, 'Categorieën', 'categories', '', '/categorie/{slug}', 1, UTC_TIMESTAMP())"
+            )).bind(workspace).execute(&pool).await.unwrap().last_insert_id();
+            for (slug, status) in [
+                ("taxibedrijven", "published"),
+                ("slagers", "published"),
+                ("draft", "draft"),
+            ] {
+                targets.push(sqlx::query(&crate::db::sql(
+                    "INSERT INTO content_entries (content_type_id, title, slug, status, data, created_at, updated_at) VALUES (?, ?, ?, ?, '{}', UTC_TIMESTAMP(), UTC_TIMESTAMP())"
+                )).bind(categories).bind(slug).bind(slug).bind(status).execute(&pool).await.unwrap().last_insert_id());
+            }
+        }
+        let taxi = targets[0];
+        let batch = super::super::new_token();
+        let payload = serde_json::json!({"state":"ready","category":"taxibedrijven","district":"Almere Buiten","notes":[],
+            "businesses":[{"name":"Taxi Test","source_id":"node/1","facts":{},"sources":[],"notes":[],"pdok_verified":false,"website_checked":false,"duplicate":false}]});
+        sqlx::query(&crate::db::sql("INSERT INTO business_import_batches (id,workspace_id,user_id,content_type_id,payload,created_at) VALUES (?,?,?,?,?,UTC_TIMESTAMP())"))
+            .bind(&batch).bind(site).bind(user).bind(companies).bind(payload.to_string()).execute(&pool).await.unwrap();
+        let path = format!("/ord-manage/plugins/business-importer/batches/{batch}");
+        let (status, _, preview) = request(&app, "GET", &path, "", cookies, form).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(preview.contains(r#"<optgroup label="Categorieën">"#));
+        assert_eq!(preview.matches("taxibedrijven (taxibedrijven)").count(), 1);
+        assert!(!preview.contains("draft (draft)"));
+        let hidden = format!("csrf={csrf}&workspace_id={site}");
+        let save = format!("{path}/save");
+        for (target, expected) in [
+            (targets[3], StatusCode::BAD_REQUEST),
+            (targets[2], StatusCode::BAD_REQUEST),
+            (taxi, StatusCode::SEE_OTHER),
+        ] {
+            let body = format!("{hidden}&selected_0=1&reviewed=1&relation_id={target}");
+            assert_eq!(
+                request(&app, "POST", &save, &body, cookies, form).await.0,
+                expected
+            );
+        }
+        let entry = sqlx::query_scalar::<_, u64>(&crate::db::sql(
+            "SELECT id FROM content_entries WHERE content_type_id = ? AND status = 'draft'",
+        ))
+        .bind(companies)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let edit = format!("/ord-manage/content-types/{companies}/entries/{entry}/edit");
+        let (_, _, editor) = request(&app, "GET", &edit, "", cookies, form).await;
+        assert!(editor.contains(&format!(r#"<option value="{taxi}" selected>"#)));
+        let category = format!("/sites/{site}/categorie/taxibedrijven/");
+        assert!(
+            request(&app, "GET", &category, "", cookies, form)
+                .await
+                .2
+                .contains("Nog geen bedrijven gevonden")
+        );
+        sqlx::query(&crate::db::sql(
+            "UPDATE content_entries SET title = 'Taxi services' WHERE id = ?",
+        ))
+        .bind(taxi)
+        .execute(&pool)
+        .await
+        .unwrap();
+        // An ordinary update without a picker must also preserve the original link.
+        for (change, visible) in [
+            (String::new(), true),
+            (format!("&relation_id={}", targets[1]), false),
+            (format!("&relation_id={taxi}"), true),
+            ("&relation_id=".to_owned(), false),
+        ] {
+            let body = format!("{hidden}&title=Taxi+Test&status=published{change}");
+            assert_eq!(
+                request(&app, "POST", &edit, &body, cookies, form).await.0,
+                StatusCode::SEE_OTHER
+            );
+            let (status, _, page) = request(&app, "GET", &category, "", cookies, form).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(page.contains(r#"data-entry="taxi-test""#), visible);
+        }
+    }
+
     #[tokio::test]
     #[ignore = "requires a dedicated disposable TEST_DATABASE_URL ending in _test"]
     async fn mysql_content_type_icons_are_persisted_and_workspace_scoped() {
@@ -4805,35 +5119,7 @@ mod tests {
         initialize(&pool).await.unwrap();
         let app = super::super::router(pool.clone(), true).await.unwrap();
         let form = "application/x-www-form-urlencoded";
-        let mut owners = Vec::new();
-        for _ in 0..2 {
-            let session = super::super::new_token();
-            let csrf = super::super::new_token();
-            let name = format!("ico_{}", &session[..16]);
-            let user = sqlx::query(&crate::db::sql(
-                "INSERT INTO users (username, email, password_hash, registered_at) VALUES (?, ?, 'unused', UTC_TIMESTAMP())",
-            )).bind(&name).bind(format!("{name}@example.test")).execute(&pool).await.unwrap().last_insert_id();
-            let site = sqlx::query(&crate::db::sql(
-                "INSERT INTO workspaces (owner_id, domain, site_title, timezone, site_language, created_at) VALUES (?, ?, 'Icons', 'UTC', 'en', UTC_TIMESTAMP())",
-            )).bind(user).bind(format!("{name}.test")).execute(&pool).await.unwrap().last_insert_id();
-            sqlx::query(&crate::db::sql(
-                "UPDATE users SET current_workspace_id = ? WHERE id = ?",
-            ))
-            .bind(site)
-            .bind(user)
-            .execute(&pool)
-            .await
-            .unwrap();
-            sqlx::query(&crate::db::sql(
-                "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, TIMESTAMPADD(HOUR, 1, UTC_TIMESTAMP()))",
-            )).bind(super::super::token_hash(&session)).bind(user).execute(&pool).await.unwrap();
-            owners.push((
-                user,
-                site,
-                format!("ord_session={session}; __Host-ord_csrf={csrf}"),
-                csrf,
-            ));
-        }
+        let owners = test_owners(&pool).await;
         let (_, site, cookies, csrf) = &owners[0];
         let settings = format!("csrf={csrf}&workspace_id={site}&name=Articles&slug=articles");
         let (status, headers, _) = request(

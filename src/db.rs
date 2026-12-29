@@ -7,6 +7,7 @@ const TABLES: &[&str] = &[
     "content_types",
     "content_fields",
     "content_entries",
+    "content_entry_relations",
     "menus",
     "media_assets",
     "media_filenames",

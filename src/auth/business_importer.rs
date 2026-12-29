@@ -66,6 +66,13 @@ const CATEGORIES: &[(&str, &str, &str, &str)] = &[
         "Zorg & gezondheid",
         "amenity=dentist",
     ),
+    // A taxi rank (amenity=taxi) is not evidence of a taxi company.
+    (
+        "taxibedrijven",
+        "Taxibedrijven",
+        "Auto & mobiliteit",
+        "office=taxi",
+    ),
 ];
 const FIELDS: &[(&str, &str, &str)] = &[
     (
@@ -2002,6 +2009,13 @@ async fn preview(
     } else {
         "Geen nieuwe selecteerbare bedrijven gevonden. Pas de categorie of het stadsdeel aan."
     };
+    let relation_options =
+        content::relation_options(&state.pool, ctx.workspace_id, collection_id, "").await?;
+    let relation_hint = if relation_options.is_empty() {
+        "Er zijn geen zichtbare, gepubliceerde pagina’s in andere collecties. Publiceer eerst een pagina met een permalink."
+    } else {
+        "De koppeling geldt voor alle geselecteerde bedrijven. Kies bijvoorbeeld Taxibedrijven onder Categorieën. Na publicatie verschijnen de bedrijven op die categoriepagina."
+    };
     let fields = mapping_fields(&schema, batch.with_ai);
     let summary = ai_summary(&batch, &schema);
     let cards = batch.businesses.iter().enumerate().map(|(index, business)| {
@@ -2019,7 +2033,7 @@ async fn preview(
         format!("<article class=\"card ai-evidence import-company\"><label class=\"ai-checkbox\"><input type=\"checkbox\" name=\"selected_{index}\" {}> {}{}</label><p class=\"field-hint\">Adres PDOK: {} · Website opgehaald: {} · OSM: {}</p>{ai_text}<details><summary>Gegevens en SEO-tekst bekijken</summary><dl>{facts}</dl></details>{logo}<details><summary>Bronnen bekijken</summary><ul>{links}</ul></details><details><summary>Controlepunten</summary><ul>{warnings}</ul></details></article>", if business.duplicate { "disabled" } else { "checked" }, web::escape(&business.name), if business.duplicate { " — mogelijk duplicaat" } else { "" }, if business.pdok_verified { "exacte match" } else { "onbevestigd" }, if business.website_checked { "ja, controleer identiteit/vestiging" } else { "nee/onvolledig" }, web::escape(&business.source_id))
     }).collect::<String>();
     let body = format!(
-        r#"<section class="dashboard ai-workspace"><div class="dashboard-heading"><div><p class="eyebrow">BUSINESS IMPORTER / CONTROLE</p><h1>{} bedrijven gevonden</h1><p class="intro">Bekijk de gevonden gegevens en kies welke bedrijven je wilt toevoegen.</p></div><a class="secondary" href="{ROOT}">Nieuwe import</a></div><section class="card import-summary"><div><span class="ai-status">Klaar om te controleren</span><h2>Je bedrijven staan klaar</h2><p>Kies wat je wilt toevoegen. Ontbrekende gegevens blijven leeg en alles wordt als concept opgeslagen.</p>{summary}</div><details class="import-details"><summary>Bronnen en technische details</summary><ul>{notes}</ul><p>Brongegevens blijven bewaard. Gebruik bij publicatie de passende bronvermelding: © OpenStreetMap-bijdragers (ODbL), CBS/PDOK (CC BY 4.0).</p></details></section><form method="post" action="{ROOT}/batches/{id}/save" class="ai-form"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="workspace_id" value="{}"><section class="card"><h2>Veldkoppeling</h2><p class="field-hint">Kies waar de gegevens worden opgeslagen. Controleer de voorgestelde koppelingen. Gebruik een URL-veld voor het logo; mediavelden worden nog niet automatisch gevuld.</p>{fields}</section>{cards}<section class="card"><label class="ai-checkbox"><input type="checkbox" name="reviewed" value="1" required> Ik heb de bedrijven en veldkoppelingen gecontroleerd.</label><div class="ai-form-footer"><p class="field-hint">{selection_hint}</p><button class="site-action" type="submit" {save_disabled}>Opslaan als concepten</button></div></section></form></section>"#,
+        r#"<section class="dashboard ai-workspace"><div class="dashboard-heading"><div><p class="eyebrow">BUSINESS IMPORTER / CONTROLE</p><h1>{} bedrijven gevonden</h1><p class="intro">Bekijk de gevonden gegevens en kies welke bedrijven je wilt toevoegen.</p></div><a class="secondary" href="{ROOT}">Nieuwe import</a></div><section class="card import-summary"><div><span class="ai-status">Klaar om te controleren</span><h2>Je bedrijven staan klaar</h2><p>Kies wat je wilt toevoegen. Ontbrekende gegevens blijven leeg en alles wordt als concept opgeslagen.</p>{summary}</div><details class="import-details"><summary>Bronnen en technische details</summary><ul>{notes}</ul><p>Brongegevens blijven bewaard. Gebruik bij publicatie de passende bronvermelding: © OpenStreetMap-bijdragers (ODbL), CBS/PDOK (CC BY 4.0).</p></details></section><form method="post" action="{ROOT}/batches/{id}/save" class="ai-form"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="workspace_id" value="{}"><section class="card"><h2>Koppelen aan een collectie</h2><label for="import-relation">Pagina (optioneel)</label><select id="import-relation" name="relation_id" aria-describedby="relation-hint"><option value="">Geen koppeling</option>{relation_options}</select><p class="field-hint" id="relation-hint">{relation_hint}</p></section><section class="card"><h2>Veldkoppeling</h2><p class="field-hint">Kies waar de gegevens worden opgeslagen. Controleer de voorgestelde koppelingen. Gebruik een URL-veld voor het logo; mediavelden worden nog niet automatisch gevuld.</p>{fields}</section>{cards}<section class="card"><label class="ai-checkbox"><input type="checkbox" name="reviewed" value="1" required> Ik heb de bedrijven en veldkoppelingen gecontroleerd.</label><div class="ai-form-footer"><p class="field-hint">{selection_hint}</p><button class="site-action" type="submit" {save_disabled}>Opslaan als concepten</button></div></section></form></section>"#,
         batch.businesses.len(),
         ctx.csrf,
         ctx.workspace_id
@@ -2075,6 +2089,7 @@ async fn save(
             id: &id,
             user_id: ctx.user.id,
             evidence: &evidence,
+            relation: content::relation_id(values.get("relation_id").map_or("", String::as_str))?,
         },
     )
     .await?;
@@ -2208,6 +2223,19 @@ mod tests {
             ]),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn taxi_import_uses_named_offices_and_excludes_ranks() {
+        let query = overpass_query("taxibedrijven", "Almere Buiten", &test_area()).unwrap();
+        assert!(query.contains(r#"["office"="taxi"]"#));
+        let data = json!({"elements":[
+            {"type":"node","id":1,"tags":{"name":"Taxi Centrale","office":"taxi"}},
+            {"type":"node","id":2,"tags":{"name":"Station","amenity":"taxi"}}
+        ]});
+        let companies = parse_overpass(&data, "taxibedrijven", "Almere Buiten", 5).unwrap();
+        assert_eq!(companies.len(), 1);
+        assert_eq!(companies[0].facts["subcategory"], "Taxibedrijven");
     }
 
     #[test]

@@ -364,6 +364,7 @@ pub(super) struct CollectionQuery {
     pub(super) limit: u8,
     pub(super) skip: u16,
     pub(super) filter: Option<CollectionFilter>,
+    pub(super) related: bool,
     pub(super) match_title: Option<String>,
     pub(super) match_field: Option<String>,
     pub(super) search_fields: Vec<String>,
@@ -378,6 +379,7 @@ impl CollectionQuery {
         let mut limit = 50;
         let mut skip = 0;
         let mut filter = None;
+        let mut related = false;
         let mut match_title = None;
         let mut match_field = None;
         let mut search_fields = Vec::new();
@@ -387,6 +389,8 @@ impl CollectionQuery {
         for option in parts {
             if option == "paginate" && !paginated {
                 paginated = true;
+            } else if option == "related" && !related {
+                related = true;
             } else if option == "sort:title" && !alphabetical {
                 alphabetical = true;
             } else if let Some(value) = option.strip_prefix("limit:") {
@@ -447,6 +451,7 @@ impl CollectionQuery {
             limit,
             skip,
             filter,
+            related,
             match_title,
             match_field,
             search_fields,
@@ -531,7 +536,7 @@ pub(super) fn referenced_collections(
 }
 
 /// Collection loops available on the themed 404 page: `404.html` plus the
-/// shared header/footer. `paginate`, `match:` and `matchfield:` need a routable
+/// shared header/footer. `paginate`, `related`, `match:` and `matchfield:` need a routable
 /// entry and page context that a 404 response does not have, so those loops
 /// stay empty.
 pub(super) fn not_found_collections(theme: &Theme) -> std::collections::BTreeSet<CollectionQuery> {
@@ -545,6 +550,7 @@ pub(super) fn not_found_collections(theme: &Theme) -> std::collections::BTreeSet
     )
     .filter(|query| {
         !query.paginated
+            && !query.related
             && query.match_title.is_none()
             && query.match_field.is_none()
             && query.search_fields.is_empty()
@@ -2163,6 +2169,12 @@ mod tests {
             CollectionQuery::parse("collection:city where:!sponsored skip:1 limit:1").unwrap();
         let matched =
             CollectionQuery::parse("collection:city matchfield:stadsdeel limit:1").unwrap();
+        assert!(
+            CollectionQuery::parse("collection:companies related paginate limit:15")
+                .unwrap()
+                .related
+        );
+        assert!(CollectionQuery::parse("collection:companies related related").is_none());
         assert_eq!(matched.match_field.as_deref(), Some("stadsdeel"));
         assert!(CollectionQuery::parse("collection:city matchfield:bad.key").is_none());
         assert!(CollectionQuery::parse("collection:city matchfield:a matchfield:b").is_none());
