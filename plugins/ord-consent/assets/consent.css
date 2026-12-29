@@ -4,21 +4,27 @@
 }
 
 #ordc-banner {
+  --ordc-background: #fff;
+  --ordc-text: #1f2933;
   box-sizing: border-box;
   position: fixed;
-  left: 50%;
-  bottom: 24px;
-  transform: translateX(-50%);
+  inset: 0;
+  margin: auto;
   width: min(560px, calc(100% - 32px));
   max-height: calc(100dvh - 48px);
   overflow-y: auto;
-  background: #fff;
-  color: #1f2933;
+  background: var(--ordc-background);
+  color: var(--ordc-text);
+  border: 0;
   border-radius: 14px;
   box-shadow: 0 12px 40px rgba(0, 0, 0, .25);
   font: 15px/1.55 system-ui, -apple-system, sans-serif;
   z-index: 99999;
   padding: 10px 22px 20px;
+}
+
+#ordc-banner::backdrop {
+  background: color-mix(in srgb, var(--ordc-backdrop, #0f172a) 60%, transparent);
 }
 
 #ordc-banner [hidden],
@@ -40,13 +46,13 @@
   border-radius: 9px;
   font: 600 14px system-ui;
   cursor: pointer;
-  color: #1f2933;
+  color: var(--ordc-text);
 }
 
 .ordc-tab[aria-selected=true] {
   background: var(--ordc-accent);
-  color: #fff;
-  box-shadow: 0 0 0 3px #fff, 0 0 0 5px var(--ordc-accent);
+  color: var(--ordc-button-text, #fff);
+  box-shadow: 0 0 0 3px var(--ordc-background), 0 0 0 5px var(--ordc-accent);
 }
 
 .ordc-panel h2 {
@@ -56,7 +62,7 @@
 
 .ordc-panel p {
   margin: 0 0 16px;
-  color: #3f4a56;
+  color: var(--ordc-text);
 }
 
 .ordc-opts {
@@ -74,9 +80,10 @@
   font-size: 14px;
 }
 
-.ordc-opt small {
-  display: block;
-  font-weight: 500;
+.ordc-opt-all {
+  padding-bottom: 16px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid color-mix(in srgb, var(--ordc-text) 15%, transparent);
 }
 
 .ordc-sw {
@@ -118,6 +125,19 @@
   background: var(--ordc-accent);
 }
 
+.ordc-sw input:indeterminate + i {
+  background: var(--ordc-accent);
+}
+
+.ordc-sw input:indeterminate + i::before {
+  transform: translateX(10px);
+}
+
+.ordc-sw input:focus-visible + i {
+  outline: 2px solid var(--ordc-text);
+  outline-offset: 3px;
+}
+
 .ordc-sw input:checked + i::before {
   transform: translateX(20px);
 }
@@ -135,7 +155,7 @@
 .ordc-actions {
   display: flex;
   gap: 10px;
-  border-top: 1px solid #eceff1;
+  border-top: 1px solid color-mix(in srgb, var(--ordc-text) 15%, transparent);
   margin-top: 14px;
   padding-top: 16px;
 }
@@ -150,13 +170,13 @@
 }
 
 .ordc-save {
-  background: #fff;
+  background: var(--ordc-background);
   color: var(--ordc-accent);
 }
 
 .ordc-all {
   background: var(--ordc-accent);
-  color: #fff;
+  color: var(--ordc-button-text, #fff);
 }
 
 #ordc-reopen {
@@ -166,7 +186,7 @@
   z-index: 99998;
   border: 0;
   background: var(--ordc-accent);
-  color: #fff;
+  color: var(--ordc-button-text, #fff);
   font: 600 13px system-ui;
   padding: 9px 16px;
   border-radius: 99px;

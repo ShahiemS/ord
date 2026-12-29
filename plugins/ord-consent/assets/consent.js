@@ -5,10 +5,20 @@
   if (!banner) return;
   var cfg = JSON.parse(banner.getAttribute('data-ordc-config'));
   var reopen = document.getElementById('ordc-reopen');
+  var analytics = document.getElementById('ordc-analytics');
+  var marketing = document.getElementById('ordc-marketing');
+  var toggleAll = document.getElementById('ordc-toggle-all');
 
   // Individual CSSOM properties work under style-src 'self'; inline styles do not.
   banner.style.setProperty('--ordc-accent', cfg.accent);
-  if (reopen) reopen.style.setProperty('--ordc-accent', cfg.accent);
+  banner.style.setProperty('--ordc-background', cfg.background);
+  banner.style.setProperty('--ordc-text', cfg.text);
+  banner.style.setProperty('--ordc-button-text', cfg.buttonText);
+  banner.style.setProperty('--ordc-backdrop', cfg.backdrop);
+  if (reopen) {
+    reopen.style.setProperty('--ordc-accent', cfg.accent);
+    reopen.style.setProperty('--ordc-button-text', cfg.buttonText);
+  }
 
   function get(name) {
     var parts = document.cookie.split(';');
@@ -41,12 +51,20 @@
     }));
   }
 
+  function syncToggleAll() {
+    toggleAll.checked = analytics.checked && marketing.checked;
+    toggleAll.indeterminate = analytics.checked !== marketing.checked;
+  }
+
   function show() {
+    syncToggleAll();
     banner.hidden = false;
+    if (!banner.open) banner.showModal();
     if (reopen) reopen.hidden = true;
   }
 
   function hide() {
+    if (banner.open) banner.close();
     banner.hidden = true;
     if (reopen) reopen.hidden = false;
   }
@@ -74,9 +92,19 @@
     });
   });
 
+  banner.addEventListener('cancel', function (event) {
+    event.preventDefault();
+    hide();
+  });
+  toggleAll.addEventListener('change', function () {
+    analytics.checked = toggleAll.checked;
+    marketing.checked = toggleAll.checked;
+    syncToggleAll();
+  });
+  analytics.addEventListener('change', syncToggleAll);
+  marketing.addEventListener('change', syncToggleAll);
   document.getElementById('ordc-save').addEventListener('click', function () {
-    save(document.getElementById('ordc-analytics').checked,
-      document.getElementById('ordc-marketing').checked);
+    save(analytics.checked, marketing.checked);
   });
   document.getElementById('ordc-all').addEventListener('click', function () {
     save(true, true);
@@ -84,8 +112,8 @@
   window.ordConsent = {
     open: function () {
       var choice = state();
-      document.getElementById('ordc-analytics').checked = choice.a;
-      document.getElementById('ordc-marketing').checked = choice.m;
+      analytics.checked = choice.a;
+      marketing.checked = choice.m;
       show();
     },
     state: state,

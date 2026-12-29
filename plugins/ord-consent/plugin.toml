@@ -2,7 +2,7 @@
 id = "ord-consent"
 name = "Ord Consent"
 description = "Cookie consent banner with functional, analytics and marketing categories."
-version = "1.0.2"
+version = "1.0.3"
 author = "Ord"
 min_ord_version = "0.1.0"
 ord_version = ">=0.1.4, <0.2.0"
@@ -77,8 +77,40 @@ label = "Accent color"
 kind = "text"
 section = "Banner"
 group = "Appearance"
-group_hint = "Color used for toggles, tabs, buttons and links."
+group_hint = "Colors for the centered cookie dialog and its backdrop. Leave empty to use the defaults."
 hint = "Hex color, e.g. #17a398."
+
+[[settings.fields]]
+key = "background_color"
+label = "Banner background color"
+kind = "text"
+section = "Banner"
+group = "Appearance"
+hint = "Hex color, e.g. #ffffff. Defaults to white."
+
+[[settings.fields]]
+key = "text_color"
+label = "Text color"
+kind = "text"
+section = "Banner"
+group = "Appearance"
+hint = "Hex color, e.g. #1f2933."
+
+[[settings.fields]]
+key = "button_text_color"
+label = "Button text color"
+kind = "text"
+section = "Banner"
+group = "Appearance"
+hint = "Text on accent-colored buttons and tabs. Defaults to #ffffff."
+
+[[settings.fields]]
+key = "backdrop_color"
+label = "Backdrop color"
+kind = "text"
+section = "Banner"
+group = "Appearance"
+hint = "Hex color behind the dialog, shown at 60% opacity. Defaults to #0f172a."
 
 [[settings.fields]]
 key = "analytics_cookie"
