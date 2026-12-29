@@ -2,7 +2,7 @@
 id = "ord-consent"
 name = "Ord Consent"
 description = "Cookie consent banner with functional, analytics and marketing categories."
-version = "1.0.3"
+version = "1.0.5"
 author = "Ord"
 min_ord_version = "0.1.0"
 ord_version = ">=0.1.4, <0.2.0"
@@ -37,7 +37,7 @@ label = "Intro text"
 kind = "long_text"
 section = "Banner"
 group = "Banner"
-hint = "Shown under the title on the Cookies tab."
+hint = "Shown on the Preferences tab."
 
 [[settings.fields]]
 key = "uitleg_text"

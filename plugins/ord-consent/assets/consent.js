@@ -7,7 +7,6 @@
   var reopen = document.getElementById('ordc-reopen');
   var analytics = document.getElementById('ordc-analytics');
   var marketing = document.getElementById('ordc-marketing');
-  var toggleAll = document.getElementById('ordc-toggle-all');
 
   // Individual CSSOM properties work under style-src 'self'; inline styles do not.
   banner.style.setProperty('--ordc-accent', cfg.accent);
@@ -51,13 +50,7 @@
     }));
   }
 
-  function syncToggleAll() {
-    toggleAll.checked = analytics.checked && marketing.checked;
-    toggleAll.indeterminate = analytics.checked !== marketing.checked;
-  }
-
   function show() {
-    syncToggleAll();
     banner.hidden = false;
     if (!banner.open) banner.showModal();
     if (reopen) reopen.hidden = true;
@@ -82,27 +75,34 @@
     ['ordc-t-uitleg', 'ordc-p-uitleg'],
     ['ordc-t-over', 'ordc-p-over'],
   ];
-  tabs.forEach(function (tab) {
-    document.getElementById(tab[0]).addEventListener('click', function () {
-      tabs.forEach(function (other) {
-        var selected = other[0] === tab[0];
-        document.getElementById(other[0]).setAttribute('aria-selected', selected);
-        document.getElementById(other[1]).hidden = !selected;
-      });
+  function selectTab(index, focus) {
+    tabs.forEach(function (tab, current) {
+      var selected = current === index;
+      var button = document.getElementById(tab[0]);
+      button.setAttribute('aria-selected', selected);
+      button.tabIndex = selected ? 0 : -1;
+      document.getElementById(tab[1]).hidden = !selected;
+      if (selected && focus) button.focus();
+    });
+  }
+  tabs.forEach(function (tab, index) {
+    var button = document.getElementById(tab[0]);
+    button.addEventListener('click', function () { selectTab(index, false); });
+    button.addEventListener('keydown', function (event) {
+      var next = index;
+      if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
+      else if (event.key === 'ArrowLeft') next = (index + tabs.length - 1) % tabs.length;
+      else if (event.key === 'Home') next = 0;
+      else if (event.key === 'End') next = tabs.length - 1;
+      else return;
+      event.preventDefault();
+      selectTab(next, true);
     });
   });
 
   banner.addEventListener('cancel', function (event) {
     event.preventDefault();
-    hide();
   });
-  toggleAll.addEventListener('change', function () {
-    analytics.checked = toggleAll.checked;
-    marketing.checked = toggleAll.checked;
-    syncToggleAll();
-  });
-  analytics.addEventListener('change', syncToggleAll);
-  marketing.addEventListener('change', syncToggleAll);
   document.getElementById('ordc-save').addEventListener('click', function () {
     save(analytics.checked, marketing.checked);
   });
@@ -111,9 +111,11 @@
   });
   window.ordConsent = {
     open: function () {
-      var choice = state();
+      // Preselection is only a UI default, never stored consent.
+      var choice = get('ord_consent') === '1' ? state() : { a: true, m: true };
       analytics.checked = choice.a;
       marketing.checked = choice.m;
+      selectTab(0, false);
       show();
     },
     state: state,

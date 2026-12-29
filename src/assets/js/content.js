@@ -1222,12 +1222,14 @@
     const count = entryBulk.querySelector('[data-entry-bulk-count]');
     const boxes = () => [...form.querySelectorAll('[data-entry-check]')];
     const update = () => {
-      const checked = boxes().filter((box) => box.checked);
+      const entries = boxes();
+      const checked = entries.filter((box) => box.checked);
       buttons.forEach((button) => {
         button.disabled = !checked.length;
       });
       count.textContent = checked.length ? `${checked.length} selected` : '';
-      all.checked = checked.length > 0 && checked.length === boxes().length;
+      all.checked = checked.length > 0 && checked.length === entries.length;
+      all.indeterminate = checked.length > 0 && checked.length < entries.length;
     };
     all.addEventListener('change', () => {
       boxes().forEach((box) => {
@@ -1238,6 +1240,7 @@
     form.addEventListener('change', (event) => {
       if (event.target.matches('[data-entry-check]')) update();
     });
+    window.addEventListener('pageshow', update);
     update();
   }
 })();
