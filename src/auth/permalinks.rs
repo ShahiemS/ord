@@ -285,6 +285,7 @@ async fn themed_not_found(
             "",
             "",
             &HashMap::new(),
+            None,
             CollectionSelect::Entries,
         );
         query
@@ -844,6 +845,17 @@ fn requested_page(uri: &Uri) -> Result<u32, ()> {
     Ok(page.unwrap_or(1))
 }
 
+// `?sort=az|za` reorders the page's single paginated collection loop by title.
+fn requested_sort(uri: &Uri) -> Option<&'static str> {
+    url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+        .find(|(key, _)| key == "sort")
+        .and_then(|(_, value)| match value.as_ref() {
+            "az" => Some("az"),
+            "za" => Some("za"),
+            _ => None,
+        })
+}
+
 fn page_url(uri: &Uri, page: u64) -> String {
     let mut query = url::form_urlencoded::Serializer::new(String::new());
     for (key, value) in url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes()) {
@@ -928,6 +940,7 @@ fn collection_query<'a>(
     title: &'a str,
     search: &'a str,
     fields: &HashMap<String, String>,
+    sort: Option<&'static str>,
     select: CollectionSelect,
 ) -> QueryBuilder<'a, MySql> {
     let columns = match select {
@@ -995,6 +1008,13 @@ fn collection_query<'a>(
     if matches!(select, CollectionSelect::Count) {
         return query;
     }
+    // Only the page's paginated results loop follows the ?sort= request param;
+    // other loops (header dropdowns, sidebars) keep their template order.
+    let order_by = match (collection.paginated, sort) {
+        (true, Some("az")) => "e.title ASC, e.id ASC",
+        (true, Some("za")) => "e.title DESC, e.id DESC",
+        _ => collection.order_by(),
+    };
     if !collection.search_fields.is_empty() {
         query
             .push(" ORDER BY e.title = ")
@@ -1002,9 +1022,9 @@ fn collection_query<'a>(
             .push(" DESC, e.title LIKE ")
             .push_bind(search_pattern(search))
             .push(" ESCAPE '!' DESC, ")
-            .push(collection.order_by());
+            .push(order_by);
     } else {
-        query.push(" ORDER BY ").push(collection.order_by());
+        query.push(" ORDER BY ").push(order_by);
     }
     query
 }
@@ -1027,6 +1047,7 @@ async fn search_suggestions(
         title,
         search,
         fields,
+        None,
         CollectionSelect::Suggestions,
     );
     query
@@ -1154,6 +1175,7 @@ async fn public_entry(
     if let Some(title) = plugin_payload.get("title").and_then(|t| t.as_str()) {
         title_raw = title.to_owned();
     }
+    let sort = requested_sort(uri);
     let fields = match sqlx::query(&crate::db::sql(
         "SELECT label, field_key, kind FROM content_fields WHERE content_type_id = ? ORDER BY id",
     ))
@@ -1207,6 +1229,7 @@ async fn public_entry(
         let collections = super::themes::referenced_collections(
             theme,
             row.get::<Option<&str>, _>("collection_slug"),
+            row.get::<&str, _>("slug"),
             &super::themes::used_block_types(&values),
         );
         let collections: Vec<_> = collections
@@ -1256,6 +1279,7 @@ async fn public_entry(
                     &title_raw,
                     &search,
                     &values,
+                    sort,
                     CollectionSelect::Count,
                 )
                 .build_query_scalar::<i64>()
@@ -1282,6 +1306,7 @@ async fn public_entry(
                 &title_raw,
                 &search,
                 &values,
+                sort,
                 CollectionSelect::Entries,
             );
             query
@@ -1449,6 +1474,10 @@ async fn public_entry(
             ),
         ]);
         vars.extend(pagination);
+        vars.extend([
+            ("sort_az".into(), (sort == Some("az")).to_string()),
+            ("sort_za".into(), (sort == Some("za")).to_string()),
+        ]);
         let plugin_vars = super::plugins::template_vars(
             pool,
             workspace_id,
@@ -1463,6 +1492,7 @@ async fn public_entry(
         super::themes::render_entry(
             &theme,
             row.get::<Option<&str>, _>("collection_slug"),
+            row.get::<&str, _>("slug"),
             &vars,
             &body,
             &values,
@@ -1592,6 +1622,22 @@ mod tests {
         assert!(parse("/?q=a&q=b").is_err());
         assert!(parse(&format!("/?q={}", "x".repeat(121))).is_err());
         assert!(parse(&format!("/?q={}", "a+".repeat(13))).is_err());
+    }
+
+    #[test]
+    fn requested_sort_only_accepts_az_and_za() {
+        for (url, expected) in [
+            ("/bedrijven", None),
+            ("/bedrijven?sort=az", Some("az")),
+            ("/bedrijven?sort=za", Some("za")),
+            ("/bedrijven?sort=name", None),
+            ("/bedrijven?sort=", None),
+            ("/bedrijven?sort=ASC", None),
+            ("/bedrijven?page=2&sort=za", Some("za")),
+            ("/bedrijven?sort=az&sort=za", Some("az")),
+        ] {
+            assert_eq!(requested_sort(&url.parse().unwrap()), expected, "{url}");
+        }
     }
 
     #[test]

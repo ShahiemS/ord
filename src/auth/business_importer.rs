@@ -2692,6 +2692,7 @@ mod tests {
             themes::render_entry(
                 &theme,
                 Some("companies"),
+                "preview",
                 &Values::from([("title".into(), "Bakkerij Voorbeeld".into())]),
                 "",
                 data,

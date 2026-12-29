@@ -463,9 +463,18 @@ impl CollectionQuery {
     }
 }
 
-fn entry_template<'a>(theme: &'a Theme, collection_slug: Option<&str>) -> &'a str {
+fn entry_template<'a>(
+    theme: &'a Theme,
+    collection_slug: Option<&str>,
+    entry_slug: &str,
+) -> &'a str {
     collection_slug
-        .and_then(|slug| theme.posts.get(slug))
+        .and_then(|collection| {
+            theme
+                .posts
+                .get(&format!("{collection}-{entry_slug}"))
+                .or_else(|| theme.posts.get(collection))
+        })
         .unwrap_or(&theme.post)
 }
 
@@ -501,11 +510,12 @@ pub(super) fn used_block_types(values: &Values) -> std::collections::HashSet<Str
 pub(super) fn referenced_collections(
     theme: &Theme,
     collection_slug: Option<&str>,
+    entry_slug: &str,
     block_types: &std::collections::HashSet<String>,
 ) -> std::collections::BTreeSet<CollectionQuery> {
     template_collections(
         [
-            entry_template(theme, collection_slug),
+            entry_template(theme, collection_slug, entry_slug),
             &theme.header,
             &theme.footer,
             &theme.page,
@@ -1013,6 +1023,7 @@ pub(super) fn render_not_found(
 pub(super) fn render_entry(
     theme: &Theme,
     collection_slug: Option<&str>,
+    entry_slug: &str,
     vars: &Values,
     content: &str,
     fields: &Values,
@@ -1023,7 +1034,7 @@ pub(super) fn render_entry(
     site_html: &std::collections::HashSet<String>,
     plugins: &Values,
 ) -> String {
-    let post = entry_template(theme, collection_slug);
+    let post = entry_template(theme, collection_slug, entry_slug);
     let mut post_vars = vars.clone();
     post_vars.insert("content".into(), content.to_owned());
     let article = fill(
@@ -1375,7 +1386,7 @@ async fn show(
     let body = format!(
         r#"<section class="dashboard menu-overview">
 <div class="menu-overview-heading"><div><p class="eyebrow">THEME</p><h1>{name}{badge}</h1><p class="menu-overview-description"><code>{path}</code></p></div><div class="menu-overview-actions"><a class="collection-secondary-action" href="/ord-manage/customizer">Customizer</a>{activate}</div></div>{notice}
-<div class="menu-overview-layout"><div class="menu-editor-main"><section class="card"><h2>Files</h2><ul class="content-fields">{files}</ul><p class="field-hint mt-4">Edit these files on disk to change the theme. Use <code>post-collection-slug.html</code> to give one collection its own entry template; <code>post.html</code> remains the fallback. Use <code>block-text.html</code>, <code>block-heading.html</code>, <code>block-image.html</code>, <code>block-quote.html</code>, <code>block-button.html</code>, or <code>block-divider.html</code> to style each Content blocks type; their values fill <code>{{{{type}}}}</code>, <code>{{{{text}}}}</code>, <code>{{{{html}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{alt}}}}</code>, <code>{{{{caption}}}}</code>, <code>{{{{cite}}}}</code>, <code>{{{{label}}}}</code>, and <code>{{{{level}}}}</code>. A field's custom block types render with <code>blocks/&lt;your-slug&gt;.html</code> (or the flat <code>block-&lt;slug&gt;.html</code>); its fields fill <code>{{{{key}}}}</code> tokens (<code>{{{{key:raw}}}}</code> renders a value unescaped, for sanitized rich text) and repeater fields loop with <code>{{{{#each key}}}}…{{{{/each}}}}</code>. Templates support <code>{{{{title}}}}</code>, <code>{{{{site_title}}}}</code>, <code>{{{{content}}}}</code>, <code>{{{{header}}}}</code>, <code>{{{{footer}}}}</code>, <code>{{{{stylesheet}}}}</code>, <code>{{{{language}}}}</code>, <code>{{{{slug}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{domain}}}}</code>, <code>{{{{robots}}}}</code>, <code>{{{{date}}}}</code> (the entry's creation date in the site's date format), and <code>{{{{field:key}}}}</code>. Render menus with <code>{{{{menu:slug}}}}</code>, loop sibling published entries with <code>{{{{#each entries}}}}…{{{{/each}}}}</code>, or a collection with <code>{{{{#each collection:slug}}}}…{{{{/each}}}}</code>. Add <code>sort:title</code>, <code>limit:3</code>, <code>skip:N</code>, or <code>where:key</code> inside the opening tag to sort, shorten, offset, or only list entries whose <code>key</code> field has a value (a checked checkbox counts; empty, <code>false</code>, and <code>0</code> do not). Use <code>where:!key</code> for the opposite — only entries where <code>key</code> is empty or unchecked. Show markup only when a field or value is truthy with <code>{{{{#if key}}}}…{{{{/if}}}}</code>, with an optional <code>{{{{else}}}}…{{{{/if}}}}</code> branch — for example a sponsored or external-URL card variant. Rich text fields render their saved HTML through <code>{{{{field:key}}}}</code>. Site values from the <a href="/ord-manage/customizer">Customizer</a> render with <code>{{{{site:key}}}}</code>, such as <code>{{{{site:logo}}}}</code>.</p>{used_by}</section></div>
+<div class="menu-overview-layout"><div class="menu-editor-main"><section class="card"><h2>Files</h2><ul class="content-fields">{files}</ul><p class="field-hint mt-4">Edit these files on disk to change the theme. Use <code>post-collection-slug.html</code> to give one collection its own entry template, or <code>post-collection-slug-entry-slug.html</code> for a single entry; <code>post.html</code> remains the fallback. Use <code>block-text.html</code>, <code>block-heading.html</code>, <code>block-image.html</code>, <code>block-quote.html</code>, <code>block-button.html</code>, or <code>block-divider.html</code> to style each Content blocks type; their values fill <code>{{{{type}}}}</code>, <code>{{{{text}}}}</code>, <code>{{{{html}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{alt}}}}</code>, <code>{{{{caption}}}}</code>, <code>{{{{cite}}}}</code>, <code>{{{{label}}}}</code>, and <code>{{{{level}}}}</code>. A field's custom block types render with <code>blocks/&lt;your-slug&gt;.html</code> (or the flat <code>block-&lt;slug&gt;.html</code>); its fields fill <code>{{{{key}}}}</code> tokens (<code>{{{{key:raw}}}}</code> renders a value unescaped, for sanitized rich text) and repeater fields loop with <code>{{{{#each key}}}}…{{{{/each}}}}</code>. Templates support <code>{{{{title}}}}</code>, <code>{{{{site_title}}}}</code>, <code>{{{{content}}}}</code>, <code>{{{{header}}}}</code>, <code>{{{{footer}}}}</code>, <code>{{{{stylesheet}}}}</code>, <code>{{{{language}}}}</code>, <code>{{{{slug}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{domain}}}}</code>, <code>{{{{robots}}}}</code>, <code>{{{{date}}}}</code> (the entry's creation date in the site's date format), and <code>{{{{field:key}}}}</code>. Render menus with <code>{{{{menu:slug}}}}</code>, loop sibling published entries with <code>{{{{#each entries}}}}…{{{{/each}}}}</code>, or a collection with <code>{{{{#each collection:slug}}}}…{{{{/each}}}}</code>. Add <code>sort:title</code>, <code>limit:3</code>, <code>skip:N</code>, or <code>where:key</code> inside the opening tag to sort, shorten, offset, or only list entries whose <code>key</code> field has a value (a checked checkbox counts; empty, <code>false</code>, and <code>0</code> do not). Use <code>where:!key</code> for the opposite — only entries where <code>key</code> is empty or unchecked. Show markup only when a field or value is truthy with <code>{{{{#if key}}}}…{{{{/if}}}}</code>, with an optional <code>{{{{else}}}}…{{{{/if}}}}</code> branch — for example a sponsored or external-URL card variant. Rich text fields render their saved HTML through <code>{{{{field:key}}}}</code>. Site values from the <a href="/ord-manage/customizer">Customizer</a> render with <code>{{{{site:key}}}}</code>, such as <code>{{{{site:logo}}}}</code>.</p>{used_by}</section></div>
 <aside class="card menu-overview-theme" aria-labelledby="theme-rename-heading"><span class="menu-overview-theme-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg></span><h2 id="theme-rename-heading">Rename theme</h2><p>Shown in the theme list. Saved as the “Theme Name” header in <code>style.css</code>.</p><form method="post" action="/ord-manage/themes/{slug_escaped}/rename">{hidden}<label for="theme-name">Name</label><input id="theme-name" name="name" value="{name}" maxlength="80" required><button class="site-action mt-4" type="submit">Rename theme</button></form></aside></div></section>"#
     );
     Ok(page(&state, &headers, &ctx, "Theme", &body, StatusCode::OK).await)
@@ -1482,6 +1493,7 @@ mod tests {
         let html = render_entry(
             &theme,
             None,
+            "entry",
             &vars,
             "<p>Example content</p>",
             &Values::new(),
@@ -1525,6 +1537,7 @@ mod tests {
         let html = render_entry(
             &theme,
             None,
+            "entry",
             &vars,
             "<dl>fields</dl>",
             &fields,
@@ -1549,6 +1562,7 @@ mod tests {
             !render_entry(
                 &no_css,
                 None,
+                "entry",
                 &vars,
                 "",
                 &fields,
@@ -1600,6 +1614,7 @@ mod tests {
         let html = render_entry(
             &theme,
             None,
+            "entry",
             &Values::new(),
             "BODY",
             &Values::new(),
@@ -1641,6 +1656,7 @@ mod tests {
         let html = render_entry(
             &theme,
             None,
+            "entry",
             &Values::new(),
             "BODY",
             &Values::new(),
@@ -1723,7 +1739,7 @@ mod tests {
             not_found: None,
         };
         assert_eq!(
-            referenced_collections(&theme, None, &std::collections::HashSet::new()),
+            referenced_collections(&theme, None, "entry", &std::collections::HashSet::new()),
             std::collections::BTreeSet::from([
                 CollectionQuery::parse("collection:categories").unwrap(),
                 CollectionQuery::parse("collection:news").unwrap(),
@@ -1732,7 +1748,12 @@ mod tests {
             ])
         );
         assert_eq!(
-            referenced_collections(&theme, Some("custom"), &std::collections::HashSet::new()),
+            referenced_collections(
+                &theme,
+                Some("custom"),
+                "entry",
+                &std::collections::HashSet::new()
+            ),
             std::collections::BTreeSet::from([
                 CollectionQuery::parse("collection:categories").unwrap(),
                 CollectionQuery::parse("collection:news").unwrap(),
@@ -1747,6 +1768,7 @@ mod tests {
         let html = render_entry(
             &theme,
             None,
+            "entry",
             &Values::new(),
             "",
             &Values::new(),
@@ -1818,6 +1840,7 @@ mod tests {
             posts: HashMap::from([
                 ("companies".into(), "Company {{title}}".into()),
                 ("posts".into(), "Post {{field:intro}}".into()),
+                ("posts-aanmelden".into(), "Landing {{title}}".into()),
             ]),
             blocks: HashMap::new(),
             header: String::new(),
@@ -1827,14 +1850,16 @@ mod tests {
         };
         let vars = Values::from([("title".into(), "Example".into())]);
         let fields = Values::from([("intro".into(), "Hello".into())]);
-        for (collection, expected) in [
-            (Some("companies"), "Company Example"),
-            (Some("posts"), "Post Hello"),
-            (Some("missing"), "Default Example"),
+        for (collection, entry_slug, expected) in [
+            (Some("companies"), "entry", "Company Example"),
+            (Some("posts"), "entry", "Post Hello"),
+            (Some("posts"), "aanmelden", "Landing Example"),
+            (Some("missing"), "aanmelden", "Default Example"),
         ] {
             let html = render_entry(
                 &theme,
                 collection,
+                entry_slug,
                 &vars,
                 "",
                 &fields,
@@ -2039,14 +2064,14 @@ mod tests {
             not_found: None,
         };
         assert_eq!(
-            referenced_collections(&theme, None, &std::collections::HashSet::new()),
+            referenced_collections(&theme, None, "entry", &std::collections::HashSet::new()),
             std::collections::BTreeSet::from([CollectionQuery::parse(
                 "collection:city paginate limit:15"
             )
             .unwrap()])
         );
         let used = std::collections::HashSet::from(["list".to_owned(), "cta".to_owned()]);
-        let collections = referenced_collections(&theme, None, &used);
+        let collections = referenced_collections(&theme, None, "entry", &used);
         assert!(
             collections.contains(
                 &CollectionQuery::parse("collection:companies paginate limit:15").unwrap()

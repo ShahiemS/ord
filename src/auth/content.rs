@@ -1850,7 +1850,8 @@ fn validate_entry(
         return Err("This slug is reserved for system routes. Choose a different slug.".into());
     }
     if values.keys().any(|key| {
-        !["csrf", "workspace_id", "title", "status", "slug"].contains(&key.as_str())
+        !["csrf", "workspace_id", "title", "status", "slug", "hidden"]
+            .contains(&key.as_str())
             && !definitions
                 .iter()
                 .any(|field| *key == format!("f_{}", field.key))

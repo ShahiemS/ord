@@ -21,15 +21,15 @@
       {{#each collection:companies search:title,categorie,stadsdeel,adres,beschrijving sort:title paginate limit:15}}
       <a href="{{url}}" class="group flex flex-col gap-4 rounded-lg border border-line p-4 transition hover:border-teal hover:shadow-sm sm:flex-row sm:items-center sm:p-5">
         <div class="relative flex h-44 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-mint/35 sm:h-36 sm:w-48">
-          {{#if afbeelding}}<img src="{{field:afbeelding}}" class="absolute inset-0 size-full object-cover" loading="lazy" decoding="async" alt="">{{else}}<img src="/themes/almeredirect/assets/icons/Store01Icon.svg" class="size-10" alt="">{{/if}}
+          {{#if afbeelding}}<img src="{{field:afbeelding}}" class="absolute inset-0 size-full object-cover" loading="lazy" decoding="async" alt="">{{else}}<img src="/themes/almeredirect/assets/mark.svg" class="size-16" alt="" aria-hidden="true">{{/if}}
         </div>
         <div class="min-w-0 flex-1">
           <h3 class="card-title group-hover:text-teal">{{title}}</h3>
-          {{#if stadsdeel}}<p class="mt-1 flex items-center gap-1.5 text-sm text-muted"><img src="/themes/almeredirect/assets/icons/Location01Icon.svg" class="icon size-4" alt=""> {{field:stadsdeel}}</p>{{/if}}
+          {{#if stadsdeel}}<p class="mt-1 flex items-center gap-1.5 text-sm text-muted"><img src="/themes/almeredirect/assets/icons/Location01Icon.svg" class="icon size-4" alt=""> {{field:stadsdeel}}{{#if adres}} · {{field:adres}}{{/if}}</p>{{/if}}
           {{#if beschrijving}}<p class="ad-search-description mt-2 text-[15px] leading-relaxed text-body">{{field:beschrijving}}</p>{{/if}}
           {{#if categorie}}<div class="mt-3 flex flex-wrap"><span class="rounded-full bg-mint px-3 py-1 text-[13px] font-bold text-petrol">{{field:categorie}}</span></div>{{/if}}
         </div>
-        <span class="text-link shrink-0">Bekijk bedrijf <img src="/themes/almeredirect/assets/icons/ArrowRight02Icon.svg" class="icon" alt=""></span>
+        <span class="btn-outline shrink-0">Bekijk bedrijf</span>
       </a>
       {{/each}}
     </div>
