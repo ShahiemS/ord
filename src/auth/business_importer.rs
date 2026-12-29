@@ -74,6 +74,10 @@ const CATEGORIES: &[(&str, &str, &str, &str)] = &[
         "office=taxi",
     ),
 ];
+// A colon cannot occur in a collection field key. Keep the empty value for
+// the explicit "do not save" choice, even when no postcode field exists.
+const POSTCODE_IN_ADDRESS: &str = ":address";
+const ADDRESS_ALIASES: &str = "adres|address";
 const FIELDS: &[(&str, &str, &str)] = &[
     (
         "name",
@@ -88,7 +92,7 @@ const FIELDS: &[(&str, &str, &str)] = &[
     ("subcategory", "Subcategorie", "subcategorie|subcategory"),
     ("street", "Straat", "straat|straatnaam|street"),
     ("house_number", "Huisnummer", "huisnummer|housenumber"),
-    ("address", "Adres", "adres|address"),
+    ("address", "Adres", ADDRESS_ALIASES),
     ("postcode", "Postcode", "postcode|postalcode"),
     ("city", "Plaats", "plaats|city|woonplaats"),
     ("district", "Stadsdeel", "stadsdeel|district"),
@@ -1320,6 +1324,28 @@ fn canonical_site(raw: &str) -> Option<String> {
     ))
 }
 
+fn dutch_postcode(raw: &str) -> Option<String> {
+    let code = raw.split_whitespace().collect::<String>();
+    let bytes = code.as_bytes();
+    if bytes.len() != 6
+        || bytes[0] == b'0'
+        || !bytes[..4].iter().all(u8::is_ascii_digit)
+        || !bytes[4..].iter().all(u8::is_ascii_alphabetic)
+    {
+        return None;
+    }
+    Some(format!("{} {}", &code[..4], code[4..].to_ascii_uppercase()))
+}
+
+fn street_address(address: &str) -> &str {
+    // Older entries may have just the street and number. Keep the duplicate
+    // check stable when a single address field now includes the postcode.
+    match address.rsplit_once(',') {
+        Some((street, suffix)) if dutch_postcode(suffix).is_some() => street.trim_end(),
+        _ => address,
+    }
+}
+
 fn same_business(left: &Business, right: &Business) -> bool {
     if (!left.source_id.is_empty() && left.source_id == right.source_id)
         || (!left.name.is_empty() && normalize(&left.name) == normalize(&right.name))
@@ -1333,7 +1359,9 @@ fn same_business(left: &Business, right: &Business) -> bool {
         ) {
             normalize(&format!("{street} {number}"))
         } else {
-            normalize(business.facts.get("address").map_or("", String::as_str))
+            normalize(street_address(
+                business.facts.get("address").map_or("", String::as_str),
+            ))
         }
     };
     let left_address = address(left);
@@ -1363,7 +1391,7 @@ fn compatible_field(key: &str, field: &Value) -> bool {
     match field["kind"].as_str() {
         Some("text" | "long_text" | "rich_text") => true,
         Some("blocks") => key == "description",
-        Some("url" | "number") => !ai_field(key),
+        Some("url" | "number") => !ai_field(key) && !matches!(key, "postcode" | "address"),
         _ => false,
     }
 }
@@ -1720,6 +1748,7 @@ async fn load_batch(
 }
 
 fn mapping_fields(schema: &Value, show_ai: bool) -> String {
+    let mut address = String::new();
     let mut visible = String::new();
     let mut details = String::new();
     for &(key, label, aliases) in FIELDS {
@@ -1746,12 +1775,22 @@ fn mapping_fields(schema: &Value, show_ai: bool) -> String {
                 )
             })
             .collect::<String>();
-        let group = if show_ai && ai_field(key) {
+        let combined = if key == "postcode" {
+            let default =
+                selected.is_none() && auto_field(schema, "address", ADDRESS_ALIASES).is_some();
+            let attr = if default { " selected" } else { "" };
+            format!(r#"<option value="{POSTCODE_IN_ADDRESS}"{attr}>Toevoegen aan Adres</option>"#)
+        } else {
+            String::new()
+        };
+        let group = if matches!(key, "address" | "postcode") {
+            &mut address
+        } else if show_ai && ai_field(key) {
             &mut visible
         } else {
             &mut details
         };
-        group.push_str(&format!("<div><label for=\"map-{key}\">{label}</label><select id=\"map-{key}\" name=\"map_{key}\"><option value=\"\">Niet opslaan in collectieveld</option>{options}</select></div>"));
+        group.push_str(&format!("<div><label for=\"map-{key}\">{label}</label><select id=\"map-{key}\" name=\"map_{key}\"><option value=\"\">Niet opslaan in collectieveld</option>{combined}{options}</select></div>"));
     }
     if !visible.is_empty() {
         visible = format!(
@@ -1759,12 +1798,15 @@ fn mapping_fields(schema: &Value, show_ai: bool) -> String {
         );
     }
     format!(
-        r#"{visible}<details><summary>Koppelingen bekijken en aanpassen</summary><div class="import-mapping">{details}</div></details>"#
+        r#"<div class="import-mapping">{address}</div><p class="field-hint">Kies een apart tekstveld voor Postcode of voeg de postcode toe aan het adres. Ontbrekende postcodes blijven leeg.</p>{visible}<details><summary>Koppelingen bekijken en aanpassen</summary><div class="import-mapping">{details}</div></details>"#
     )
 }
 
 fn mapped_value(business: &Business, key: &str, kind: &str) -> String {
     let value = business.facts.get(key).map_or("", String::as_str);
+    if key == "postcode" {
+        return dutch_postcode(value).unwrap_or_else(|| value.to_owned());
+    }
     if value.is_empty() || !ai_field(key) {
         return value.to_owned();
     }
@@ -1853,9 +1895,12 @@ fn mapped_entries(
 ) -> Result<(Vec<Values>, Vec<Value>), &'static str> {
     let mut mapping = Vec::new();
     let mut targets = HashSet::new();
+    let combine = values
+        .get("map_postcode")
+        .is_some_and(|target| target == POSTCODE_IN_ADDRESS);
     for (key, _, _) in FIELDS {
         let target = values.get(&format!("map_{key}")).map_or("", String::as_str);
-        if target.is_empty() {
+        if target.is_empty() || (*key == "postcode" && combine) {
             continue;
         }
         let kind = schema["fields"].as_array().into_iter().flatten()
@@ -1866,6 +1911,11 @@ fn mapped_entries(
             return Err("Koppel ieder collectieveld aan maximaal één brongegeven.");
         }
         mapping.push((*key, target, kind));
+    }
+    if combine && !mapping.iter().any(|(key, _, _)| *key == "address") {
+        return Err(
+            "Koppel Adres aan een tekstveld om de postcode toe te voegen, of kies een apart postcodeveld.",
+        );
     }
     let mut entries = Vec::new();
     let mut evidence = Vec::new();
@@ -1881,11 +1931,23 @@ fn mapped_entries(
             ("status".into(), "draft".into()),
         ]);
         for &(key, target, kind) in &mapping {
-            let value = if key == "logo" && !values.contains_key(&format!("use_logo_{index}")) {
+            let mut value = if key == "logo" && !values.contains_key(&format!("use_logo_{index}")) {
                 String::new()
             } else {
                 mapped_value(business, key, kind)
             };
+            if key == "address"
+                && combine
+                && !value.trim().is_empty()
+                && let Some(code) = business
+                    .facts
+                    .get("postcode")
+                    .and_then(|raw| dutch_postcode(raw))
+                && street_address(&value) == value
+            {
+                value.push_str(", ");
+                value.push_str(&code);
+            }
             entry.insert(format!("f_{target}"), value);
         }
         entries.push(entry);
@@ -2659,6 +2721,128 @@ mod tests {
         assert_eq!(mapped_value(item, "description", "long_text"), full);
     }
 
+    fn default_form(schema: &Value, show_ai: bool) -> Values {
+        let doc = Document::parse_fragment(&mapping_fields(schema, show_ai));
+        let mut form = Values::from([("selected_0".into(), "1".into())]);
+        for select in doc.select(&Selector::parse("select").unwrap()) {
+            if let Some(selected) = select
+                .select(&Selector::parse("option[selected]").unwrap())
+                .next()
+            {
+                form.insert(
+                    select.attr("name").unwrap().into(),
+                    selected.attr("value").unwrap().into(),
+                );
+            }
+        }
+        form
+    }
+
+    #[tokio::test]
+    async fn postcode_flows_from_pdok_to_the_contact_card_and_maps() {
+        use crate::auth::themes;
+        let mut item = business();
+        item.facts.remove("postcode");
+        let response = json!({"response":{"docs":[{"type":"adres","woonplaatsnaam":"Almere",
+            "straatnaam":"Voorbeeldstraat","huis_nlt":"12A","postcode":"1333AA"}]}});
+        assert!(apply_pdok(&mut item, &response, PDOK));
+        item.facts
+            .insert("address".into(), "Voorbeeldstraat 12A".into());
+        item.facts.insert("city".into(), "Almere".into());
+        let mut batch = Batch {
+            with_ai: false,
+            businesses: vec![item],
+            category: "bakkerijen".into(),
+            district: "Almere Buiten".into(),
+            notes: vec![],
+            state: "ready".into(),
+        };
+        let pool = sqlx::mysql::MySqlPoolOptions::new()
+            .connect_lazy("mysql://unused:unused@127.0.0.1:1/unused")
+            .unwrap();
+        let theme = themes::resolved_theme(&pool, 1, Some("almeredirect".into()))
+            .await
+            .unwrap();
+        for postcode in [None, Some("postcode"), Some("postal_code")] {
+            let mut schema = json!({"fields":[
+                {"key":"adres","label":"Adres","kind":"text"},
+                {"key":"plaats","label":"Plaats","kind":"text"}]});
+            if let Some(key) = postcode {
+                schema["fields"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"key":key,"label":"Postcode","kind":"text"}));
+            }
+            let form = default_form(&schema, false);
+            assert_eq!(
+                form["map_postcode"],
+                postcode.unwrap_or(POSTCODE_IN_ADDRESS)
+            );
+            let (drafts, evidence) = mapped_entries(&batch, &form, &schema).unwrap();
+            assert_eq!(evidence[0]["facts"]["postcode"], "1333AA");
+            let fields: Values = drafts[0]
+                .iter()
+                .filter_map(|(k, v)| k.strip_prefix("f_").map(|key| (key.to_owned(), v.clone())))
+                .collect();
+            if let Some(key) = postcode {
+                assert_eq!(fields[key], "1333 AA");
+                assert_eq!(fields["adres"], "Voorbeeldstraat 12A");
+            } else {
+                assert_eq!(fields["adres"], "Voorbeeldstraat 12A, 1333 AA");
+            }
+            let page = themes::render_entry(
+                &theme,
+                Some("companies"),
+                "preview",
+                &Values::new(),
+                "",
+                &fields,
+                &HashSet::new(),
+                &[],
+                &Values::new(),
+                &Values::new(),
+                &HashSet::new(),
+                &Values::new(),
+            );
+            let full = "Voorbeeldstraat 12A, 1333 AA Almere";
+            assert_eq!(page.matches(full).count(), 3);
+            assert!(page.contains(&format!("https://maps.google.com/?q={full}")));
+            assert!(!page.contains("{{"));
+        }
+        let schema = json!({"fields":[{"key":"adres","label":"Adres","kind":"text"},{"key":"postcode","label":"Postcode","kind":"number"}]});
+        let mut form = default_form(&schema, false);
+        assert_eq!(form["map_postcode"], POSTCODE_IN_ADDRESS);
+        form.insert("map_postcode".into(), String::new());
+        assert_eq!(
+            mapped_entries(&batch, &form, &schema).unwrap().0[0]["f_adres"],
+            "Voorbeeldstraat 12A"
+        );
+        form.insert("map_postcode".into(), POSTCODE_IN_ADDRESS.into());
+        batch.businesses[0].facts.remove("postcode");
+        assert_eq!(
+            mapped_entries(&batch, &form, &schema).unwrap().0[0]["f_adres"],
+            "Voorbeeldstraat 12A"
+        );
+        form.remove("map_address");
+        assert!(mapped_entries(&batch, &form, &schema).is_err());
+    }
+
+    #[test]
+    fn postcode_in_a_combined_address_does_not_break_duplicate_checks() {
+        let first = business();
+        let mut existing = Business::default();
+        existing
+            .facts
+            .insert("address".into(), "Voorbeeldstraat 12A, 1333 AA".into());
+        existing
+            .facts
+            .insert("website".into(), first.facts["website"].clone());
+        assert!(same_business(&first, &existing));
+        assert_eq!(dutch_postcode(" 1333aa ").as_deref(), Some("1333 AA"));
+        assert_eq!(dutch_postcode("1333"), None);
+        assert_eq!(dutch_postcode("1333©"), None);
+    }
+
     #[tokio::test]
     async fn ai_preview_maps_to_the_company_page_and_prefers_the_full_description() {
         use crate::auth::themes;
@@ -2684,19 +2868,7 @@ mod tests {
         let batch: Batch = serde_json::from_slice(&serde_json::to_vec(&batch).unwrap()).unwrap();
         assert!(ai_preview(&batch.businesses[0], batch.with_ai).contains("Brood &amp; banket"));
         assert!(ai_summary(&batch, &schema).contains("1 van de 1"));
-        let doc = Document::parse_fragment(&mapping_fields(&schema, true));
-        let mut form = Values::from([("selected_0".into(), "1".into())]);
-        for select in doc.select(&Selector::parse("select").unwrap()) {
-            if let Some(selected) = select
-                .select(&Selector::parse("option[selected]").unwrap())
-                .next()
-            {
-                form.insert(
-                    select.attr("name").unwrap().into(),
-                    selected.attr("value").unwrap().into(),
-                );
-            }
-        }
+        let form = default_form(&schema, true);
         let (drafts, _) = mapped_entries(&batch, &form, &schema).unwrap();
         let mut fields = Values::new();
         for field in schema["fields"].as_array().unwrap() {
