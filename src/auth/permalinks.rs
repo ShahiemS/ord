@@ -279,8 +279,14 @@ async fn themed_not_found(
     .await;
     let mut entries: Vec<super::themes::Entry> = Vec::new();
     for collection in super::themes::not_found_collections(&theme) {
-        let mut query =
-            collection_query(&collection, workspace_id, "", "", CollectionSelect::Entries);
+        let mut query = collection_query(
+            &collection,
+            workspace_id,
+            "",
+            "",
+            &HashMap::new(),
+            CollectionSelect::Entries,
+        );
         query
             .push(" LIMIT ")
             .push_bind(u32::from(collection.limit))
@@ -921,6 +927,7 @@ fn collection_query<'a>(
     workspace_id: u64,
     title: &'a str,
     search: &'a str,
+    fields: &HashMap<String, String>,
     select: CollectionSelect,
 ) -> QueryBuilder<'a, MySql> {
     let columns = match select {
@@ -953,6 +960,15 @@ fn collection_query<'a>(
             .push_bind(format!("$.{key}"))
             .push(")), ''))) = LOWER(TRIM(")
             .push_bind(title)
+            .push("))");
+    }
+    // Inverse of `match:` — keep entries whose title equals the current
+    // entry's `key` field (e.g. `collection:city matchfield:stadsdeel`).
+    if let Some(key) = &collection.match_field {
+        let value = fields.get(key).map(String::as_str).unwrap_or_default();
+        query
+            .push(" AND LOWER(TRIM(e.title)) = LOWER(TRIM(")
+            .push_bind(value.to_owned())
             .push("))");
     }
     // LIKE with a Unicode collation matches e.g. "cafe" and "Cafés" on MariaDB too.
@@ -999,6 +1015,7 @@ async fn search_suggestions(
     collection: &super::themes::CollectionQuery,
     title: &str,
     search: &str,
+    fields: &HashMap<String, String>,
     preview_prefix: &str,
 ) -> Response {
     if search.chars().count() < 2 {
@@ -1009,6 +1026,7 @@ async fn search_suggestions(
         workspace_id,
         title,
         search,
+        fields,
         CollectionSelect::Suggestions,
     );
     query
@@ -1217,6 +1235,7 @@ async fn public_entry(
                 collection,
                 &title_raw,
                 &search,
+                &values,
                 if is_preview { &preview } else { "" },
             )
             .await;
@@ -1236,6 +1255,7 @@ async fn public_entry(
                     workspace_id,
                     &title_raw,
                     &search,
+                    &values,
                     CollectionSelect::Count,
                 )
                 .build_query_scalar::<i64>()
@@ -1261,6 +1281,7 @@ async fn public_entry(
                 workspace_id,
                 &title_raw,
                 &search,
+                &values,
                 CollectionSelect::Entries,
             );
             query

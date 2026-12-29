@@ -365,6 +365,7 @@ pub(super) struct CollectionQuery {
     pub(super) skip: u16,
     pub(super) filter: Option<CollectionFilter>,
     pub(super) match_title: Option<String>,
+    pub(super) match_field: Option<String>,
     pub(super) search_fields: Vec<String>,
     pub(super) paginated: bool,
 }
@@ -378,6 +379,7 @@ impl CollectionQuery {
         let mut skip = 0;
         let mut filter = None;
         let mut match_title = None;
+        let mut match_field = None;
         let mut search_fields = Vec::new();
         let mut paginated = false;
         let mut has_limit = false;
@@ -416,6 +418,11 @@ impl CollectionQuery {
                     return None;
                 }
                 match_title = Some(key.to_owned());
+            } else if let Some(key) = option.strip_prefix("matchfield:") {
+                if match_field.is_some() || !content::valid_key(key, b'_') {
+                    return None;
+                }
+                match_field = Some(key.to_owned());
             } else {
                 let key = option.strip_prefix("where:")?;
                 let (negated, key) = match key.strip_prefix('!') {
@@ -441,6 +448,7 @@ impl CollectionQuery {
             skip,
             filter,
             match_title,
+            match_field,
             search_fields,
             paginated,
         })
@@ -513,8 +521,9 @@ pub(super) fn referenced_collections(
 }
 
 /// Collection loops available on the themed 404 page: `404.html` plus the
-/// shared header/footer. `paginate` and `match:` need a routable entry and
-/// page context that a 404 response does not have, so those loops stay empty.
+/// shared header/footer. `paginate`, `match:` and `matchfield:` need a routable
+/// entry and page context that a 404 response does not have, so those loops
+/// stay empty.
 pub(super) fn not_found_collections(theme: &Theme) -> std::collections::BTreeSet<CollectionQuery> {
     template_collections(
         [
@@ -525,7 +534,10 @@ pub(super) fn not_found_collections(theme: &Theme) -> std::collections::BTreeSet
         .into_iter(),
     )
     .filter(|query| {
-        !query.paginated && query.match_title.is_none() && query.search_fields.is_empty()
+        !query.paginated
+            && query.match_title.is_none()
+            && query.match_field.is_none()
+            && query.search_fields.is_empty()
     })
     .collect()
 }
@@ -2124,6 +2136,11 @@ mod tests {
                 .unwrap();
         let negated =
             CollectionQuery::parse("collection:city where:!sponsored skip:1 limit:1").unwrap();
+        let matched =
+            CollectionQuery::parse("collection:city matchfield:stadsdeel limit:1").unwrap();
+        assert_eq!(matched.match_field.as_deref(), Some("stadsdeel"));
+        assert!(CollectionQuery::parse("collection:city matchfield:bad.key").is_none());
+        assert!(CollectionQuery::parse("collection:city matchfield:a matchfield:b").is_none());
         assert_eq!(recent.slug, "city");
         assert_eq!(alphabetical.slug, "city");
         assert_eq!(limited.slug, "city");

@@ -109,6 +109,8 @@ footer .menu-sublist{list-style:none;margin:8px 0 0 16px;padding:0;display:grid;
 .ad-cat-slider>*{flex:0 0 78%;scroll-snap-align:start}
 @media(min-width:640px){.ad-cat-slider>*{flex:0 0 32%}}
 @media(min-width:1024px){.ad-cat-slider>*{flex:0 0 24%}}
+@media(min-width:640px){.ad-comp-slider>*{flex:0 0 48%}}
+@media(min-width:1024px){.ad-comp-slider>*{flex:0 0 32%}}
 .ad-slider-btn{display:inline-flex;width:40px;height:40px;align-items:center;justify-content:center;border:1px solid #e0e8e5;border-radius:9999px;background:#fff;color:#007c70;transition:background .15s,border-color .15s}
 .ad-slider-btn:hover{background:#d6eee5;border-color:#007c70}
 .ad-slider-btn img{width:18px;height:18px}
