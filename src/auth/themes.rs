@@ -367,6 +367,7 @@ pub(super) struct CollectionQuery {
     pub(super) related: bool,
     pub(super) match_title: Option<String>,
     pub(super) match_field: Option<String>,
+    pub(super) same_field: Option<String>,
     pub(super) search_fields: Vec<String>,
     pub(super) paginated: bool,
 }
@@ -382,6 +383,7 @@ impl CollectionQuery {
         let mut related = false;
         let mut match_title = None;
         let mut match_field = None;
+        let mut same_field = None;
         let mut search_fields = Vec::new();
         let mut paginated = false;
         let mut has_limit = false;
@@ -427,6 +429,11 @@ impl CollectionQuery {
                     return None;
                 }
                 match_field = Some(key.to_owned());
+            } else if let Some(key) = option.strip_prefix("same:") {
+                if same_field.is_some() || !content::valid_key(key, b'_') {
+                    return None;
+                }
+                same_field = Some(key.to_owned());
             } else {
                 let key = option.strip_prefix("where:")?;
                 let (negated, key) = match key.strip_prefix('!') {
@@ -454,6 +461,7 @@ impl CollectionQuery {
             related,
             match_title,
             match_field,
+            same_field,
             search_fields,
             paginated,
         })
@@ -536,9 +544,9 @@ pub(super) fn referenced_collections(
 }
 
 /// Collection loops available on the themed 404 page: `404.html` plus the
-/// shared header/footer. `paginate`, `related`, `match:` and `matchfield:` need a routable
-/// entry and page context that a 404 response does not have, so those loops
-/// stay empty.
+/// shared header/footer. `paginate`, `related`, `match:`, `matchfield:` and `same:`
+/// need a routable entry and page context that a 404 response does not have, so
+/// those loops stay empty.
 pub(super) fn not_found_collections(theme: &Theme) -> std::collections::BTreeSet<CollectionQuery> {
     template_collections(
         [
@@ -553,6 +561,7 @@ pub(super) fn not_found_collections(theme: &Theme) -> std::collections::BTreeSet
             && !query.related
             && query.match_title.is_none()
             && query.match_field.is_none()
+            && query.same_field.is_none()
             && query.search_fields.is_empty()
     })
     .collect()
@@ -2286,6 +2295,21 @@ mod tests {
             "collection:companies match:a.b",
             "collection:companies match:stadsdeel'--",
             "collection:companies limit:50 limit:15",
+        ] {
+            assert!(CollectionQuery::parse(invalid).is_none(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn same_field_keeps_entries_sharing_the_current_field_value() {
+        let query = CollectionQuery::parse("collection:companies same:stadsdeel limit:6").unwrap();
+        assert_eq!(query.same_field.as_deref(), Some("stadsdeel"));
+        assert_eq!(query.limit, 6);
+        for invalid in [
+            "collection:companies same:",
+            "collection:companies same:stadsdeel same:categorie",
+            "collection:companies same:a.b",
+            "collection:companies same:stadsdeel'--",
         ] {
             assert!(CollectionQuery::parse(invalid).is_none(), "{invalid}");
         }

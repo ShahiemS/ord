@@ -148,6 +148,10 @@ pub(super) fn routes() -> Router<AppState> {
             post(bulk_entry_status),
         )
         .route(
+            "/ord-manage/content-types/{id}/entries/purge",
+            post(purge_entries),
+        )
+        .route(
             "/ord-manage/content-types/{id}/import",
             get(import_page).post(import_upload),
         )
@@ -1259,7 +1263,8 @@ async fn entries(
                 hidden = hidden(&state, &headers, &ctx),
             ));
             format!(
-                r#"<button class="collection-secondary-action" type="submit" form="restore-entry-{entry_id}" aria-label="Restore entry: {title}">Restore</button>"#
+                r#"<button class="collection-secondary-action" type="submit" form="restore-entry-{entry_id}" aria-label="Restore entry: {title}">Restore</button>
+<a class="inline-flex size-10 shrink-0 items-center justify-center rounded-md border border-red-100 text-red-700 transition-colors hover:bg-red-50 hover:text-red-800" href="/ord-manage/content-types/{id}/entries/{entry_id}/delete" aria-label="Delete entry permanently: {title}" title="Delete permanently"><svg class="size-5" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg></a>"#
             )
         } else {
             format!(
@@ -1280,7 +1285,7 @@ async fn entries(
     }
     let has_entries = !cards.is_empty();
     if !has_entries && trash {
-        cards = r#"<section class="card text-center"><h2>Trash is empty</h2><p class="text-slate-500">Entries you move to Trash will appear here. Nothing is permanently deleted.</p></section>"#.to_owned();
+        cards = r#"<section class="card text-center"><h2>Trash is empty</h2><p class="text-slate-500">Entries you move to Trash will appear here. Restore them as drafts or delete them permanently.</p></section>"#.to_owned();
     } else if !has_entries {
         cards = format!(
             r##"<section class="grid grid-cols-1 items-center gap-5 rounded-xl border border-slate-200 bg-white bg-[radial-gradient(ellipse_at_top_left,#eeedfd_0,transparent_65%)] px-6 py-8 text-center shadow-sm min-[651px]:grid-cols-[144px_minmax(0,1fr)] min-[651px]:gap-8 min-[651px]:p-10 min-[651px]:text-left" aria-labelledby="empty-entries-title">
@@ -1310,6 +1315,11 @@ async fn entries(
         let word = if count == 1 { "entry" } else { "entries" };
         format!(
             r#"<p class="mb-5 rounded-md border border-emerald-200 bg-emerald-50 px-4 py-3 text-base text-emerald-800" role="status">{count} {word} restored as drafts. <a href="/ord-manage/content-types/{id}/entries">View entries</a> to review and publish.</p>"#
+        )
+    } else if let Ok(count) = value(&flags, "purged").parse::<u64>() {
+        let word = if count == 1 { "entry" } else { "entries" };
+        format!(
+            r#"<p class="mb-5 rounded-md border border-emerald-200 bg-emerald-50 px-4 py-3 text-base text-emerald-800" role="status">{count} {word} permanently deleted.</p>"#
         )
     } else if let Ok(count) = value(&flags, "updated").parse::<u64>() {
         let word = if count == 1 { "entry" } else { "entries" };
@@ -1345,7 +1355,7 @@ async fn entries(
     let active_current = if trash { "" } else { r#" aria-current="page""# };
     let trash_current = if trash { r#" aria-current="page""# } else { "" };
     let trash_note = if trash {
-        r#"<p class="mb-5 text-sm text-slate-500">Trashed entries are not public. Restore them individually or select several to restore as drafts. Their content and URLs are kept.</p>"#
+        r#"<p class="mb-5 text-sm text-slate-500">Trashed entries are not public. Restore them as drafts to keep their content, or delete them permanently — permanent deletion frees the URL and cannot be undone.</p>"#
     } else {
         ""
     };
@@ -1366,11 +1376,18 @@ async fn entries(
 
 fn entry_bulk_actions(trash: bool) -> String {
     let actions: &[(&str, &str, &str)] = if trash {
-        &[(
-            "restore",
-            "Restore selected",
-            "border-slate-200 text-brand hover:bg-brand/5",
-        )]
+        &[
+            (
+                "restore",
+                "Restore selected",
+                "border-slate-200 text-brand hover:bg-brand/5",
+            ),
+            (
+                "purge",
+                "Delete permanently",
+                "border-red-100 text-red-700 hover:bg-red-50",
+            ),
+        ]
     } else {
         &[
             (
@@ -1479,7 +1496,12 @@ async fn bulk_entry_status(
 ) -> PageResult {
     let ctx = context(&state, &headers).await?;
     verify(&state, &headers, &ctx, &values)?;
-    load_collection(&state.pool, ctx.workspace_id, id).await?;
+    let item = load_collection(&state.pool, ctx.workspace_id, id).await?;
+    if value(&values, "status") == "purge" {
+        let ids = selected_entry_ids(&values)
+            .map_err(|message| failure(StatusCode::BAD_REQUEST, message))?;
+        return purge_confirmation(&state, &headers, &ctx, &item, &ids).await;
+    }
     let (status, from_trash, feedback) = match value(&values, "status") {
         "published" => ("published", false, "updated"),
         "draft" => ("draft", false, "updated"),
@@ -1488,7 +1510,7 @@ async fn bulk_entry_status(
         _ => {
             return Err(failure(
                 StatusCode::BAD_REQUEST,
-                "Choose Publish, Set to draft, Move to Trash, or Restore.",
+                "Choose Publish, Set to draft, Move to Trash, Restore, or Delete permanently.",
             ));
         }
     };
@@ -1508,7 +1530,7 @@ async fn bulk_entry_status(
 fn selected_entry_ids(values: &Values) -> Result<Vec<u64>, &'static str> {
     let mut ids = Vec::new();
     for (key, value) in values {
-        if ["csrf", "workspace_id", "status"].contains(&key.as_str()) {
+        if ["csrf", "workspace_id", "status", "confirm"].contains(&key.as_str()) {
             continue;
         }
         let id = key
@@ -1571,6 +1593,135 @@ async fn change_entry_status(
         "UPDATE content_entries SET status = ?, updated_at = UTC_TIMESTAMP() WHERE {selection}"
     ));
     let mut query = sqlx::query(&sql).bind(status).bind(collection_id);
+    for entry_id in ids {
+        query = query.bind(entry_id);
+    }
+    database(query.execute(&mut *tx).await)?;
+    database(tx.commit().await)?;
+    Ok(())
+}
+
+async fn purge_confirmation(
+    state: &AppState,
+    headers: &HeaderMap,
+    ctx: &Context,
+    item: &Collection,
+    ids: &[u64],
+) -> PageResult {
+    let placeholders = std::iter::repeat_n("?", ids.len())
+        .collect::<Vec<_>>()
+        .join(",");
+    let sql = crate::db::sql(&format!(
+        "SELECT title FROM content_entries WHERE content_type_id = ? AND status = 'trash' AND id IN ({placeholders}) ORDER BY title, id"
+    ));
+    let mut query = sqlx::query_scalar::<_, String>(&sql).bind(item.id);
+    for entry_id in ids {
+        query = query.bind(entry_id);
+    }
+    let titles = database(query.fetch_all(&state.pool).await)?;
+    if titles.len() != ids.len() {
+        return Err(failure(
+            StatusCode::NOT_FOUND,
+            "One or more entries are no longer available in this view. Refresh and try again.",
+        ));
+    }
+    let id = item.id;
+    let name = web::escape(&item.name);
+    let count = titles.len();
+    let entries_word = if count == 1 { "entry" } else { "entries" };
+    let shown = titles
+        .iter()
+        .take(20)
+        .map(|title| format!("<li>{}</li>", web::escape(title)))
+        .collect::<String>();
+    let more = if titles.len() > 20 {
+        format!("<li>and {} more</li>", titles.len() - 20)
+    } else {
+        String::new()
+    };
+    let inputs = ids
+        .iter()
+        .map(|entry_id| format!(r#"<input type="hidden" name="entry_{entry_id}" value="1">"#))
+        .collect::<String>();
+    let hidden = hidden(state, headers, ctx);
+    let body = format!(
+        r#"<section class="w-full"><nav class="entry-breadcrumbs" aria-label="Breadcrumb"><ol><li><a href="/ord-manage/">Dashboard</a></li><li><a href="/ord-manage/content-types/{id}/entries?view=trash">{name}</a></li><li aria-current="page">Delete permanently</li></ol></nav><section class="card"><h1>Delete {count} {entries_word} permanently?</h1><p class="intro">Permanently delete {count} {entries_word}? Their content and URLs are removed for good. This cannot be undone.</p><ul class="my-4 list-disc space-y-1 pl-6 text-slate-700">{shown}{more}</ul><form method="post" action="/ord-manage/content-types/{id}/entries/purge">{hidden}{inputs}<input type="hidden" name="confirm" value="delete"><div class="content-actions"><button class="entry-delete-confirm" type="submit">Delete permanently</button><a href="/ord-manage/content-types/{id}/entries?view=trash">Cancel</a></div></form></section></section>"#
+    );
+    Ok(page(
+        state,
+        headers,
+        ctx,
+        "Delete permanently",
+        &body,
+        Some(item.id),
+        StatusCode::OK,
+    )
+    .await)
+}
+
+async fn purge_entries(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<u64>,
+    Form(values): Form<Values>,
+) -> PageResult {
+    let ctx = context(&state, &headers).await?;
+    verify(&state, &headers, &ctx, &values)?;
+    load_collection(&state.pool, ctx.workspace_id, id).await?;
+    if value(&values, "confirm") != "delete" {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "Confirm deletion before deleting entries.",
+        ));
+    }
+    let ids =
+        selected_entry_ids(&values).map_err(|message| failure(StatusCode::BAD_REQUEST, message))?;
+    delete_trash_entries(&state.pool, ctx.workspace_id, id, &ids).await?;
+    Ok(web::redirect(
+        &headers,
+        &format!(
+            "/ord-manage/content-types/{id}/entries?view=trash&purged={}",
+            ids.len()
+        ),
+    ))
+}
+
+async fn delete_trash_entries(
+    pool: &MySqlPool,
+    workspace_id: u64,
+    collection_id: u64,
+    ids: &[u64],
+) -> Result<(), Response> {
+    let mut tx = database(pool.begin().await)?;
+    database(
+        sqlx::query(&crate::db::sql(
+            "SELECT id FROM content_types WHERE id = ? AND workspace_id = ? FOR UPDATE",
+        ))
+        .bind(collection_id)
+        .bind(workspace_id)
+        .fetch_optional(&mut *tx)
+        .await,
+    )?
+    .ok_or_else(|| failure(StatusCode::NOT_FOUND, "Collection not found."))?;
+    let placeholders = std::iter::repeat_n("?", ids.len())
+        .collect::<Vec<_>>()
+        .join(",");
+    let selection = format!("content_type_id = ? AND status = 'trash' AND id IN ({placeholders})");
+    let sql = crate::db::sql(&format!(
+        "SELECT COUNT(*) FROM content_entries WHERE {selection}"
+    ));
+    let mut query = sqlx::query_scalar::<_, i64>(&sql).bind(collection_id);
+    for entry_id in ids {
+        query = query.bind(entry_id);
+    }
+    if database(query.fetch_one(&mut *tx).await)? != ids.len() as i64 {
+        return Err(failure(
+            StatusCode::NOT_FOUND,
+            "One or more entries are no longer available in this view. Refresh and try again.",
+        ));
+    }
+    let sql = crate::db::sql(&format!("DELETE FROM content_entries WHERE {selection}"));
+    let mut query = sqlx::query(&sql).bind(collection_id);
     for entry_id in ids {
         query = query.bind(entry_id);
     }
@@ -3399,6 +3550,15 @@ fn delete_confirmation(item: &Collection, entry_id: u64, title: &str, hidden: &s
     )
 }
 
+fn purge_entry_confirmation(item: &Collection, entry_id: u64, title: &str, hidden: &str) -> String {
+    let id = item.id;
+    let name = web::escape(&item.name);
+    let title = web::escape(title);
+    format!(
+        r#"<section class="w-full"><nav class="entry-breadcrumbs" aria-label="Breadcrumb"><ol><li><a href="/ord-manage/">Dashboard</a></li><li><a href="/ord-manage/content-types/{id}/entries?view=trash">{name}</a></li><li aria-current="page">Delete permanently</li></ol></nav><section class="card"><h1>Delete entry permanently?</h1><p class="intro">Permanently delete <strong>{title}</strong>? Its content and URL are removed for good. This cannot be undone.</p><form method="post" action="/ord-manage/content-types/{id}/entries/{entry_id}/delete">{hidden}<input type="hidden" name="confirm" value="delete"><div class="content-actions"><button class="entry-delete-confirm" type="submit">Delete permanently</button><a href="/ord-manage/content-types/{id}/entries?view=trash">Cancel</a></div></form></section></section>"#
+    )
+}
+
 async fn confirm_delete_collection(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -3483,9 +3643,9 @@ async fn confirm_delete_entry(
 ) -> PageResult {
     let ctx = context(&state, &headers).await?;
     let item = load_collection(&state.pool, ctx.workspace_id, id).await?;
-    let title = database(
-        sqlx::query_scalar::<_, String>(&crate::db::sql(
-            "SELECT title FROM content_entries WHERE id = ? AND content_type_id = ? AND status <> 'trash'",
+    let row = database(
+        sqlx::query(&crate::db::sql(
+            "SELECT title, status FROM content_entries WHERE id = ? AND content_type_id = ?",
         ))
         .bind(entry_id)
         .bind(id)
@@ -3493,12 +3653,23 @@ async fn confirm_delete_entry(
         .await,
     )?
     .ok_or_else(|| failure(StatusCode::NOT_FOUND, "Entry not found."))?;
-    let body = delete_confirmation(&item, entry_id, &title, &hidden(&state, &headers, &ctx));
+    let title: String = row.get("title");
+    let (body, heading) = if row.get::<String, _>("status") == "trash" {
+        (
+            purge_entry_confirmation(&item, entry_id, &title, &hidden(&state, &headers, &ctx)),
+            "Delete permanently",
+        )
+    } else {
+        (
+            delete_confirmation(&item, entry_id, &title, &hidden(&state, &headers, &ctx)),
+            "Move to Trash",
+        )
+    };
     Ok(page(
         &state,
         &headers,
         &ctx,
-        "Move to Trash",
+        heading,
         &body,
         Some(id),
         StatusCode::OK,
@@ -3523,6 +3694,22 @@ async fn delete_entry(
         return Err(failure(
             StatusCode::BAD_REQUEST,
             "Confirm deletion before deleting this entry.",
+        ));
+    }
+    let trashed: Option<String> = database(
+        sqlx::query_scalar(&crate::db::sql(
+            "SELECT status FROM content_entries WHERE id = ? AND content_type_id = ?",
+        ))
+        .bind(entry_id)
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await,
+    )?;
+    if trashed.as_deref() == Some("trash") {
+        delete_trash_entries(&state.pool, ctx.workspace_id, id, &[entry_id]).await?;
+        return Ok(web::redirect(
+            &headers,
+            &format!("/ord-manage/content-types/{id}/entries?view=trash&purged=1"),
         ));
     }
     change_entry_status(
@@ -4811,6 +4998,14 @@ mod tests {
         assert!(confirm.contains("restore this entry as a draft"));
         assert!(!confirm.contains("cannot be undone"));
         assert!(confirm.contains("href=\"/ord-manage/content-types/1/entries/2/edit\">Cancel"));
+        let purge = purge_entry_confirmation(&item, 2, "<script>alert(1)</script>", "test-token");
+        assert!(!purge.contains("<script>"));
+        assert!(purge.contains("&lt;script&gt;"));
+        assert!(purge.contains("Delete entry permanently?"));
+        assert!(purge.contains("cannot be undone"));
+        assert!(purge.contains("name=\"confirm\" value=\"delete\""));
+        assert!(purge.contains("action=\"/ord-manage/content-types/1/entries/2/delete\""));
+        assert!(purge.contains("href=\"/ord-manage/content-types/1/entries?view=trash\">Cancel"));
     }
 
     #[test]
@@ -4852,6 +5047,8 @@ mod tests {
         let trash = entry_bulk_actions(true);
         assert!(trash.contains("value=\"restore\""));
         assert!(trash.contains("Restore selected"));
+        assert!(trash.contains("value=\"purge\""));
+        assert!(trash.contains("Delete permanently"));
         assert!(!trash.contains("value=\"published\""));
         assert!(!trash.contains("value=\"trash\""));
     }
@@ -5483,6 +5680,84 @@ mod tests {
             )).bind(collection).bind(expected).fetch_one(&pool).await.unwrap();
             assert_eq!(count, 205);
         }
+
+        // Bulk purge asks for confirmation, then permanently deletes trashed rows only.
+        let purge_path = format!("{base}/purge");
+        let trash_selection = format!("{hidden}&status=trash{selection}");
+        assert_eq!(
+            request(&app, "POST", &bulk, &trash_selection, &cookies, form)
+                .await
+                .0,
+            StatusCode::SEE_OTHER
+        );
+        let purge = format!("{hidden}&status=purge{selection}");
+        for (body, expected) in [
+            (
+                format!("workspace_id={site}&status=purge{selection}"),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                format!("{purge}&entry_{other_entry}=1"),
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                format!("{hidden}&status=purge&entry_{entry}=1"),
+                StatusCode::NOT_FOUND,
+            ),
+        ] {
+            assert_eq!(
+                request(&app, "POST", &bulk, &body, &cookies, form).await.0,
+                expected
+            );
+        }
+        let (status, _, confirm) = request(&app, "POST", &bulk, &purge, &cookies, form).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(confirm.contains("Delete 205 entries permanently?"));
+        assert!(confirm.contains("cannot be undone"));
+        assert!(confirm.contains("Bulk trash test"));
+        assert!(confirm.contains(&format!("action=\"{purge_path}\"")));
+        for (body, expected) in [
+            (
+                format!("{hidden}{selection}&entry_{other_entry}=1&confirm=delete"),
+                StatusCode::NOT_FOUND,
+            ),
+            (format!("{hidden}{selection}"), StatusCode::BAD_REQUEST),
+        ] {
+            assert_eq!(
+                request(&app, "POST", &purge_path, &body, &cookies, form)
+                    .await
+                    .0,
+                expected
+            );
+        }
+        let (status, headers, _) = request(
+            &app,
+            "POST",
+            &purge_path,
+            &format!("{hidden}{selection}&confirm=delete"),
+            &cookies,
+            form,
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(
+            headers[header::LOCATION],
+            format!("{base}?view=trash&purged=205")
+        );
+        let remaining: i64 = sqlx::query_scalar(&crate::db::sql(
+            "SELECT COUNT(*) FROM content_entries WHERE content_type_id = ? AND title = 'Bulk trash test'",
+        )).bind(collection).fetch_one(&pool).await.unwrap();
+        assert_eq!(remaining, 0);
+        let kept: i64 = sqlx::query_scalar(&crate::db::sql(
+            "SELECT COUNT(*) FROM content_entries WHERE id = ? AND status = 'draft'",
+        ))
+        .bind(entry)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(kept, 1);
+        let (_, _, trash) = request(&app, "GET", &trash_path, "", &cookies, form).await;
+        assert!(trash.contains("Trash is empty"));
         sqlx::query(&crate::db::sql("DELETE FROM users WHERE id = ?"))
             .bind(user)
             .execute(&pool)
@@ -6417,6 +6692,67 @@ mod tests {
             request(&app, "GET", &edit_path, "", cookies, form).await.0,
             StatusCode::NOT_FOUND
         );
+        let (status, _, confirm) = request(&app, "GET", &delete_path, "", cookies, form).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(confirm.contains("Delete entry permanently?"));
+        assert!(confirm.contains("cannot be undone"));
+        assert!(confirm.contains("Public post"));
+        let (_, _, trash) = request(
+            &app,
+            "GET",
+            &format!("{collection_path}/entries?view=trash"),
+            "",
+            cookies,
+            form,
+        )
+        .await;
+        assert!(trash.contains(&format!("href=\"{delete_path}\"")));
+        assert!(trash.contains("aria-label=\"Delete entry permanently: Public post\""));
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &delete_path,
+                &format!("{hidden}&confirm=delete&unexpected=1"),
+                cookies,
+                form
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            request(&app, "POST", &delete_path, &hidden, cookies, form)
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        let (status, headers, _) =
+            request(&app, "POST", &delete_path, &confirmation, cookies, form).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(
+            headers[header::LOCATION],
+            format!("{collection_path}/entries?view=trash&purged=1")
+        );
+        let remaining: i64 = sqlx::query_scalar(&crate::db::sql(
+            "SELECT COUNT(*) FROM content_entries WHERE id = ?",
+        ))
+        .bind(entry_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(remaining, 0);
+        let (_, _, listing) = request(
+            &app,
+            "GET",
+            &format!("{collection_path}/entries?view=trash&purged=1"),
+            "",
+            cookies,
+            form,
+        )
+        .await;
+        assert!(listing.contains("1 entry permanently deleted."));
+        assert!(listing.contains("Trash is empty"));
         assert_eq!(
             request(&app, "GET", &delete_path, "", cookies, form)
                 .await

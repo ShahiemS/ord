@@ -990,6 +990,26 @@ fn collection_query<'a>(
             .push_bind(value.to_owned())
             .push("))");
     }
+    // Keeps other entries whose `key` field equals the current entry's
+    // same-named field (e.g. `collection:companies same:stadsdeel`). The
+    // current entry itself is excluded; a blank value matches nothing.
+    if let Some(key) = &collection.same_field {
+        let value = current
+            .and_then(|entry| entry.fields.get(key))
+            .map(|value| value.trim().to_owned())
+            .unwrap_or_default();
+        if let Some(current) = current.filter(|_| !value.is_empty()) {
+            query
+                .push(" AND LOWER(TRIM(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(e.data, ")
+                .push_bind(format!("$.{key}"))
+                .push(")), ''))) = LOWER(TRIM(")
+                .push_bind(value)
+                .push(")) AND e.id <> ")
+                .push_bind(current.id);
+        } else {
+            query.push(" AND 1 = 0");
+        }
+    }
     // LIKE with a Unicode collation matches e.g. "cafe" and "Cafés" on MariaDB too.
     if !collection.search_fields.is_empty() {
         for term in search.split_whitespace() {
@@ -1895,6 +1915,32 @@ mod tests {
             get(&app, &format!("{base}/almere-haven?page=0")).await.0,
             StatusCode::BAD_REQUEST
         );
+        // `same:stadsdeel` on a company page lists other companies from the
+        // same district — never the entry itself or other districts.
+        let (status, company) =
+            get(&app, &format!("{home}/bedrijf/haven-00-published-site0")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(company.contains("Aanbevolen in Almere Haven"));
+        let related: Vec<String> = scraper::Html::parse_document(&company)
+            .select(&scraper::Selector::parse(".ad-comp-slider a[data-entry]").unwrap())
+            .filter_map(|card| card.value().attr("data-entry").map(str::to_owned))
+            .collect();
+        assert_eq!(related.len(), 6);
+        assert!(related.iter().all(|slug| slug.starts_with("haven-")));
+        assert!(
+            !related
+                .iter()
+                .any(|slug| slug == "haven-00-published-site0")
+        );
+        let (status, buiten) =
+            get(&app, &format!("{home}/bedrijf/buiten-00-published-site0")).await;
+        assert_eq!(status, StatusCode::OK);
+        let related: Vec<String> = scraper::Html::parse_document(&buiten)
+            .select(&scraper::Selector::parse(".ad-comp-slider a[data-entry]").unwrap())
+            .filter_map(|card| card.value().attr("data-entry").map(str::to_owned))
+            .collect();
+        assert_eq!(related.len(), 6);
+        assert!(related.iter().all(|slug| slug.starts_with("buiten-")));
     }
 
     #[test]

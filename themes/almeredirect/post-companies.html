@@ -101,7 +101,7 @@
 <section class="mx-auto w-full max-w-[1300px] pb-10 sm:pb-14" aria-labelledby="aanbevolen">
   <div class="mb-7 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
     <div>
-      <h2 id="aanbevolen" class="section-title">Aanbevolen in Almere</h2>
+      <h2 id="aanbevolen" class="section-title">{{#if stadsdeel}}Aanbevolen in {{field:stadsdeel}}{{else}}Aanbevolen in Almere{{/if}}</h2>
       <p class="mt-2 text-[15px] text-body">Meer bedrijven die je misschien leuk vindt.</p>
     </div>
     <div class="flex items-center gap-5">
@@ -113,9 +113,9 @@
     </div>
   </div>
   <div class="ad-cat-slider ad-comp-slider">
-    {{#each collection:companies limit:6}}<a href="{{url}}" class="group overflow-hidden rounded-lg border border-line transition hover:border-teal hover:shadow-sm" data-entry="{{slug}}">
-      <div class="relative h-44 bg-mint/35 transition duration-300 group-hover:scale-[1.03]">{{#if afbeelding}}<img src="{{field:afbeelding}}" loading="lazy" decoding="async" class="absolute inset-0 size-full object-cover" alt="" aria-hidden="true">{{/if}}<span class="absolute bottom-3 left-3 flex size-9 items-center justify-center rounded-lg bg-white"><img src="/themes/almeredirect/assets/icons/GridViewIcon.svg" class="icon size-4" alt="" aria-hidden="true"></span></div>
-      <div class="p-5"><h3 class="card-title">{{title}}</h3><p class="mt-1 text-sm text-muted">{{field:categorie}} · {{field:stadsdeel}}</p></div>
+    {{#each collection:companies same:stadsdeel limit:6}}<a href="{{url}}" class="group overflow-hidden rounded-lg border border-line transition hover:border-teal hover:shadow-sm" data-entry="{{slug}}">
+      <div class="relative h-44 bg-mint/35 transition duration-300 group-hover:scale-[1.03]">{{#if afbeelding}}<img src="{{field:afbeelding}}" loading="lazy" decoding="async" class="absolute inset-0 size-full object-cover" alt="" aria-hidden="true"><span class="absolute bottom-3 left-3 flex size-9 items-center justify-center rounded-lg bg-white"><img src="/themes/almeredirect/assets/icons/GridViewIcon.svg" class="icon size-4" alt="" aria-hidden="true"></span>{{else}}<div class="flex h-full items-center justify-center"><img src="/themes/almeredirect/assets/mark.svg" class="size-16" alt="" aria-hidden="true"></div>{{/if}}</div>
+      <div class="p-5"><h3 class="card-title">{{title}}</h3><p class="mt-1 text-sm text-muted">{{field:stadsdeel}}{{#if adres}} · {{field:adres}}{{/if}}</p></div>
     </a>{{/each}}
   </div>
 </section>
