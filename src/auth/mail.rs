@@ -188,7 +188,11 @@ async fn mail_page(
     let notice = notice.map_or_else(
         || {
             if query.contains_key("test") {
-                r#"<p class="message success" role="status">Test mail sent. Check the recipient inbox and spam folder.</p>"#.to_owned()
+                let via = query.get("via").map_or("", String::as_str);
+                format!(
+                    r#"<p class="message success" role="status">Test mail sent via {}. Check the recipient inbox and spam folder.</p>"#,
+                    web::escape(via)
+                )
             } else if query.contains_key("saved") {
                 r#"<p class="message success" role="status">Mail settings saved.</p>"#.to_owned()
             } else {
@@ -518,9 +522,13 @@ async fn test(
                 &format!("Test mail via {transport} failed: {error}"),
             )
         })?;
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("test", "sent")
+        .append_pair("via", &transport)
+        .finish();
     Ok(web::redirect(
         &headers,
-        "/ord-manage/plugins/ord-mail/settings?test=sent",
+        &format!("/ord-manage/plugins/ord-mail/settings?{query}"),
     ))
 }
 
