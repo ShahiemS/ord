@@ -415,15 +415,14 @@ pub(super) async fn transform(
 }
 
 /// Append-style hook: concatenates `html` strings returned by plugins.
-pub(super) async fn hook_html(
-    pool: &MySqlPool,
-    workspace_id: u64,
+fn hook_html(
+    plugins: &[(Plugin, serde_json::Value)],
     hook: &str,
     data: &serde_json::Value,
 ) -> String {
     let mut html = String::new();
-    for (plugin, settings) in active(pool, workspace_id).await {
-        if let Some(output) = invoke(&plugin, &settings, hook, data) {
+    for (plugin, settings) in plugins {
+        if let Some(output) = invoke(plugin, settings, hook, data) {
             if let Some(text) = output.as_str() {
                 html.push_str(text);
             } else if let Some(text) = output.get("html").and_then(|v| v.as_str()) {
@@ -432,6 +431,56 @@ pub(super) async fn hook_html(
         }
     }
     html
+}
+
+// Installed WASM plugins survive core updates. Give the existing SEO plugin
+// its metadata settings but let ORD own the single CSP-authorized GA loader.
+fn analytics_tag(settings: &mut serde_json::Value) -> Option<(String, web::AnalyticsNonce)> {
+    let measurement = settings.as_object_mut()?.remove("google_analytics_id")?;
+    let id = measurement.as_str()?.trim();
+    let code = id.strip_prefix("G-")?;
+    if code.is_empty() || id.len() > 32 || !code.bytes().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let cookie = match &settings["analytics_consent"] {
+        serde_json::Value::Null | serde_json::Value::Bool(false) => "",
+        serde_json::Value::String(value) if matches!(value.as_str(), "" | "0" | "false" | "off" | "no") => "",
+        _ => {
+            let name = settings["analytics_consent_cookie"].as_str().unwrap_or("").trim();
+            if name.len() > 64 || !name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.')) {
+                return None;
+            }
+            if name.is_empty() { "ord_marketing_consent" } else { name }
+        }
+    };
+    let nonce = super::new_token();
+    let loader = include_str!("../assets/js/analytics.js");
+    Some((format!(r#"<script nonce="{nonce}" data-measurement="{id}" data-consent="{cookie}">{loader}</script>"#), web::AnalyticsNonce(nonce)))
+}
+
+pub(super) async fn theme_hooks(
+    pool: &MySqlPool,
+    workspace_id: u64,
+    data: &serde_json::Value,
+    page: &mut String,
+) -> Option<web::AnalyticsNonce> {
+    let mut plugins = active(pool, workspace_id).await;
+    let mut nonce = None;
+    if let Some(index) = page.find("</head>") {
+        let tag = plugins.iter_mut()
+            .find(|(plugin, _)| plugin.id == "ord-seo" && plugin.hooks.contains(&"theme.head"))
+            .and_then(|(_, settings)| analytics_tag(settings));
+        let mut head = hook_html(&plugins, "theme.head", data);
+        if let Some((script, token)) = tag {
+            head.push_str(&script);
+            nonce = Some(token);
+        }
+        page.insert_str(index, &head);
+    }
+    if let Some(index) = page.rfind("</body>") {
+        page.insert_str(index, &hook_html(&plugins, "theme.footer", data));
+    }
+    nonce
 }
 
 /// Keep plugin priority and the existing WASM hook contract for third-party
@@ -680,13 +729,7 @@ pub(super) async fn navigation_items(pool: &MySqlPool, workspace_id: u64) -> Vec
 
 /// Dashboard widget HTML from `admin.dashboard` hooks.
 pub(super) async fn dashboard_widgets(pool: &MySqlPool, workspace_id: u64) -> String {
-    hook_html(
-        pool,
-        workspace_id,
-        "admin.dashboard",
-        &serde_json::json!({}),
-    )
-    .await
+    hook_html(&active(pool, workspace_id).await, "admin.dashboard", &serde_json::json!({}))
 }
 
 /// Plugin-declared custom entry fields, namespaced as `plugin_{id}_{key}`.

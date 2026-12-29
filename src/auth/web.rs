@@ -22,12 +22,30 @@ pub(super) fn routes() -> Router<AppState> {
         .merge(super::assets::routes())
 }
 
+#[derive(Clone)]
+pub(super) struct AnalyticsNonce(pub(super) String);
+
+fn content_policy(analytics: Option<&AnalyticsNonce>) -> HeaderValue {
+    // Only the server-generated loader and the gtag script it creates receive
+    // this response's nonce. No script host or inline-script blanket exception.
+    let (script, images, connections) = match analytics {
+        Some(AnalyticsNonce(nonce)) => (
+            format!(" 'nonce-{nonce}'"),
+            " https://www.googletagmanager.com https://*.google-analytics.com",
+            " https://www.googletagmanager.com https://*.google-analytics.com https://*.analytics.google.com https://*.google.com",
+        ),
+        None => (String::new(), "", ""),
+    };
+    HeaderValue::from_str(&format!(
+        "default-src 'self'; script-src 'self'{script}; style-src 'self'; img-src 'self' blob:{images}; connect-src 'self'{connections}; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
+    )).expect("ORD generates the nonce as hexadecimal")
+}
+
 pub(super) async fn security_headers(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
+    let policy = content_policy(response.extensions().get::<AnalyticsNonce>());
     let headers = response.headers_mut();
-    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
-        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
-    ));
+    headers.insert(header::CONTENT_SECURITY_POLICY, policy);
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),

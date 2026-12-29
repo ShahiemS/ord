@@ -321,19 +321,12 @@ async fn themed_not_found(
         "language": site.get::<&str, _>("site_language"),
         "fields": {},
     });
-    let head = super::plugins::hook_html(pool, workspace_id, "theme.head", &meta).await;
-    let footer = super::plugins::hook_html(pool, workspace_id, "theme.footer", &meta).await;
-    if !head.is_empty()
-        && let Some(index) = page.find("</head>")
-    {
-        page.insert_str(index, &head);
+    let analytics = super::plugins::theme_hooks(pool, workspace_id, &meta, &mut page).await;
+    let mut response = (axum::http::StatusCode::NOT_FOUND, Html(page)).into_response();
+    if let Some(nonce) = analytics {
+        response.extensions_mut().insert(nonce);
     }
-    if !footer.is_empty()
-        && let Some(index) = page.rfind("</body>")
-    {
-        page.insert_str(index, &footer);
-    }
-    (axum::http::StatusCode::NOT_FOUND, Html(page)).into_response()
+    response
 }
 
 pub(super) fn host(headers: &HeaderMap, uri: &Uri) -> Option<String> {
@@ -1521,7 +1514,8 @@ async fn public_entry(
             r#"<!doctype html><html lang="{language}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">{robots}<title>{title} · {site}</title><link rel="stylesheet" href="/assets/site.css"></head><body><main class="public-main"><article class="card public-article"><p class="eyebrow">{site}</p><h1>{title}</h1><dl>{body}</dl></article></main></body></html>"#
         )
     };
-    let page = {
+    let mut page = page;
+    let analytics = {
         let breadcrumbs = schema_breadcrumbs(pool, workspace_id, path, &title_raw).await;
         let meta = serde_json::json!({
             "title": title_raw,
@@ -1536,26 +1530,13 @@ async fn public_entry(
             "breadcrumbs": breadcrumbs,
             "fields": values,
         });
-        let head = super::plugins::hook_html(pool, workspace_id, "theme.head", &meta).await;
-        let footer = super::plugins::hook_html(pool, workspace_id, "theme.footer", &meta).await;
-        let mut page = page;
-        if !head.is_empty()
-            && let Some(index) = page.find("</head>")
-        {
-            page.insert_str(index, &head);
-        }
-        if !footer.is_empty()
-            && let Some(index) = page.rfind("</body>")
-        {
-            page.insert_str(index, &footer);
-        }
-        page
+        super::plugins::theme_hooks(pool, workspace_id, &meta, &mut page).await
     };
     let page = match admin_bar(pool, headers, workspace_id, &site, &row).await {
         Some(bar) => inject_admin_bar(&page, &bar),
         None => page,
     };
-    super::plugins::forms::embed(
+    let mut response = super::plugins::forms::embed(
         pool,
         workspace_id,
         headers,
@@ -1563,7 +1544,11 @@ async fn public_entry(
         page,
         peer,
     )
-    .await
+    .await;
+    if let Some(nonce) = analytics {
+        response.extensions_mut().insert(nonce);
+    }
+    response
 }
 
 async fn admin_bar(
