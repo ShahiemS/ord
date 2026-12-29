@@ -113,3 +113,25 @@ footer .menu-sublist{list-style:none;margin:8px 0 0 16px;padding:0;display:grid;
 .ad-slider-btn:hover{background:#d6eee5;border-color:#007c70}
 .ad-slider-btn img{width:18px;height:18px}
 .ad-slider-btn[data-slider-prev] img{transform:rotate(180deg)}
+.ord-form{max-width:640px}
+.ord-form-field{margin:0}
+fieldset.ord-form-field{border:0;padding:0}
+.ord-form-field>legend{padding:0;margin-bottom:6px;font-weight:600;font-size:14px;color:#123a3d}
+.ord-form-field>label:not(.ord-form-choice){display:block;margin-bottom:6px;font-weight:600;font-size:14px;color:#123a3d}
+.ord-form-field input:not([type=checkbox]):not([type=radio]),.ord-form-field select,.ord-form-field textarea{padding:10px 12px;border:1px solid #e0e8e5;border-radius:.375rem;background:#fff;color:#123a3d;font:inherit;font-size:15px;line-height:1.5;transition:border-color .15s,box-shadow .15s}
+.ord-form-field input::placeholder,.ord-form-field textarea::placeholder{color:#8aa39d}
+.ord-form-field input:focus-visible,.ord-form-field select:focus-visible,.ord-form-field textarea:focus-visible{outline:2px solid #007c70;outline-offset:1px;border-color:#007c70}
+.ord-form input[aria-invalid=true],.ord-form select[aria-invalid=true],.ord-form textarea[aria-invalid=true]{outline:2px solid #b91c1c;border-color:#b91c1c}
+.ord-form-required{color:#b91c1c}
+.ord-form-choice{padding-block:4px;font-weight:400;font-size:15px;color:#123a3d;cursor:pointer}
+.ord-form-choice input{accent-color:#007c70}
+.ord-form-help{margin-block:6px 0;font-size:13px;line-height:1.6;color:#536864}
+.ord-form-error{margin-block:6px 0;font-size:13px;font-weight:600;color:#b91c1c}
+.ord-form-status{margin-bottom:16px;padding:12px 14px;border:1px solid #fecaca;border-radius:.375rem;background:#fef2f2;color:#b91c1c;font-size:14px;font-weight:600}
+.ord-form-field--heading h3{margin:0;font-size:20px;font-weight:700;line-height:1.3;color:#123a3d}
+.ord-form-field--paragraph p{margin:0;color:#536864;line-height:1.7}
+.ord-form-submit{display:inline-flex;min-height:2.75rem;align-items:center;justify-content:center;gap:.5rem;border:0;border-radius:.375rem;background:#007c70;padding:.625rem 1rem;font:inherit;font-size:15px;font-weight:700;line-height:1.375;color:#fff;cursor:pointer;transition:background .15s}
+.ord-form-submit:hover{background:#123a3d}
+.ord-form-page{background:#f4f8f6}
+.ord-form-page main{max-width:640px;margin:0 auto;padding:48px 20px}
+.ord-form-page h1{margin:0 0 24px;font-size:28px;font-weight:700;color:#123a3d}

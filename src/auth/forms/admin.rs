@@ -237,8 +237,11 @@ async fn builder(
         20_000,
     ));
     email.push_str(r#"<p class="field-hint">Variables: <code>{{form.name}}</code>, <code>{{fields.email}}</code>, <code>{{fields.first_name}}</code>, <code>{{submission.id}}</code>, <code>{{all_fields}}</code>. Use field names from the builder. From-address is configured on the server, never supplied by visitors.</p>"#);
-    if Sendmail::configured().is_none() {
-        email.insert_str(0, r#"<p class="message" role="status">Email is not configured. Set ORD_SENDMAIL_PATH and ORD_MAIL_FROM on the server before enabling notifications.</p>"#);
+    if super::super::mail::transport(&state.pool, ctx.workspace_id)
+        .await
+        .is_none()
+    {
+        email.insert_str(0, r#"<p class="message" role="status">Email is not configured. Configure the Mail plugin or set ORD_SENDMAIL_PATH and ORD_MAIL_FROM on the server before enabling notifications.</p>"#);
     }
     let heading = if definition.id == 0 {
         "Add Form"
@@ -418,7 +421,10 @@ async fn save(state: AppState, headers: HeaderMap, id: u64, values: Values) -> P
     let ctx = require(&state, &headers).await?;
     verify_admin(&state, &headers, &ctx, &values)?;
     let form = parse_definition(&values, id).map_err(|m| failure(StatusCode::BAD_REQUEST, &m))?;
-    if let Err(message) = form.validate(true) {
+    let mail_ready = super::super::mail::transport(&state.pool, ctx.workspace_id)
+        .await
+        .is_some();
+    if let Err(message) = form.validate(mail_ready) {
         return Ok(builder(&state, &ctx, &form, Some(&message)).await);
     }
     let id = persist(&state.pool, ctx.workspace_id, &form).await?;
@@ -473,8 +479,12 @@ pub(super) async fn action(
                 "draft"
             }
             .into();
-            form.validate(true)
-                .map_err(|m| failure(StatusCode::UNPROCESSABLE_ENTITY, &m))?;
+            form.validate(
+                super::super::mail::transport(&state.pool, ctx.workspace_id)
+                    .await
+                    .is_some(),
+            )
+            .map_err(|m| failure(StatusCode::UNPROCESSABLE_ENTITY, &m))?;
             persist(&state.pool, ctx.workspace_id, &form).await?;
         }
         Some("delete") if values.get("confirm").is_some_and(|v| v == "delete") => {
@@ -510,13 +520,12 @@ pub(in crate::auth::plugins) async fn settings_page(state: &AppState, ctx: &Cont
         .fetch_optional(&state.pool)
         .await,
     )?;
-    let mail = if Sendmail::configured().is_some() {
-        "Configured (local sendmail transport)"
-    } else {
-        "Not configured"
+    let mail = match super::super::mail::transport(&state.pool, ctx.workspace_id).await {
+        Some(service) => format!("Configured ({})", service.describe()),
+        None => "Not configured".to_owned(),
     };
     let body = format!(
-        r#"<section class="card"><h2>Data retention</h2><p>Submission data is private to this workspace owner. Ord does not store visitor IP addresses or browser headers with responses.</p><form method="post" action="/ord-manage/plugins/ord-forms/settings">{}<label for="forms-retention">Keep submissions for (days)</label><input id="forms-retention" name="retention_days" type="number" min="1" max="3650" value="{}" required><p class="field-hint">Default: 90 days. Expired submissions are hidden immediately and permanently removed by an hourly cleanup, even when Forms is deactivated. Backups may retain copies; manage backup retention separately.</p><label class="content-checkbox"><input type="checkbox" name="confirm_retention" value="1" required> I understand expired submissions are permanently removed.</label><button class="primary" type="submit">Save settings</button></form></section><section class="card"><h2>Email service</h2><p>Status: {mail}</p><p class="field-hint">Set <code>ORD_SENDMAIL_PATH=/usr/sbin/sendmail</code> and <code>ORD_MAIL_FROM=forms@example.com</code> on the server. Ord uses your existing local MTA. Credentials and transport paths cannot be configured by form visitors.</p><h2>Abuse controls</h2><p class="field-hint">All forms enforce server validation, same-origin CSRF protection, one-time expiring tokens, and 10 submission attempts per 10 minutes per workspace and network peer. A reverse proxy may share that peer address: apply per-client throttling at the proxy as well. Forwarded IP headers are deliberately not trusted.</p></section>"#,
+        r#"<section class="card"><h2>Data retention</h2><p>Submission data is private to this workspace owner. Ord does not store visitor IP addresses or browser headers with responses.</p><form method="post" action="/ord-manage/plugins/ord-forms/settings">{}<label for="forms-retention">Keep submissions for (days)</label><input id="forms-retention" name="retention_days" type="number" min="1" max="3650" value="{}" required><p class="field-hint">Default: 90 days. Expired submissions are hidden immediately and permanently removed by an hourly cleanup, even when Forms is deactivated. Backups may retain copies; manage backup retention separately.</p><label class="content-checkbox"><input type="checkbox" name="confirm_retention" value="1" required> I understand expired submissions are permanently removed.</label><button class="primary" type="submit">Save settings</button></form></section><section class="card"><h2>Email service</h2><p>Status: {mail}</p><p class="field-hint">Activate the Mail plugin to send via SMTP or Resend, or set <code>ORD_SENDMAIL_PATH=/usr/sbin/sendmail</code> and <code>ORD_MAIL_FROM=forms@example.com</code> on the server for the local MTA. Credentials and transport paths cannot be configured by form visitors.</p><h2>Abuse controls</h2><p class="field-hint">All forms enforce server validation, same-origin CSRF protection, one-time expiring tokens, and 10 submission attempts per 10 minutes per workspace and network peer. A reverse proxy may share that peer address: apply per-client throttling at the proxy as well. Forwarded IP headers are deliberately not trusted.</p></section>"#,
         hidden(ctx),
         days.unwrap_or(90)
     );

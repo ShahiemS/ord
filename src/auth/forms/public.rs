@@ -526,7 +526,7 @@ pub(super) async fn submit(
             .execute(&mut *tx).await)?;
     }
     database(tx.commit().await)?;
-    let (delivered, status) = notify(&form, &submission_id, &answers).await;
+    let (delivered, status) = notify(&state, workspace, &form, &submission_id, &answers).await;
     if form.settings.store {
         if sqlx::query(&crate::db::sql(
             "UPDATE form_submissions SET mail_status = ? WHERE id = ? AND workspace_id = ?",
@@ -569,12 +569,18 @@ pub(super) async fn submit(
     }
 }
 
-async fn notify(form: &FormDefinition, id: &str, answers: &[Answer]) -> (bool, &'static str) {
+async fn notify(
+    state: &AppState,
+    workspace: u64,
+    form: &FormDefinition,
+    id: &str,
+    answers: &[Answer],
+) -> (bool, &'static str) {
     let s = &form.settings;
     if !s.notify && !s.confirmation {
         return (true, "disabled");
     }
-    let Some(service) = Sendmail::configured() else {
+    let Some(service) = super::super::mail::transport(&state.pool, workspace).await else {
         return (false, "failed");
     };
     let Ok(_permit) = MAIL_SLOTS.try_acquire() else {

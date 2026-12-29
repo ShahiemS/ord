@@ -1,7 +1,7 @@
 //! Workspace-activated native Forms bridge. No database or mail capabilities
 //! are added to the WASM sandbox.
 use super::*;
-use crate::mail::{MailService, Sendmail};
+use crate::mail::MailService;
 use axum::extract::{ConnectInfo, RawForm};
 use serde::{Deserialize, Serialize};
 use serde_json::json;

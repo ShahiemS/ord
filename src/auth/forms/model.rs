@@ -181,7 +181,9 @@ fn valid_name(value: &str) -> bool {
 }
 
 impl FormDefinition {
-    pub fn validate(&self, check_transport: bool) -> Result<(), String> {
+    /// `mail_ready` reports whether a mail transport resolves for the workspace;
+    /// pass `true` in tests or when transport checks should be skipped.
+    pub fn validate(&self, mail_ready: bool) -> Result<(), String> {
         let err = |s: &str| Err(s.to_owned());
         if self.name.trim().is_empty() || !single_line(&self.name, 120) {
             return err("Enter a form name of up to 120 characters.");
@@ -287,9 +289,9 @@ impl FormDefinition {
             return err("Add at least one visible input before publishing.");
         }
         if s.notify || s.confirmation {
-            if check_transport && Sendmail::configured().is_none() {
+            if !mail_ready {
                 return err(
-                    "Configure ORD_SENDMAIL_PATH and ORD_MAIL_FROM on the server before enabling email.",
+                    "Activate and configure the Mail plugin, or set ORD_SENDMAIL_PATH and ORD_MAIL_FROM on the server, before enabling email.",
                 );
             }
             if s.sender_name.trim().is_empty() || !crate::mail::valid_header(&s.sender_name) {

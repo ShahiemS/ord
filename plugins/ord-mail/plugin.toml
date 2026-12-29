@@ -1,0 +1,13 @@
+[plugin]
+id = "ord-mail"
+name = "Ord Mail"
+description = "Send workspace email through SMTP or Resend, with a built-in delivery test."
+version = "1.0.0"
+author = "Ord"
+min_ord_version = "0.1.26"
+ord_version = ">=0.1.26, <0.2.0"
+entrypoint = "ord:mail"
+
+[[nav]]
+label = "Mail"
+url = "/ord-manage/plugins/ord-mail/settings"

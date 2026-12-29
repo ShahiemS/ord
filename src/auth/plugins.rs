@@ -21,6 +21,8 @@ mod ai;
 mod business_importer;
 #[path = "forms.rs"]
 pub(super) mod forms;
+#[path = "mail.rs"]
+mod mail;
 
 const MAX_UPLOAD: usize = 8 * 1024 * 1024;
 const MAX_FILE: u64 = 2 * 1024 * 1024;
@@ -155,11 +157,16 @@ pub(super) struct Plugin {
     native_ai: bool,
     native_importer: bool,
     native_forms: bool,
+    native_mail: bool,
 }
 
 impl Plugin {
     fn ready(&self) -> bool {
-        self.wasm.is_some() || self.native_ai || self.native_importer || self.native_forms
+        self.wasm.is_some()
+            || self.native_ai
+            || self.native_importer
+            || self.native_forms
+            || self.native_mail
     }
 }
 
@@ -236,7 +243,8 @@ fn load_plugin(path: &std::path::Path) -> Option<Plugin> {
         && manifest.plugin.entrypoint == "ord:business-importer";
     let native_forms =
         manifest.plugin.id == "ord-forms" && manifest.plugin.entrypoint == "ord:forms";
-    let wasm = if native_ai || native_importer || native_forms {
+    let native_mail = manifest.plugin.id == "ord-mail" && manifest.plugin.entrypoint == "ord:mail";
+    let wasm = if native_ai || native_importer || native_forms || native_mail {
         None
     } else {
         crate::wasm::load(&path.join(&manifest.plugin.entrypoint))
@@ -282,6 +290,7 @@ fn load_plugin(path: &std::path::Path) -> Option<Plugin> {
         native_ai,
         native_importer,
         native_forms,
+        native_mail,
     })
 }
 
@@ -322,6 +331,7 @@ pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
     .await?;
     business_importer::initialize(pool).await?;
     forms::initialize(pool).await?;
+    mail::initialize(pool).await?;
     super::not_found::initialize(pool).await?;
     Ok(())
 }
@@ -769,7 +779,10 @@ async fn list(State(state): State<AppState>, headers: HeaderMap) -> PageResult {
                     if plugin.native_ai && active {
                         actions.push_str(&format!(r#"<a class="secondary" href="/ord-manage/plugins/{}/generate">Generate</a>"#, plugin.id));
                     }
-                    if !plugin.settings_fields.is_empty() {
+                    if !plugin.settings_fields.is_empty()
+                        || plugin.native_forms
+                        || plugin.native_mail
+                    {
                         actions.push_str(&format!(r#"<a class="secondary" href="/ord-manage/plugins/{}/settings">Settings</a>"#, plugin.id));
                     }
                 }
@@ -1167,6 +1180,9 @@ async fn settings(
     if plugin.native_forms {
         return forms::settings_page(&state, &ctx).await;
     }
+    if plugin.native_mail {
+        return mail::settings_page(&state, &ctx, &query).await;
+    }
     let saved: HashMap<String, String> = states(&state.pool, ctx.workspace_id)
         .await
         .ok()
@@ -1454,6 +1470,9 @@ async fn save_settings(
     if plugin.native_forms {
         return forms::save_settings(&state, &headers, &ctx, &values).await;
     }
+    if plugin.native_mail {
+        return mail::save_settings(&state, &headers, &ctx, &values).await;
+    }
     let collections = if plugin
         .settings_fields
         .iter()
@@ -1599,6 +1618,7 @@ pub(super) fn routes() -> Router<AppState> {
         .merge(ai::routes())
         .merge(business_importer::routes())
         .merge(forms::routes())
+        .merge(mail::routes())
         .route("/ord-manage/plugins", get(list))
         .route(
             "/ord-manage/plugins/install",
