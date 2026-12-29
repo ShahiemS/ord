@@ -94,8 +94,11 @@ fn encode(message: &Message, from: &str) -> Result<String, &'static str> {
         .as_ref()
         .map(|v| format!("Reply-To: {v}\r\n"))
         .unwrap_or_default();
+    let date = httpdate::fmt_http_date(std::time::SystemTime::now());
+    let domain = from.rsplit('@').next().unwrap_or("localhost");
+    let message_id = format!("{:032x}@{domain}", rand::random::<u128>());
     Ok(format!(
-        "From: {} <{}>\r\nTo: {}\r\n{reply}Subject: {}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n{body}\r\n",
+        "Date: {date}\r\nFrom: {} <{}>\r\nTo: {}\r\n{reply}Message-ID: <{message_id}>\r\nSubject: {}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n{body}\r\n",
         encoded(&message.sender_name),
         from,
         message.recipient,
