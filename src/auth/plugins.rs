@@ -444,18 +444,38 @@ fn analytics_tag(settings: &mut serde_json::Value) -> Option<(String, web::Analy
     }
     let cookie = match &settings["analytics_consent"] {
         serde_json::Value::Null | serde_json::Value::Bool(false) => "",
-        serde_json::Value::String(value) if matches!(value.as_str(), "" | "0" | "false" | "off" | "no") => "",
+        serde_json::Value::String(value)
+            if matches!(value.as_str(), "" | "0" | "false" | "off" | "no") =>
+        {
+            ""
+        }
         _ => {
-            let name = settings["analytics_consent_cookie"].as_str().unwrap_or("").trim();
-            if name.len() > 64 || !name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.')) {
+            let name = settings["analytics_consent_cookie"]
+                .as_str()
+                .unwrap_or("")
+                .trim();
+            if name.len() > 64
+                || !name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+            {
                 return None;
             }
-            if name.is_empty() { "ord_marketing_consent" } else { name }
+            if name.is_empty() {
+                "ord_marketing_consent"
+            } else {
+                name
+            }
         }
     };
     let nonce = super::new_token();
     let loader = include_str!("../assets/js/analytics.js");
-    Some((format!(r#"<script nonce="{nonce}" data-measurement="{id}" data-consent="{cookie}">{loader}</script>"#), web::AnalyticsNonce(nonce)))
+    Some((
+        format!(
+            r#"<script nonce="{nonce}" data-measurement="{id}" data-consent="{cookie}">{loader}</script>"#
+        ),
+        web::AnalyticsNonce(nonce),
+    ))
 }
 
 pub(super) async fn theme_hooks(
@@ -467,7 +487,8 @@ pub(super) async fn theme_hooks(
     let mut plugins = active(pool, workspace_id).await;
     let mut nonce = None;
     if let Some(index) = page.find("</head>") {
-        let tag = plugins.iter_mut()
+        let tag = plugins
+            .iter_mut()
             .find(|(plugin, _)| plugin.id == "ord-seo" && plugin.hooks.contains(&"theme.head"))
             .and_then(|(_, settings)| analytics_tag(settings));
         let mut head = hook_html(&plugins, "theme.head", data);
@@ -729,7 +750,11 @@ pub(super) async fn navigation_items(pool: &MySqlPool, workspace_id: u64) -> Vec
 
 /// Dashboard widget HTML from `admin.dashboard` hooks.
 pub(super) async fn dashboard_widgets(pool: &MySqlPool, workspace_id: u64) -> String {
-    hook_html(&active(pool, workspace_id).await, "admin.dashboard", &serde_json::json!({}))
+    hook_html(
+        &active(pool, workspace_id).await,
+        "admin.dashboard",
+        &serde_json::json!({}),
+    )
 }
 
 /// Plugin-declared custom entry fields, namespaced as `plugin_{id}_{key}`.
@@ -1768,6 +1793,51 @@ mod tests {
             assert!(!input(&saved).contains(" checked"));
             saved.insert(key.to_owned(), "true".to_owned());
             assert!(input(&saved).contains(" checked"));
+        }
+    }
+
+    #[test]
+    fn analytics_loader_is_unique_and_keeps_seo_metadata() {
+        let plugin = load_plugin(std::path::Path::new("plugins/ord-seo")).unwrap();
+        let mut settings = serde_json::json!({
+            "google_analytics_id": " G-TEST123456 ",
+            "analytics_consent": "true",
+            "google_verification": "verify-site"
+        });
+        let (script, nonce) = analytics_tag(&mut settings).unwrap();
+        assert!(script.contains(&format!(r#"nonce="{}""#, nonce.0)));
+        assert!(
+            script.contains(
+                r#"data-measurement="G-TEST123456" data-consent="ord_marketing_consent""#
+            )
+        );
+        let head = hook_html(
+            &[(plugin, settings)],
+            "theme.head",
+            &serde_json::json!({"title":"Test","fields":{}}),
+        );
+        assert!(head.contains("verify-site"));
+        assert!(!head.contains("gtag"));
+        assert!(!head.contains("G-TEST123456"));
+    }
+
+    #[test]
+    fn analytics_validates_settings_and_uses_fresh_nonces() {
+        let mut settings = serde_json::json!({"google_analytics_id":"G-TEST123456", "analytics_consent":true,"analytics_consent_cookie":"custom.1"});
+        let (first, a) = analytics_tag(&mut settings.clone()).unwrap();
+        assert!(first.contains(r#"data-consent="custom.1""#));
+        settings["analytics_consent"] = serde_json::json!("false");
+        let (second, b) = analytics_tag(&mut settings.clone()).unwrap();
+        assert!(second.contains(r#"data-consent="""#));
+        assert_ne!(a.0, b.0);
+        for mut invalid in [
+            serde_json::json!({}),
+            serde_json::json!({"google_analytics_id":"G-"}),
+            serde_json::json!({"google_analytics_id":"G-ABC\" onerror=alert(1)"}),
+            serde_json::json!({"google_analytics_id":"G-ABC","analytics_consent":"true","analytics_consent_cookie":"bad;name"}),
+        ] {
+            assert!(analytics_tag(&mut invalid).is_none());
+            assert!(invalid.get("google_analytics_id").is_none());
         }
     }
 

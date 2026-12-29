@@ -1413,7 +1413,7 @@ async fn public_entry(
     } else {
         ""
     };
-    let page = if let Some(theme) = theme {
+    let mut page = if let Some(theme) = theme {
         let siblings = sqlx::query(&crate::db::sql("SELECT title, slug, CAST(data AS CHAR) AS data, DATE_FORMAT(created_at, '%Y-%m-%dT%H:%i:%sZ') AS created FROM content_entries WHERE content_type_id = ? AND status = 'published' AND hidden = 0 ORDER BY updated_at DESC, id DESC LIMIT 50"))
             .bind(row.get::<u64, _>("collection_id"))
             .fetch_all(pool)
@@ -1514,7 +1514,6 @@ async fn public_entry(
             r#"<!doctype html><html lang="{language}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">{robots}<title>{title} · {site}</title><link rel="stylesheet" href="/assets/site.css"></head><body><main class="public-main"><article class="card public-article"><p class="eyebrow">{site}</p><h1>{title}</h1><dl>{body}</dl></article></main></body></html>"#
         )
     };
-    let mut page = page;
     let analytics = {
         let breadcrumbs = schema_breadcrumbs(pool, workspace_id, path, &title_raw).await;
         let meta = serde_json::json!({

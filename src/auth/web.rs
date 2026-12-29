@@ -32,7 +32,7 @@ fn content_policy(analytics: Option<&AnalyticsNonce>) -> HeaderValue {
         Some(AnalyticsNonce(nonce)) => (
             format!(" 'nonce-{nonce}'"),
             " https://www.googletagmanager.com https://*.google-analytics.com",
-            " https://www.googletagmanager.com https://*.google-analytics.com https://*.analytics.google.com https://*.google.com",
+            " https://www.googletagmanager.com https://*.google-analytics.com https://analytics.google.com https://*.analytics.google.com https://www.google.com",
         ),
         None => (String::new(), "", ""),
     };
@@ -1161,6 +1161,23 @@ mod tests {
             .next()
             .unwrap()
             .to_owned()
+    }
+
+    #[test]
+    fn analytics_policy_requires_a_response_nonce() {
+        let standard = content_policy(None);
+        let standard = standard.to_str().unwrap();
+        assert!(standard.contains("script-src 'self';"));
+        assert!(!standard.contains("google"));
+        let policy = content_policy(Some(&AnalyticsNonce("abcd".to_owned())));
+        let policy = policy.to_str().unwrap();
+        assert!(policy.contains("script-src 'self' 'nonce-abcd';"));
+        assert!(policy.contains(
+            "connect-src 'self' https://www.googletagmanager.com https://*.google-analytics.com"
+        ));
+        assert!(!policy.contains("unsafe-inline"));
+        assert!(!policy.contains("unsafe-eval"));
+        assert!(policy.contains("style-src 'self';"));
     }
 
     #[tokio::test]
