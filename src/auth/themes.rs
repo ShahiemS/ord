@@ -365,6 +365,7 @@ pub(super) struct CollectionQuery {
     pub(super) skip: u16,
     pub(super) filter: Option<CollectionFilter>,
     pub(super) related: bool,
+    pub(super) nonempty: bool,
     pub(super) match_title: Option<String>,
     pub(super) match_field: Option<String>,
     pub(super) same_field: Option<String>,
@@ -381,6 +382,7 @@ impl CollectionQuery {
         let mut skip = 0;
         let mut filter = None;
         let mut related = false;
+        let mut nonempty = false;
         let mut match_title = None;
         let mut match_field = None;
         let mut same_field = None;
@@ -393,6 +395,8 @@ impl CollectionQuery {
                 paginated = true;
             } else if option == "related" && !related {
                 related = true;
+            } else if option == "nonempty" && !nonempty {
+                nonempty = true;
             } else if option == "sort:title" && !alphabetical {
                 alphabetical = true;
             } else if let Some(value) = option.strip_prefix("limit:") {
@@ -459,6 +463,7 @@ impl CollectionQuery {
             skip,
             filter,
             related,
+            nonempty,
             match_title,
             match_field,
             same_field,
@@ -2305,6 +2310,9 @@ mod tests {
         let query = CollectionQuery::parse("collection:companies same:stadsdeel limit:6").unwrap();
         assert_eq!(query.same_field.as_deref(), Some("stadsdeel"));
         assert_eq!(query.limit, 6);
+        let nonempty = CollectionQuery::parse("collection:categories nonempty sort:title").unwrap();
+        assert!(nonempty.nonempty);
+        assert!(CollectionQuery::parse("collection:categories nonempty nonempty").is_none());
         for invalid in [
             "collection:companies same:",
             "collection:companies same:stadsdeel same:categorie",

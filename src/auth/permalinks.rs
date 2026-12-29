@@ -970,6 +970,19 @@ fn collection_query<'a>(
             .push_bind(current.map(|entry| entry.id))
             .push(")");
     }
+    // Keeps only entries that are the target of at least one relation from a
+    // published, permalinked entry in the workspace — e.g. categories that
+    // actually have companies (`collection:categories nonempty`).
+    if collection.nonempty {
+        query
+            .push(crate::db::sql(
+                " AND EXISTS (SELECT 1 FROM content_entry_relations r JOIN content_entries re ON re.id = r.entry_id JOIN content_types rt ON rt.id = re.content_type_id WHERE r.target_id = e.id AND rt.workspace_id = ",
+            ))
+            .push_bind(workspace_id)
+            .push(crate::db::sql(
+                " AND re.status = 'published' AND re.hidden = 0 AND rt.permalink_pattern IS NOT NULL AND re.slug IS NOT NULL)",
+            ));
+    }
     if let Some(key) = &collection.match_title {
         query
             .push(" AND LOWER(TRIM(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(e.data, ")
@@ -1760,6 +1773,10 @@ mod tests {
         let category_id = sqlx::query(&crate::db::sql(
             "INSERT INTO content_entries (content_type_id, title, slug, status, data, created_at, updated_at) VALUES (?, 'Winkelen', 'winkelen', 'published', '{}', UTC_TIMESTAMP(), UTC_TIMESTAMP())",
         )).bind(sites[0].1["categories"]).execute(&pool).await.unwrap().last_insert_id();
+        // A category with no related companies must stay out of `nonempty` loops.
+        sqlx::query(&crate::db::sql(
+            "INSERT INTO content_entries (content_type_id, title, slug, status, data, created_at, updated_at) VALUES (?, 'Leegstand', 'leegstand', 'published', '{}', UTC_TIMESTAMP(), UTC_TIMESTAMP())",
+        )).bind(sites[0].1["categories"]).execute(&pool).await.unwrap();
         for (site, district, count, status) in [
             (0, "Haven", 31, "published"),
             (0, "Buiten", 55, "published"),
@@ -1858,6 +1875,13 @@ mod tests {
         assert!(!first.contains("results-empty"));
         assert!(!first.contains("results.js"));
         assert!(first.contains(&format!("href=\"{base}/almere-haven?page=2\"")));
+        // `nonempty` keeps only categories with related companies; the header
+        // dropdown intentionally still lists every category.
+        let filters: Vec<String> = scraper::Html::parse_document(&first)
+            .select(&scraper::Selector::parse(".aside-filters a.menu-item").unwrap())
+            .map(|link| link.text().collect())
+            .collect();
+        assert_eq!(filters, ["Winkelen"]);
         let (status, second) = get(&app, &format!("{base}/almere-haven?page=2")).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(titles(&second).len(), 15);
