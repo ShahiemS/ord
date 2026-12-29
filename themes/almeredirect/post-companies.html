@@ -35,10 +35,40 @@
         {{#if afbeelding}}<img src="{{field:afbeelding}}" loading="lazy" decoding="async" fetchpriority="high" decoding="async" class="h-64 w-full object-cover sm:h-80" alt="{{title}}">{{/if}}
       </div>
 
-      <section class="mt-8 rounded-lg border border-line p-5 sm:p-6">
+      <section class="ad-value mt-8 rounded-lg border border-line p-5 sm:p-6">{{#if beschrijving}}
         <h2 class="section-title">Over {{title}}</h2>
-        {{#if beschrijving}}<p class="mt-4 max-w-[68ch] text-base leading-[1.85] text-body">{{field:beschrijving}}</p>{{/if}}
-      </section>
+        <div class="mt-4 max-w-[68ch] text-base leading-[1.85] text-body">{{field:beschrijving}}</div>
+      {{else}}{{#if omschrijving}}
+        <h2 class="section-title">Over {{title}}</h2>
+        <div class="mt-4 max-w-[68ch] text-base leading-[1.85] text-body">{{field:omschrijving}}</div>
+      {{else}}{{#if description}}
+        <h2 class="section-title">Over {{title}}</h2>
+        <div class="mt-4 max-w-[68ch] text-base leading-[1.85] text-body">{{field:description}}</div>
+      {{else}}{{#if bedrijfsbeschrijving}}
+        <h2 class="section-title">Over {{title}}</h2>
+        <div class="mt-4 max-w-[68ch] text-base leading-[1.85] text-body">{{field:bedrijfsbeschrijving}}</div>
+      {{else}}{{#if bedrijfsomschrijving}}
+        <h2 class="section-title">Over {{title}}</h2>
+        <div class="mt-4 max-w-[68ch] text-base leading-[1.85] text-body">{{field:bedrijfsomschrijving}}</div>
+      {{else}}{{#if seo_beschrijving}}
+        <h2 class="section-title">Over {{title}}</h2>
+        <div class="mt-4 max-w-[68ch] text-base leading-[1.85] text-body">{{field:seo_beschrijving}}</div>
+      {{else}}{{#if korte_beschrijving}}
+        <h2 class="section-title">Over {{title}}</h2>
+        <div class="mt-4 max-w-[68ch] text-base leading-[1.85] text-body">{{field:korte_beschrijving}}</div>
+      {{else}}{{#if korte_omschrijving}}
+        <h2 class="section-title">Over {{title}}</h2>
+        <div class="mt-4 max-w-[68ch] text-base leading-[1.85] text-body">{{field:korte_omschrijving}}</div>
+      {{else}}{{#if short_description}}
+        <h2 class="section-title">Over {{title}}</h2>
+        <div class="mt-4 max-w-[68ch] text-base leading-[1.85] text-body">{{field:short_description}}</div>
+      {{else}}{{#if excerpt}}
+        <h2 class="section-title">Over {{title}}</h2>
+        <div class="mt-4 max-w-[68ch] text-base leading-[1.85] text-body">{{field:excerpt}}</div>
+      {{else}}{{#if intro}}
+        <h2 class="section-title">Over {{title}}</h2>
+        <div class="mt-4 max-w-[68ch] text-base leading-[1.85] text-body">{{field:intro}}</div>
+      {{/if}}{{/if}}{{/if}}{{/if}}{{/if}}{{/if}}{{/if}}{{/if}}{{/if}}{{/if}}{{/if}}</section>
     </div>
 
     <aside class="flex min-w-0 flex-col gap-5">
