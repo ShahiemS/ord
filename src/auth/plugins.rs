@@ -434,26 +434,65 @@ pub(super) async fn hook_html(
     html
 }
 
-/// First non-empty `sitemap` hook output — the sitemap XML document.
+/// Keep plugin priority and the existing WASM hook contract for third-party
+/// plugins. Ord SEO renders in bounded pages without a site-wide WASM payload.
 pub(super) async fn sitemap_xml(
     pool: &MySqlPool,
     workspace_id: u64,
-    data: &serde_json::Value,
-) -> Option<String> {
+    request_base: &str,
+    path: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    use super::permalinks::sitemap;
+    let mut legacy_data = None;
     for (plugin, settings) in active(pool, workspace_id).await {
         if !plugin.hooks.contains(&"sitemap") {
             continue;
         }
+        if plugin.id == "ord-seo" {
+            if settings["sitemap_enabled"] == "true" || settings["sitemap_enabled"] == true {
+                return sitemap::render(pool, workspace_id, request_base, path, &settings).await;
+            }
+            continue;
+        }
+        if path != "/sitemap.xml" {
+            continue;
+        }
+        let data = match &legacy_data {
+            Some(data) => data,
+            None => {
+                legacy_data.insert(sitemap::legacy_data(pool, workspace_id, request_base).await?)
+            }
+        };
         if let Some(output) = invoke(&plugin, &settings, "sitemap", data) {
             let xml = output
                 .as_str()
                 .or_else(|| output.get("xml").and_then(|v| v.as_str()));
             if let Some(xml) = xml.filter(|xml| !xml.trim().is_empty()) {
-                return Some(xml.to_owned());
+                return Ok(Some(xml.to_owned()));
             }
         }
     }
-    None
+    Ok(None)
+}
+
+// Don't advertise an unavailable sitemap on sites with indexing disabled.
+// These settings are request-local. The saved checkbox remains unchanged.
+async fn discovery_plugins(
+    pool: &MySqlPool,
+    workspace_id: u64,
+    noindex: bool,
+) -> Vec<(Plugin, serde_json::Value)> {
+    let mut plugins = active(pool, workspace_id).await;
+    if noindex {
+        for (plugin, settings) in &mut plugins {
+            if plugin.id == "ord-seo"
+                && let Some(map) = settings.as_object_mut()
+            {
+                map.insert("sitemap_enabled".into(), serde_json::json!("false"));
+            }
+        }
+    }
+    plugins
 }
 
 /// First non-empty `robots` hook output — the robots.txt body.
@@ -461,8 +500,9 @@ pub(super) async fn robots_txt(
     pool: &MySqlPool,
     workspace_id: u64,
     data: &serde_json::Value,
+    noindex: bool,
 ) -> Option<String> {
-    for (plugin, settings) in active(pool, workspace_id).await {
+    for (plugin, settings) in discovery_plugins(pool, workspace_id, noindex).await {
         if !plugin.hooks.contains(&"robots") {
             continue;
         }
@@ -498,8 +538,9 @@ pub(super) async fn llms_txt(
     pool: &MySqlPool,
     workspace_id: u64,
     data: &serde_json::Value,
+    noindex: bool,
 ) -> Option<String> {
-    for (plugin, settings) in active(pool, workspace_id).await {
+    for (plugin, settings) in discovery_plugins(pool, workspace_id, noindex).await {
         if let Some(output) = invoke(&plugin, &settings, "llms", data)
             && let Some(text) = output.get("text").and_then(|value| value.as_str())
             && !text.trim().is_empty()

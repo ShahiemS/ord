@@ -1216,7 +1216,7 @@ async fn entries(
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or_default();
                 column_meta.push_str(&format!(
-                    r#"<span class="inline-flex items-center gap-1.5 text-[13px] text-slate-500"><span class="font-semibold text-slate-400">{}</span>{}</span>"#,
+                    r#"<span class="inline-flex items-center gap-1.5 text-[13px] text-slate-500"><span class="font-bold text-slate-600">{}</span>{}</span>"#,
                     web::escape(&field.label),
                     entry_column_value(&field.kind, raw)
                 ));

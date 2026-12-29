@@ -1,0 +1,27 @@
+<section class="mx-auto w-full max-w-[1300px] py-8 sm:py-10" aria-label="Bedrijvenoverzicht">
+  {{#if heading}}<h2 class="section-title">{{heading}}</h2>{{/if}}
+  {{#if intro}}<p class="mt-2 max-w-2xl text-[15px] leading-[1.7] text-body">{{intro}}</p>{{/if}}
+  {{#if results_total}}<p class="mt-2 text-sm text-muted">{{results_total}} bedrijven gevonden</p>{{/if}}
+  <div class="mt-5 grid gap-4">
+    {{#each collection:companies sort:title paginate limit:15}}<a href="{{url}}" class="block rounded-lg border border-line p-4 transition hover:border-teal sm:p-5" data-entry="{{slug}}">
+      <div class="flex flex-col gap-4 sm:flex-row sm:items-start">
+        <div class="relative block h-44 shrink-0 overflow-hidden rounded-lg bg-mint/35 sm:h-36 sm:w-48">{{#if afbeelding}}<img src="{{field:afbeelding}}" loading="lazy" decoding="async" class="absolute inset-0 size-full object-cover" alt="" aria-hidden="true">{{/if}}<span class="absolute bottom-3 left-3 flex size-10 items-center justify-center rounded-lg bg-white text-muted shadow-lg"><img src="/themes/almeredirect/assets/icons/Restaurant01IconGray.svg" class="icon" alt="" aria-hidden="true"></span></div>
+        <div class="min-w-0 flex-1">
+          <h3 class="card-title">{{title}}</h3>
+          <p class="mt-1 flex items-center gap-1.5 text-sm text-muted"><img src="/themes/almeredirect/assets/icons/Location01Icon.svg" class="icon size-4" alt="" aria-hidden="true"> {{field:stadsdeel}}</p>
+          <p class="mt-3 text-[15px] leading-[1.7] text-body">{{field:beschrijving}}</p>
+          <div class="mt-3 flex flex-wrap gap-2 text-[13px] font-bold text-petrol"><span class="rounded-full bg-mint px-3 py-1">{{field:categorie}}</span></div>
+        </div>
+        <div class="flex flex-row items-center gap-3 sm:flex-col sm:items-end">
+          <span class="btn-outline">Bekijk bedrijf</span>
+        </div>
+      </div>
+    </a>{{/each}}
+    {{#if results_empty}}<p class="rounded-lg border border-line p-5 text-[15px] text-body">Nog geen bedrijven gevonden.</p>{{/if}}
+    {{#if pagination}}<nav id="results-pagination" class="mt-7 flex flex-wrap items-center justify-center gap-2" aria-label="Paginering">
+      {{#if pagination_previous_url}}<a href="{{pagination_previous_url}}" rel="prev" class="btn-primary min-h-10 px-4 py-2 text-sm">Vorige</a>{{/if}}
+      {{pagination_links}}
+      {{#if pagination_next_url}}<a href="{{pagination_next_url}}" rel="next" class="btn-primary min-h-10 px-4 py-2 text-sm">Volgende <img src="/themes/almeredirect/assets/icons/ArrowRight01Icon.svg" class="icon" alt="" aria-hidden="true"></a>{{/if}}
+    </nav>{{/if}}
+  </div>
+</section>

@@ -471,9 +471,29 @@ fn template_collections<'a>(
         .filter_map(|name| CollectionQuery::parse(name.trim()))
 }
 
+/// Block types present on the rendered entry. `blocks` fields keep their
+/// block array as a JSON string in the entry's `data`; any field value that
+/// parses as such an array contributes each block's `type`. Only partials the
+/// page can actually render count toward the collection queries — and the
+/// one `paginate` loop allowed per page.
+pub(super) fn used_block_types(values: &Values) -> std::collections::HashSet<String> {
+    values
+        .values()
+        .filter_map(|raw| serde_json::from_str::<Vec<serde_json::Value>>(raw).ok())
+        .flatten()
+        .filter_map(|block| {
+            block
+                .get("type")
+                .and_then(|kind| kind.as_str())
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
 pub(super) fn referenced_collections(
     theme: &Theme,
     collection_slug: Option<&str>,
+    block_types: &std::collections::HashSet<String>,
 ) -> std::collections::BTreeSet<CollectionQuery> {
     template_collections(
         [
@@ -483,7 +503,11 @@ pub(super) fn referenced_collections(
             &theme.page,
         ]
         .into_iter()
-        .chain(theme.blocks.values().map(String::as_str)),
+        .chain(
+            theme.blocks.iter().filter_map(|(kind, template)| {
+                block_types.contains(kind).then_some(template.as_str())
+            }),
+        ),
     )
     .collect()
 }
@@ -666,13 +690,17 @@ pub(super) struct BlockScope<'a> {
     pub(super) site: &'a Values,
     pub(super) site_html: &'a std::collections::HashSet<String>,
     pub(super) plugins: &'a Values,
+    /// Page-level vars (pagination/results tokens) resolvable inside partials.
+    pub(super) vars: &'a Values,
 }
 
 /// Fills a `block-<type>.html` partial with one block's values. Every token is
 /// escaped except `{{html}}`, which holds sanitized rich text. Partials support
 /// `{{#each}}` repeaters, `{{#if}}…{{else}}…{{/if}}` conditionals over the
-/// block's stored values, and `{{#each collection:…}}` loops rendered like
-/// template-level collection loops (fields escaped as plain text).
+/// block's stored values, `{{#each collection:…}}` loops rendered like
+/// template-level collection loops (fields escaped as plain text), and the
+/// page's pagination/results vars (`{{pagination_links}}`, `{{results_total}}`,
+/// …) — a block field always wins when a name collides.
 fn fill_block(
     template: &str,
     block: &serde_json::Map<String, serde_json::Value>,
@@ -757,12 +785,16 @@ fn fill_block(
                     }
                     None => (&after[..end_start], ""),
                 };
+                let truthy = if block.contains_key(key.trim()) {
+                    block_truthy(block, key.trim())
+                } else {
+                    scope.vars.get(key.trim()).is_some_and(|value| {
+                        let value = value.trim();
+                        !value.is_empty() && !matches!(value, "false" | "0" | "null")
+                    })
+                };
                 output.push_str(&fill_block(
-                    if block_truthy(block, key.trim()) {
-                        then_html
-                    } else {
-                        else_html
-                    },
+                    if truthy { then_html } else { else_html },
                     block,
                     scope,
                 ));
@@ -782,14 +814,15 @@ fn fill_block(
             Some((key, "raw")) => (key.trim(), true),
             _ => (token, token == "html"),
         };
-        let value = block
-            .get(key)
-            .and_then(|value| value.as_str())
-            .unwrap_or_default();
-        if raw {
+        if let Some(value) = block.get(key).and_then(|value| value.as_str()) {
+            if raw {
+                output.push_str(value);
+            } else {
+                output.push_str(&web::escape(value));
+            }
+        } else if let Some(value) = scope.vars.get(key) {
+            // Page vars (e.g. pagination_links) are already escaped or built HTML.
             output.push_str(value);
-        } else {
-            output.push_str(&web::escape(value));
         }
         rest = after;
     }
@@ -1678,7 +1711,7 @@ mod tests {
             not_found: None,
         };
         assert_eq!(
-            referenced_collections(&theme, None),
+            referenced_collections(&theme, None, &std::collections::HashSet::new()),
             std::collections::BTreeSet::from([
                 CollectionQuery::parse("collection:categories").unwrap(),
                 CollectionQuery::parse("collection:news").unwrap(),
@@ -1687,7 +1720,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            referenced_collections(&theme, Some("custom")),
+            referenced_collections(&theme, Some("custom"), &std::collections::HashSet::new()),
             std::collections::BTreeSet::from([
                 CollectionQuery::parse("collection:categories").unwrap(),
                 CollectionQuery::parse("collection:news").unwrap(),
@@ -1804,24 +1837,32 @@ mod tests {
         }
     }
 
-    fn empty_block_scope() -> (Values, Values, std::collections::HashSet<String>, Values) {
+    fn empty_block_scope() -> (
+        Values,
+        Values,
+        std::collections::HashSet<String>,
+        Values,
+        Values,
+    ) {
         (
             Values::new(),
             Values::new(),
             std::collections::HashSet::new(),
+            Values::new(),
             Values::new(),
         )
     }
 
     #[test]
     fn blocks_render_with_theme_partials_or_defaults() {
-        let (menus, site, site_html, plugins) = empty_block_scope();
+        let (menus, site, site_html, plugins, vars) = empty_block_scope();
         let scope = BlockScope {
             entries: &[],
             menus: &menus,
             site: &site,
             site_html: &site_html,
             plugins: &plugins,
+            vars: &vars,
         };
         let data = r#"[{"type":"heading","level":"h3","text":"Welkom"},{"type":"text","html":"<p>Body</p>"},{"type":"quote","text":"Mooi","cite":"Sanne"},{"type":"image","url":"/uploads/k/foto.jpg","alt":"Foto"},{"type":"divider"},{"type":"unknown"}]"#;
         let defaults = render_blocks(data, &HashMap::new(), &scope);
@@ -1851,13 +1892,14 @@ mod tests {
 
     #[test]
     fn form_helpers_and_form_blocks_share_workspace_resolved_markers() {
-        let (menus, site, site_html, plugins) = empty_block_scope();
+        let (menus, site, site_html, plugins, vars) = empty_block_scope();
         let scope = BlockScope {
             entries: &[],
             menus: &menus,
             site: &site,
             site_html: &site_html,
             plugins: &plugins,
+            vars: &vars,
         };
         let data = r#"[{"type":"form","form_id":"12"}]"#;
         assert_eq!(
@@ -1886,13 +1928,14 @@ mod tests {
 
     #[test]
     fn block_partials_support_if_else_conditionals() {
-        let (menus, site, site_html, plugins) = empty_block_scope();
+        let (menus, site, site_html, plugins, vars) = empty_block_scope();
         let scope = BlockScope {
             entries: &[],
             menus: &menus,
             site: &site,
             site_html: &site_html,
             plugins: &plugins,
+            vars: &vars,
         };
         let templates = HashMap::from([(
             "text-image".into(),
@@ -1920,7 +1963,7 @@ mod tests {
 
     #[test]
     fn block_partials_loop_referenced_collections() {
-        let (menus, site, site_html, plugins) = empty_block_scope();
+        let (menus, site, site_html, plugins, vars) = empty_block_scope();
         let query = CollectionQuery::parse("collection:posts limit:2").unwrap();
         let entries = [
             Entry {
@@ -1951,6 +1994,7 @@ mod tests {
             site: &site,
             site_html: &site_html,
             plugins: &plugins,
+            vars: &vars,
         };
         let templates = HashMap::from([(
             "nieuws".into(),
@@ -1960,6 +2004,97 @@ mod tests {
         assert!(html.contains(r#"<a href="/nieuws/eerste">Eerste — 1Almere</a>"#));
         assert!(html.contains(r#"<a href="/nieuws/tweede">Tweede — </a>"#));
         assert!(!html.contains("Sibling"));
+    }
+
+    #[test]
+    fn block_partial_queries_only_count_when_the_page_uses_the_block() {
+        let theme = Theme {
+            slug: "t".into(),
+            name: "T".into(),
+            page: "{{content}}".into(),
+            post: "{{#each collection:city paginate limit:15}}{{title}}{{/each}}".into(),
+            posts: HashMap::new(),
+            blocks: HashMap::from([
+                (
+                    "list".into(),
+                    "{{#each collection:companies paginate limit:15}}{{title}}{{/each}}".into(),
+                ),
+                ("cta".into(), "CTA {{heading}}".into()),
+            ]),
+            header: String::new(),
+            footer: String::new(),
+            has_css: false,
+            not_found: None,
+        };
+        assert_eq!(
+            referenced_collections(&theme, None, &std::collections::HashSet::new()),
+            std::collections::BTreeSet::from([CollectionQuery::parse(
+                "collection:city paginate limit:15"
+            )
+            .unwrap()])
+        );
+        let used = std::collections::HashSet::from(["list".to_owned(), "cta".to_owned()]);
+        let collections = referenced_collections(&theme, None, &used);
+        assert!(
+            collections.contains(
+                &CollectionQuery::parse("collection:companies paginate limit:15").unwrap()
+            )
+        );
+        let values = Values::from([
+            (
+                "body".into(),
+                r#"[{"type":"list","heading":"x"},{"type":"cta"},{"type":"text","html":"<p>b</p>"}]"#
+                    .into(),
+            ),
+            ("notes".into(), "plain text".into()),
+        ]);
+        assert_eq!(
+            used_block_types(&values),
+            std::collections::HashSet::from([
+                "list".to_owned(),
+                "cta".to_owned(),
+                "text".to_owned()
+            ])
+        );
+    }
+
+    #[test]
+    fn block_partials_render_pagination_vars() {
+        let (menus, site, site_html, plugins, _unused) = empty_block_scope();
+        let vars = Values::from([
+            ("pagination".into(), "true".into()),
+            (
+                "pagination_links".into(),
+                r#"<a class="pagination-link" href="/?page=2">2</a>"#.into(),
+            ),
+            ("pagination_next_url".into(), "/?page=2".into()),
+            ("results_empty".into(), "false".into()),
+            ("results_total".into(), "42".into()),
+        ]);
+        let scope = BlockScope {
+            entries: &[],
+            menus: &menus,
+            site: &site,
+            site_html: &site_html,
+            plugins: &plugins,
+            vars: &vars,
+        };
+        let templates = HashMap::from([(
+            "list".into(),
+            concat!(
+                "{{results_total}} gevonden",
+                "{{#if results_empty}}leeg{{/if}}",
+                "{{#if pagination}}<nav>{{pagination_links}}",
+                "{{#if pagination_next_url}}<a href=\"{{pagination_next_url}}\">Volgende</a>{{/if}}",
+                "{{/if}}"
+            )
+            .into(),
+        )]);
+        let html = render_blocks(r#"[{"type":"list"}]"#, &templates, &scope);
+        assert!(html.contains("42 gevonden"));
+        assert!(!html.contains("leeg"));
+        assert!(html.contains(r#"<a class="pagination-link" href="/?page=2">2</a>"#));
+        assert!(html.contains(r#"<a href="/?page=2">Volgende</a>"#));
     }
 
     #[test]
@@ -2064,9 +2199,16 @@ mod tests {
 
     #[test]
     fn search_fields_are_explicit_and_validated() {
-        let query = CollectionQuery::parse("collection:companies search:title,stadsdeel paginate").unwrap();
+        let query =
+            CollectionQuery::parse("collection:companies search:title,stadsdeel paginate").unwrap();
         assert_eq!(query.search_fields, ["title", "stadsdeel"]);
-        for invalid in ["search:", "search:title,", "search:a.b", "search:a search:b", "search:a,b,c,d,e,f,g,h,i"] {
+        for invalid in [
+            "search:",
+            "search:title,",
+            "search:a.b",
+            "search:a search:b",
+            "search:a,b,c,d,e,f,g,h,i",
+        ] {
             assert!(CollectionQuery::parse(&format!("collection:companies {invalid}")).is_none());
         }
     }

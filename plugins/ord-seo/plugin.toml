@@ -120,7 +120,15 @@ label = "Enable XML sitemap"
 kind = "boolean"
 section = "Sitemap"
 category = "Crawling"
-hint = "Serves a sitemap at /sitemap.xml on the site domain."
+hint = "Publishes a sitemap index at /sitemap.xml with separate files for each selected collection."
+
+[[settings.fields]]
+key = "sitemap_page_size"
+label = "URLs per sitemap file"
+kind = "select"
+options = ["100", "500", "1000", "2500", "5000"]
+section = "Sitemap"
+hint = "Defaults to 1,000 URLs. Larger collections are split into numbered files automatically."
 
 [[settings.fields]]
 key = "sitemap_collections"

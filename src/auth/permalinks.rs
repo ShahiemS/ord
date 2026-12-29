@@ -9,6 +9,8 @@ use axum::{
 use sqlx::{MySql, MySqlConnection, MySqlPool, QueryBuilder, Row};
 use std::{collections::HashMap, net::SocketAddr};
 
+pub(super) mod sitemap;
+
 pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
     for (table, column, statement) in [
         (
@@ -401,9 +403,9 @@ pub(super) async fn public_by_domain(
     let Some(domain) = host(&headers, &uri) else {
         return not_found();
     };
-    if uri.path() != "/"
-        && !matches!(uri.path(), "/sitemap.xml" | "/robots.txt" | "/llms.txt")
-        && split_path(uri.path().trim_end_matches('/')).is_none()
+    let is_sitemap = sitemap::is_path(uri.path());
+    let is_site_file = is_sitemap || matches!(uri.path(), "/robots.txt" | "/llms.txt");
+    if uri.path() != "/" && !is_site_file && split_path(uri.path().trim_end_matches('/')).is_none()
     {
         return not_found();
     }
@@ -417,7 +419,7 @@ pub(super) async fn public_by_domain(
         Ok(rows) => rows,
         Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
-    if matches!(uri.path(), "/sitemap.xml" | "/robots.txt" | "/llms.txt") {
+    if is_site_file {
         let workspace_id = match sites.as_slice() {
             [site] => Some(site.get("id")),
             [] => {
@@ -440,8 +442,8 @@ pub(super) async fn public_by_domain(
             return not_found();
         };
         let base = base_url(&state, &headers);
-        return if uri.path() == "/sitemap.xml" {
-            sitemap(&state.pool, workspace_id, &base).await
+        return if is_sitemap {
+            sitemap(&state.pool, workspace_id, &base, uri.path()).await
         } else if uri.path() == "/robots.txt" {
             robots(&state.pool, workspace_id, &base).await
         } else {
@@ -463,99 +465,45 @@ pub(super) async fn public_by_domain(
     .await
 }
 
-/// Serves `/sitemap.xml` when an active plugin implements the `sitemap` hook.
-/// The plugin receives its settings plus every published entry's URL and can
-/// decide what to include.
-async fn sitemap(pool: &MySqlPool, workspace_id: u64, request_base: &str) -> Response {
-    let rows = match sqlx::query(&crate::db::sql("SELECT e.id AS entry_id, e.title, e.slug, DATE_FORMAT(e.updated_at, '%Y-%m-%d') AS updated, CAST(e.data AS CHAR) AS data, t.id AS collection_id, t.permalink_pattern, t.permalink_slash, w.homepage_entry_id, w.domain FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE t.workspace_id = ? AND e.status = 'published' ORDER BY e.updated_at DESC LIMIT 10000"))
-        .bind(workspace_id).fetch_all(pool).await {
-        Ok(rows) => rows,
-        Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    };
-    let domain = rows
-        .first()
-        .and_then(|row| row.get::<Option<String>, _>("domain"))
-        .unwrap_or_default();
-    let homepage = rows
-        .first()
-        .and_then(|row| row.get::<Option<u64>, _>("homepage_entry_id"));
-    let base = if domain.is_empty() {
-        request_base.trim_end_matches('/').to_owned()
-    } else {
-        format!("https://{domain}")
-    };
-    let entries = rows
-        .iter()
-        .filter_map(|row| {
-            let entry_id: u64 = row.get("entry_id");
-            let slug: String = row.get("slug");
-            let pattern: String = row
-                .get::<Option<String>, _>("permalink_pattern")
-                .unwrap_or_default();
-            let path = if Some(entry_id) == homepage {
-                "/".to_owned()
-            } else {
-                let mut path = pattern.replace("{slug}", &slug);
-                if row.get::<i32, _>("permalink_slash") != 0 {
-                    path.push('/');
-                }
-                path
-            };
-            if path.is_empty() {
-                return None;
-            }
-            let data: serde_json::Value = row
-                .get::<Option<String>, _>("data")
-                .and_then(|data| serde_json::from_str(&data).ok())
-                .unwrap_or_default();
-            let image = data
-                .as_object()
-                .into_iter()
-                .flat_map(|data| data.values())
-                .filter_map(serde_json::Value::as_str)
-                .find(|value| value.starts_with("/uploads/"))
-                .map(|value| format!("{base}{value}"))
-                .unwrap_or_default();
-            Some(serde_json::json!({
-                "url": format!("{base}{path}"),
-                "path": path,
-                "collection": row.get::<u64, _>("collection_id"),
-                "title": row.get::<String, _>("title"),
-                "updated": row.get::<String, _>("updated"),
-                "image": image,
-            }))
-        })
-        .collect::<Vec<_>>();
-    let data = serde_json::json!({ "domain": base, "entries": entries });
-    match super::plugins::sitemap_xml(pool, workspace_id, &data).await {
-        Some(xml) => (
+async fn sitemap(pool: &MySqlPool, workspace_id: u64, request_base: &str, path: &str) -> Response {
+    match super::plugins::sitemap_xml(pool, workspace_id, request_base, path).await {
+        Ok(Some(xml)) => (
             [(header::CONTENT_TYPE, "application/xml; charset=utf-8")],
             xml,
         )
             .into_response(),
-        None => themed_not_found(pool, workspace_id, "/sitemap.xml", request_base).await,
+        Ok(None) => themed_not_found(pool, workspace_id, path, request_base).await,
+        Err(_) => axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 
 /// Serves `/robots.txt` when an active plugin implements the `robots` hook.
 async fn robots(pool: &MySqlPool, workspace_id: u64, request_base: &str) -> Response {
-    let domain = match sqlx::query_scalar::<_, Option<String>>(&crate::db::sql(
-        "SELECT domain FROM workspaces WHERE id = ?",
+    let site = match sqlx::query(&crate::db::sql(
+        "SELECT domain, noindex FROM workspaces WHERE id = ?",
     ))
     .bind(workspace_id)
     .fetch_one(pool)
     .await
     {
-        Ok(domain) => domain.unwrap_or_default(),
+        Ok(site) => site,
         Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
+    let domain = site.get::<Option<&str>, _>("domain").unwrap_or_default();
     let base = if domain.is_empty() {
         request_base.trim_end_matches('/').to_owned()
     } else {
         format!("https://{domain}")
     };
     let data = serde_json::json!({ "domain": base });
-    match super::plugins::robots_txt(pool, workspace_id, &data).await {
+    match super::plugins::robots_txt(
+        pool,
+        workspace_id,
+        &data,
+        site.get::<i32, _>("noindex") != 0,
+    )
+    .await
+    {
         Some(text) => ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response(),
         None => themed_not_found(pool, workspace_id, "/robots.txt", request_base).await,
     }
@@ -563,7 +511,7 @@ async fn robots(pool: &MySqlPool, workspace_id: u64, request_base: &str) -> Resp
 
 async fn llms(pool: &MySqlPool, workspace_id: u64, request_base: &str) -> Response {
     let site = match sqlx::query(&crate::db::sql(
-        "SELECT domain, site_title, homepage_entry_id FROM workspaces WHERE id = ?",
+        "SELECT domain, site_title, homepage_entry_id, noindex FROM workspaces WHERE id = ?",
     ))
     .bind(workspace_id)
     .fetch_one(pool)
@@ -617,7 +565,14 @@ async fn llms(pool: &MySqlPool, workspace_id: u64, request_base: &str) -> Respon
         "site_title": site.get::<&str, _>("site_title"),
         "entries": entries,
     });
-    match super::plugins::llms_txt(pool, workspace_id, &data).await {
+    match super::plugins::llms_txt(
+        pool,
+        workspace_id,
+        &data,
+        site.get::<i32, _>("noindex") != 0,
+    )
+    .await
+    {
         Some(text) => ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response(),
         None => themed_not_found(pool, workspace_id, "/llms.txt", request_base).await,
     }
@@ -690,8 +645,15 @@ async fn public_preview(
         )
         .await;
     }
-    if path == "sitemap.xml" {
-        return sitemap(&state.pool, workspace_id, &base_url(&state, &headers)).await;
+    let public_path = format!("/{path}");
+    if sitemap::is_path(&public_path) {
+        return sitemap(
+            &state.pool,
+            workspace_id,
+            &base_url(&state, &headers),
+            &public_path,
+        )
+        .await;
     }
     if path == "robots.txt" {
         return robots(&state.pool, workspace_id, &base_url(&state, &headers)).await;
@@ -702,7 +664,7 @@ async fn public_preview(
     public_entry(
         &state.pool,
         workspace_id,
-        &format!("/{path}"),
+        &public_path,
         &headers,
         &base_url(&state, &headers),
         &uri,
@@ -1224,6 +1186,7 @@ async fn public_entry(
         let collections = super::themes::referenced_collections(
             theme,
             row.get::<Option<&str>, _>("collection_slug"),
+            &super::themes::used_block_types(&values),
         );
         let collections: Vec<_> = collections
             .into_iter()
@@ -1329,6 +1292,7 @@ async fn public_entry(
         site: &site_values,
         site_html: &site_html_fields,
         plugins: &empty_plugins,
+        vars: &pagination,
     };
     let mut body = String::new();
     let mut html_fields = std::collections::HashSet::new();
