@@ -13,6 +13,7 @@ const TABLES: &[&str] = &[
     "site_fields",
     "workspace_plugins",
     "workspace_ai_credentials",
+    "workspace_mail_credentials",
     "business_import_batches",
     "business_import_sources",
     "plugin_not_found",
@@ -95,6 +96,10 @@ mod tests {
         assert_eq!(
             sql("SELECT api_key FROM workspace_ai_credentials WHERE workspace_id = ?"),
             "SELECT api_key FROM ord_workspace_ai_credentials WHERE workspace_id = ?"
+        );
+        assert_eq!(
+            sql("SELECT resend_key FROM workspace_mail_credentials WHERE workspace_id = ?"),
+            "SELECT resend_key FROM ord_workspace_mail_credentials WHERE workspace_id = ?"
         );
         assert_eq!(
             sql("SELECT id FROM users JOIN workspaces ON users.id = workspaces.owner_id"),
