@@ -201,7 +201,13 @@ mod tests {
             .call("theme.footer", r#"{"settings":{},"data":{}}"#)
             .expect("theme.footer should not trap");
         let output: Value = serde_json::from_str(&output).unwrap();
-        assert!(output["html"].as_str().unwrap().contains("ordc-banner"));
+        let html = output["html"].as_str().unwrap();
+        assert!(html.contains("ordc-banner"));
+        assert!(html.contains("/plugins/ord-consent/assets/consent.js?v="));
+        assert!(html.contains("/plugins/ord-consent/assets/consent.css?v="));
+        assert!(html.contains("data-ordc-config="));
+        assert!(!html.contains("<style"));
+        assert!(!html.contains("<script>"));
         assert_eq!(
             plugin.call(
                 "theme.footer",

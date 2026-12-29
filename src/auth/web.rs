@@ -445,7 +445,7 @@ fn dashboard_sidebar(
     token: &str,
     section: &str,
     site: Option<&super::workspaces::WorkspaceSummary>,
-    collections: &[(u64, String)],
+    collections: &[(u64, String, String)],
     selected_collection: Option<u64>,
     plugin_items: &[super::plugins::PluginNav],
 ) -> String {
@@ -575,8 +575,9 @@ fn dashboard_sidebar(
         )
     };
     let mut collection_links = String::new();
-    for (id, name) in collections {
+    for (id, name, icon) in collections {
         let name = escape(name);
+        let icon = super::icons::svg(icon);
         let active = if selected_collection == Some(*id) {
             " active"
         } else {
@@ -587,7 +588,7 @@ fn dashboard_sidebar(
         } else {
             ""
         };
-        collection_links.push_str(&format!(r#"<a class="workspace-nav-item{active}" href="/ord-manage/content-types/{id}/entries"{current}>{content_icon}<span class="collection-nav-name">{name}</span></a>"#));
+        collection_links.push_str(&format!(r#"<a class="workspace-nav-item{active}" href="/ord-manage/content-types/{id}/entries"{current}>{icon}<span class="collection-nav-name">{name}</span></a>"#));
     }
     if !collection_links.is_empty() {
         collection_links =
@@ -661,7 +662,7 @@ pub(super) async fn workspace_content_for_collection(
 ) -> String {
     let site = super::workspaces::current_workspace(state, user.id).await;
     let collections = if let Some(site) = &site {
-        super::content::navigation(&state.pool, site.id)
+        super::content::sidebar_navigation(&state.pool, site.id)
             .await
             .unwrap_or_default()
     } else {

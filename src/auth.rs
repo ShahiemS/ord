@@ -1,5 +1,6 @@
 mod assets;
 mod content;
+mod icons;
 mod customizer;
 mod media;
 mod menus;

@@ -6,6 +6,16 @@ import vm from 'node:vm';
 const wasm = await WebAssembly.compile(
   await readFile(new URL('../plugins/ord-consent/plugin.wasm', import.meta.url)),
 );
+const scripts = new Map([
+  ['/plugins/ord-consent/assets/consent.js', await readFile(
+    new URL('../plugins/ord-consent/assets/consent.js', import.meta.url), 'utf8',
+  )],
+]);
+
+function decodeAttribute(value) {
+  return value.replaceAll('&quot;', '"').replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>').replaceAll('&amp;', '&');
+}
 
 async function render(settings = {}) {
   const { exports: plugin } = await WebAssembly.instantiate(wasm, {
@@ -28,12 +38,16 @@ function visit(html, initialCookies = '') {
   }));
   const elements = new Map();
   for (const tag of html.matchAll(/<[^>]+\bid="([^"]+)"[^>]*>/g)) {
+    const attributes = new Map([...tag[0].matchAll(/([\w-]+)="([^"]*)"/g)]
+      .map(([, name, value]) => [name, decodeAttribute(value)]));
     elements.set(tag[1], {
       hidden: /\bhidden\b/.test(tag[0]),
       checked: /\bchecked\b/.test(tag[0]),
       listeners: {},
+      style: { setProperty(name, value) { this[name] = value; } },
       addEventListener(name, listener) { this.listeners[name] = listener; },
-      setAttribute() {},
+      getAttribute(name) { return attributes.get(name) ?? null; },
+      setAttribute(name, value) { attributes.set(name, value); },
       click() { this.listeners.click?.(); },
     });
   }
@@ -54,8 +68,13 @@ function visit(html, initialCookies = '') {
       constructor(type, { detail }) { this.type = type; this.detail = detail; }
     },
   });
-  for (const script of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) {
-    vm.runInContext(script[1], context);
+  for (const script of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)) {
+    const source = script[1].match(/\bsrc="([^"]+)"/)?.[1];
+    assert.ok(source, 'inline scripts are forbidden by the public CSP');
+    assert.equal(script[2], '', 'configuration must not use inline script content');
+    const code = scripts.get(new URL(source, 'https://example.test').pathname);
+    assert.ok(code, `packaged script exists: ${source}`);
+    vm.runInContext(code, context);
   }
   return { elements, cookies, events, window };
 }
@@ -107,4 +126,19 @@ test('explicit banner and reopen settings are respected', async () => {
   assert.equal(page.elements.has('ordc-reopen'), false);
   page.window.ordConsent.open();
   assert.equal(page.elements.get('ordc-banner').hidden, false);
+});
+
+test('banner uses only packaged same-origin assets under the public CSP', async () => {
+  const html = await render({ accent_color: '#c27132' });
+  assert.doesNotMatch(html, /<style\b|\bstyle=|\bonclick=/i);
+  const script = html.match(/<script src="([^"]+)" defer><\/script>/)?.[1];
+  const stylesheet = html.match(/<link rel="stylesheet" href="([^"]+)">/)?.[1];
+  assert.ok(script?.startsWith('/plugins/ord-consent/assets/consent.js?v='));
+  assert.ok(stylesheet?.startsWith('/plugins/ord-consent/assets/consent.css?v='));
+  assert.equal([...html.matchAll(/<script\b/g)].length, 1);
+  const css = await readFile(new URL(`../${stylesheet.split('?')[0].slice(1)}`, import.meta.url), 'utf8');
+  assert.match(css, /position: fixed/);
+  const page = visit(html);
+  assert.equal(page.elements.get('ordc-banner').style['--ordc-accent'], '#c27132');
+  assert.equal(page.elements.get('ordc-reopen').style['--ordc-accent'], '#c27132');
 });

@@ -74,6 +74,14 @@ pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
         .execute(pool)
         .await?;
     }
+    let exists: i64 = sqlx::query_scalar(&crate::db::sql(
+        "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = 'icon'",
+    )).bind(crate::db::table("content_types")).fetch_one(pool).await?;
+    if exists == 0 {
+        sqlx::query(&crate::db::sql(
+            "ALTER TABLE content_types ADD COLUMN icon VARCHAR(100) CHARACTER SET ascii NOT NULL DEFAULT ''",
+        )).execute(pool).await?;
+    }
     Ok(())
 }
 
@@ -138,14 +146,25 @@ pub(super) async fn navigation(
     pool: &MySqlPool,
     workspace_id: u64,
 ) -> Result<Vec<(u64, String)>, sqlx::Error> {
+    Ok(sidebar_navigation(pool, workspace_id)
+        .await?
+        .into_iter()
+        .map(|(id, name, _)| (id, name))
+        .collect())
+}
+
+pub(super) async fn sidebar_navigation(
+    pool: &MySqlPool,
+    workspace_id: u64,
+) -> Result<Vec<(u64, String, String)>, sqlx::Error> {
     Ok(sqlx::query(&crate::db::sql(
-        "SELECT id, name FROM content_types WHERE workspace_id = ? ORDER BY name, id",
+        "SELECT id, name, icon FROM content_types WHERE workspace_id = ? ORDER BY name, id",
     ))
     .bind(workspace_id)
     .fetch_all(pool)
     .await?
     .into_iter()
-    .map(|row| (row.get("id"), row.get("name")))
+    .map(|row| (row.get("id"), row.get("name"), row.get("icon")))
     .collect())
 }
 
@@ -306,6 +325,7 @@ fn collection_form(values: &Values, hidden: &str, error: Option<&str>) -> String
     let slug = web::escape(value(values, "slug"));
     let description = web::escape(value(values, "description"));
     let pattern = web::escape(value(values, "permalink_pattern"));
+    let icon_picker = super::icons::picker(value(values, "icon"));
     let error = error
         .map(|error| {
             format!(
@@ -315,7 +335,7 @@ fn collection_form(values: &Values, hidden: &str, error: Option<&str>) -> String
         })
         .unwrap_or_default();
     format!(
-        r#"<section class="card w-full"><p class="eyebrow">CONTENT TYPES</p><h1>Add collection</h1><p class="intro">Create a collection such as Blog posts or Products. Define its fields next. It will appear in this workspace’s sidebar.</p>{error}<form method="post" action="/ord-manage/content-types/new" data-collection-form>{hidden}<label for="collection-name">Collection name</label><input id="collection-name" name="name" value="{name}" maxlength="100" placeholder="Blog posts" required><label for="collection-slug">Slug</label><input id="collection-slug" name="slug" value="{slug}" maxlength="64" pattern="[a-z][a-z0-9-]*" placeholder="blog-posts" required><p class="field-hint">Lowercase letters, numbers, and hyphens. Start with a letter.</p><label for="collection-permalink">Permalink pattern (optional)</label><input id="collection-permalink" name="permalink_pattern" value="{pattern}" maxlength="180" placeholder="/blog/{{slug}}"><p class="field-hint">Use a path ending in {{slug}}, such as /blog/{{slug}}. Leave empty to keep public pages disabled. Published entries become public when a pattern is enabled.</p><label for="collection-description">Description</label><textarea class="content-textarea" id="collection-description" name="description" maxlength="1000" rows="3">{description}</textarea><button class="primary" type="submit">Create collection</button></form><p class="alternate"><a href="/ord-manage/content-types">Back to content types</a></p><script src="/assets/content.js" defer></script></section>"#
+        r#"<section class="card w-full"><p class="eyebrow">CONTENT TYPES</p><h1>Add collection</h1><p class="intro">Create a collection such as Blog posts or Products. Define its fields next. It will appear in this workspace’s sidebar.</p>{error}<form method="post" action="/ord-manage/content-types/new" data-collection-form>{hidden}<label for="collection-name">Collection name</label><input id="collection-name" name="name" value="{name}" maxlength="100" placeholder="Blog posts" required><label for="collection-slug">Slug</label><input id="collection-slug" name="slug" value="{slug}" maxlength="64" pattern="[a-z][a-z0-9-]*" placeholder="blog-posts" required><p class="field-hint">Lowercase letters, numbers, and hyphens. Start with a letter.</p>{icon_picker}<label for="collection-permalink">Permalink pattern (optional)</label><input id="collection-permalink" name="permalink_pattern" value="{pattern}" maxlength="180" placeholder="/blog/{{slug}}"><p class="field-hint">Use a path ending in {{slug}}, such as /blog/{{slug}}. Leave empty to keep public pages disabled. Published entries become public when a pattern is enabled.</p><label for="collection-description">Description</label><textarea class="content-textarea" id="collection-description" name="description" maxlength="1000" rows="3">{description}</textarea><button class="primary" type="submit">Create collection</button></form><p class="alternate"><a href="/ord-manage/content-types">Back to content types</a></p><script src="/assets/content.js" defer></script></section>"#
     )
 }
 
@@ -345,8 +365,11 @@ async fn create_collection(
     let slug = value(&values, "slug").trim();
     let description = value(&values, "description").trim();
     let pattern = value(&values, "permalink_pattern").trim();
+    let icon = value(&values, "icon");
     let error = if let Some(error) = collection_identity_error(name, slug) {
         Some(error)
+    } else if !super::icons::valid(icon) {
+        Some("Choose an icon from the Hugeicons library or use the default.")
     } else if !pattern.is_empty() && !permalinks::valid_pattern(pattern) {
         Some(
             "Use a permalink such as /blog/{slug}, with lowercase path segments and a final {slug}. Admin routes are reserved.",
@@ -369,8 +392,8 @@ async fn create_collection(
         )
         .await);
     }
-    let result = sqlx::query(&crate::db::sql("INSERT INTO content_types (workspace_id, name, slug, description, permalink_pattern, created_at) VALUES (?, ?, ?, ?, ?, UTC_TIMESTAMP())"))
-        .bind(ctx.workspace_id).bind(name).bind(slug).bind(description).bind((!pattern.is_empty()).then_some(pattern)).execute(&state.pool).await;
+    let result = sqlx::query(&crate::db::sql("INSERT INTO content_types (workspace_id, name, slug, description, permalink_pattern, icon, created_at) VALUES (?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())"))
+        .bind(ctx.workspace_id).bind(name).bind(slug).bind(description).bind((!pattern.is_empty()).then_some(pattern)).bind(icon).execute(&state.pool).await;
     match result {
         Ok(result) => Ok(web::redirect(
             &headers,
@@ -415,6 +438,7 @@ struct Collection {
     slug: String,
     description: String,
     theme: Option<String>,
+    icon: String,
 }
 
 async fn load_collection(
@@ -422,7 +446,7 @@ async fn load_collection(
     workspace_id: u64,
     id: u64,
 ) -> Result<Collection, Response> {
-    let row = database(sqlx::query(&crate::db::sql("SELECT id, name, slug, description, permalink_pattern, permalink_slash, theme FROM content_types WHERE id = ? AND workspace_id = ?"))
+    let row = database(sqlx::query(&crate::db::sql("SELECT id, name, slug, description, permalink_pattern, permalink_slash, theme, icon FROM content_types WHERE id = ? AND workspace_id = ?"))
         .bind(id).bind(workspace_id).fetch_optional(pool).await)?
         .ok_or_else(|| failure(StatusCode::NOT_FOUND, "Collection not found in the active workspace."))?;
     Ok(Collection {
@@ -434,6 +458,7 @@ async fn load_collection(
         name: row.get("name"),
         slug: row.get("slug"),
         description: row.get("description"),
+        icon: row.get("icon"),
     })
 }
 
@@ -443,7 +468,7 @@ async fn list(
     Query(flags): Query<Values>,
 ) -> PageResult {
     let ctx = context(&state, &headers).await?;
-    let rows = database(sqlx::query(&crate::db::sql("SELECT t.id, t.name, t.description, (SELECT COUNT(*) FROM content_entries e WHERE e.content_type_id = t.id) AS entry_count FROM content_types t WHERE t.workspace_id = ? ORDER BY t.name, t.id"))
+    let rows = database(sqlx::query(&crate::db::sql("SELECT t.id, t.name, t.description, t.icon, (SELECT COUNT(*) FROM content_entries e WHERE e.content_type_id = t.id) AS entry_count FROM content_types t WHERE t.workspace_id = ? ORDER BY t.name, t.id"))
         .bind(ctx.workspace_id).fetch_all(&state.pool).await)?;
     let mut cards = String::new();
     for row in rows {
@@ -457,8 +482,9 @@ async fn list(
             format!(r#"<p class="collection-card-description">{description}</p>"#)
         };
         let entries = if count == 1 { "entry" } else { "entries" };
+        let icon = super::icons::svg(row.get("icon"));
         cards.push_str(&format!(
-            r#"<section class="card collection-card"><span class="collection-card-icon"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg></span><div class="collection-card-body"><h2>{name}</h2>{description}<span class="collection-card-meta">{count} {entries}</span></div><div class="collection-card-actions"><a class="collection-secondary-action" href="/ord-manage/content-types/{id}">Fields &amp; settings</a><a class="site-action" href="/ord-manage/content-types/{id}/entries">Manage entries</a><a class="collection-icon-delete" href="/ord-manage/content-types/{id}/delete" aria-label="Delete collection: {name}" title="Delete collection"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg></a></div></section>"#
+            r#"<section class="card collection-card"><span class="collection-card-icon">{icon}</span><div class="collection-card-body"><h2>{name}</h2>{description}<span class="collection-card-meta">{count} {entries}</span></div><div class="collection-card-actions"><a class="collection-secondary-action" href="/ord-manage/content-types/{id}">Fields &amp; settings</a><a class="site-action" href="/ord-manage/content-types/{id}/entries">Manage entries</a><a class="collection-icon-delete" href="/ord-manage/content-types/{id}/delete" aria-label="Delete collection: {name}" title="Delete collection"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg></a></div></section>"#
         ));
     }
     if cards.is_empty() {
@@ -631,12 +657,13 @@ fn collection_settings_form(item: &Collection, hidden: &str) -> String {
     let id = item.id;
     let name = web::escape(&item.name);
     let slug = web::escape(&item.slug);
+    let icon_picker = super::icons::picker(&item.icon);
     format!(
         r#"<section class="card collection-settings-panel" aria-labelledby="collection-details-heading">
 <div class="collection-panel-heading"><span class="collection-panel-icon"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg></span><div><h2 id="collection-details-heading">Collection details</h2><p>Rename this content type or change its template slug.</p></div></div>
 <form method="post" action="/ord-manage/content-types/{id}/settings">{hidden}<div class="collection-form-field"><label for="collection-name">Collection name</label><input id="collection-name" name="name" value="{name}" maxlength="100" required></div>
 <div class="collection-form-field"><label for="collection-slug">Collection slug</label><input class="collection-code-input" id="collection-slug" name="slug" value="{slug}" maxlength="64" pattern="[a-z][a-z0-9-]*" required aria-describedby="collection-slug-hint"><p class="field-hint" id="collection-slug-hint">Lowercase letters, numbers, and hyphens. Changing it also changes the <code>post-{slug}.html</code> filename and <code>collection:{slug}</code> loops used by themes.</p></div>
-<button class="primary" type="submit">Save collection</button></form></section>"#
+{icon_picker}<button class="primary" type="submit">Save collection</button></form></section>"#
     )
 }
 
@@ -699,17 +726,22 @@ async fn save_collection(
 ) -> PageResult {
     let ctx = context(&state, &headers).await?;
     verify(&state, &headers, &ctx, &values)?;
-    load_collection(&state.pool, ctx.workspace_id, id).await?;
+    let item = load_collection(&state.pool, ctx.workspace_id, id).await?;
     let name = value(&values, "name").trim();
     let slug = value(&values, "slug").trim();
     if let Some(error) = collection_identity_error(name, slug) {
         return Err(failure(StatusCode::BAD_REQUEST, error));
     }
+    let icon = values.get("icon").map(String::as_str).unwrap_or(&item.icon);
+    if !super::icons::valid(icon) {
+        return Err(failure(StatusCode::BAD_REQUEST, "Choose an icon from the Hugeicons library or use the default."));
+    }
     let result = sqlx::query(&crate::db::sql(
-        "UPDATE content_types SET name = ?, slug = ? WHERE id = ? AND workspace_id = ?",
+        "UPDATE content_types SET name = ?, slug = ?, icon = ? WHERE id = ? AND workspace_id = ?",
     ))
     .bind(name)
     .bind(slug)
+    .bind(icon)
     .bind(id)
     .bind(ctx.workspace_id)
     .execute(&state.pool)
@@ -3803,12 +3835,15 @@ mod tests {
             slug: "fish-chips".into(),
             description: String::new(),
             theme: None,
+            icon: "News01Icon".into(),
         };
         let html = collection_settings_form(&item, "csrf");
         assert!(html.contains(r#"action="/ord-manage/content-types/7/settings""#));
         assert!(html.contains(r#"value="Fish &amp; Chips""#));
         assert!(html.contains(r#"value="fish-chips""#));
         assert!(html.contains("post-fish-chips.html"));
+        assert!(html.contains(r#"name="icon" value="News01Icon""#));
+        assert!(html.contains("data-icon-picker"));
     }
 
     #[test]
@@ -4120,6 +4155,7 @@ mod tests {
             slug: "posts".into(),
             description: String::new(),
             theme: None,
+            icon: String::new(),
         };
         let html = entry_list_preview(&item, "published", Some("first-post"));
         assert!(html.contains("href=\"/sites/7/post/first-post\""));
@@ -4149,6 +4185,7 @@ mod tests {
             slug: "posts".into(),
             description: String::new(),
             theme: None,
+            icon: String::new(),
         };
         let mut input = values("test");
         input.insert("slug".into(), "entry-1".into());
@@ -4197,6 +4234,7 @@ mod tests {
             slug: "posts".into(),
             description: String::new(),
             theme: None,
+            icon: String::new(),
         };
         let mut field = field("text");
         field.group = "Ord SEO".into();
@@ -4235,6 +4273,7 @@ mod tests {
             slug: "posts".into(),
             description: String::new(),
             theme: None,
+            icon: String::new(),
         };
         let html = entry_form(
             &item,
@@ -4284,6 +4323,7 @@ mod tests {
             slug: "posts".into(),
             description: "".into(),
             theme: None,
+            icon: String::new(),
         };
         let html = entry_form(
             &item,
@@ -4381,6 +4421,79 @@ mod tests {
         )
         .unwrap();
         (status, headers, body)
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a dedicated disposable TEST_DATABASE_URL ending in _test"]
+    async fn mysql_content_type_icons_are_persisted_and_workspace_scoped() {
+        let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL required");
+        assert!(url::Url::parse(&url).unwrap().path().ends_with("_test"));
+        crate::db::set_prefix("ord_icon_test_".into());
+        let pool = MySqlPoolOptions::new().connect(&url).await.unwrap();
+        super::super::initialize(&pool).await.unwrap();
+        initialize(&pool).await.unwrap();
+        let app = super::super::router(pool.clone(), true).await.unwrap();
+        let form = "application/x-www-form-urlencoded";
+        let mut owners = Vec::new();
+        for _ in 0..2 {
+            let session = super::super::new_token();
+            let csrf = super::super::new_token();
+            let name = format!("ico_{}", &session[..16]);
+            let user = sqlx::query(&crate::db::sql(
+                "INSERT INTO users (username, email, password_hash, registered_at) VALUES (?, ?, 'unused', UTC_TIMESTAMP())",
+            )).bind(&name).bind(format!("{name}@example.test")).execute(&pool).await.unwrap().last_insert_id();
+            let site = sqlx::query(&crate::db::sql(
+                "INSERT INTO workspaces (owner_id, domain, site_title, timezone, site_language, created_at) VALUES (?, ?, 'Icons', 'UTC', 'en', UTC_TIMESTAMP())",
+            )).bind(user).bind(format!("{name}.test")).execute(&pool).await.unwrap().last_insert_id();
+            sqlx::query(&crate::db::sql("UPDATE users SET current_workspace_id = ? WHERE id = ?"))
+                .bind(site).bind(user).execute(&pool).await.unwrap();
+            sqlx::query(&crate::db::sql(
+                "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, TIMESTAMPADD(HOUR, 1, UTC_TIMESTAMP()))",
+            )).bind(super::super::token_hash(&session)).bind(user).execute(&pool).await.unwrap();
+            owners.push((user, site, format!("ord_session={session}; __Host-ord_csrf={csrf}"), csrf));
+        }
+        let (_, site, cookies, csrf) = &owners[0];
+        let settings = format!("csrf={csrf}&workspace_id={site}&name=Articles&slug=articles");
+        let (status, headers, _) = request(&app, "POST", "/ord-manage/content-types/new",
+            &format!("{settings}&icon=News01Icon"), cookies, form).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        let path = headers[header::LOCATION].to_str().unwrap();
+        let id = path.rsplit('/').next().unwrap().parse().unwrap();
+        assert_eq!(load_collection(&pool, *site, id).await.unwrap().icon, "News01Icon");
+        let (_, _, html) = request(&app, "GET", path, "", cookies, form).await;
+        assert!(html.contains(r#"name="icon" value="News01Icon""#));
+        assert!(html.contains(&super::super::icons::svg("News01Icon")));
+        let edit = format!("{path}/settings");
+        for invalid in ["NotARealIcon", "%22%3E%3Csvg+onload%3Dalert%281%29%3E"] {
+            assert_eq!(request(&app, "POST", &edit,
+                &format!("{settings}&icon={invalid}"), cookies, form).await.0, StatusCode::BAD_REQUEST);
+        }
+        assert_eq!(load_collection(&pool, *site, id).await.unwrap().icon, "News01Icon");
+        assert_eq!(request(&app, "POST", &edit,
+            &format!("{settings}&icon=Briefcase01Icon"), cookies, form).await.0, StatusCode::SEE_OTHER);
+        assert_eq!(load_collection(&pool, *site, id).await.unwrap().icon, "Briefcase01Icon");
+        // Legacy form posts that omit icon must preserve the current selection.
+        assert_eq!(request(&app, "POST", &edit, &settings, cookies, form).await.0, StatusCode::SEE_OTHER);
+        assert_eq!(load_collection(&pool, *site, id).await.unwrap().icon, "Briefcase01Icon");
+        let (_, _, html) = request(&app, "GET", "/ord-manage/content-types", "", cookies, form).await;
+        assert!(html.contains(&super::super::icons::svg("Briefcase01Icon")));
+        let (_, foreign_site, foreign_cookies, foreign_csrf) = &owners[1];
+        assert_eq!(request(&app, "POST", &edit,
+            &format!("csrf={foreign_csrf}&workspace_id={foreign_site}&name=Articles&slug=articles&icon=News01Icon"),
+            foreign_cookies, form).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(request(&app, "POST", &edit,
+            &format!("workspace_id={site}&name=Articles&slug=articles&icon=News01Icon"),
+            cookies, form).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(load_collection(&pool, *site, id).await.unwrap().icon, "Briefcase01Icon");
+        assert_eq!(request(&app, "POST", &edit,
+            &format!("{settings}&icon="), cookies, form).await.0, StatusCode::SEE_OTHER);
+        assert_eq!(load_collection(&pool, *site, id).await.unwrap().icon, "");
+        assert_eq!(sidebar_navigation(&pool, *site).await.unwrap()[0].2, "");
+        for (user, _, _, _) in owners {
+            sqlx::query(&crate::db::sql("DELETE FROM users WHERE id = ?"))
+                .bind(user).execute(&pool).await.unwrap();
+        }
+        pool.close().await;
     }
 
     #[tokio::test]
