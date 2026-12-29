@@ -138,3 +138,18 @@ fieldset.ord-form-field{border:0;padding:0}
 
 #company-search{overflow-wrap:anywhere}
 .ad-search-description{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+
+/* Let the homepage list extend below the hero without moving the page. */
+.ad-home > section[aria-labelledby="page-title"]:has(.ad-suggestions:not([hidden])){overflow:visible;z-index:11}
+.ad-search-form{position:relative}
+.ad-search-form:focus-within{z-index:31}
+.ad-suggestions{position:absolute;inset:auto 0 auto 0;top:calc(100% + 8px);z-index:32;max-height:min(350px,48dvh);overflow-y:auto;overscroll-behavior:contain;border:1px solid #dfe8e6;border-radius:10px;background:white;color:#123a3d;box-shadow:0 12px 32px rgb(9 49 51 / .18);text-align:left;font-size:15px;line-height:1.4}
+.ad-suggestions[hidden]{display:none}
+.ad-suggestions a,.ad-suggestions p{display:flex;align-items:center;gap:12px;padding:13px 16px;min-height:48px;overflow-wrap:anywhere}
+.ad-suggestions a{font-weight:600;cursor:pointer}
+.ad-suggestions a+a{border-top:1px solid #edf2f1}
+.ad-suggestion-company::before,.ad-suggestion-all::after{content:"";flex:none;width:18px;height:18px;background:#007c70;mask:center/contain no-repeat url("/themes/almeredirect/assets/icons/Store01Icon.svg")}
+.ad-suggestions .ad-suggestion-all{font-weight:700;color:#007c70;justify-content:space-between}
+.ad-suggestion-all::after{mask-image:url("/themes/almeredirect/assets/icons/ArrowRight02Icon.svg")}
+.ad-suggestions a:hover,.ad-suggestions a[aria-selected="true"]{background:#e4f5ef;color:#005d54}
+.ad-suggestions a[aria-selected="true"]{box-shadow:inset 3px 0 #007c70}

@@ -277,10 +277,9 @@ async fn themed_not_found(
     .await;
     let mut entries: Vec<super::themes::Entry> = Vec::new();
     for collection in super::themes::not_found_collections(&theme) {
-        let mut query = collection_query(&collection, workspace_id, "", "", false);
+        let mut query =
+            collection_query(&collection, workspace_id, "", "", CollectionSelect::Entries);
         query
-            .push(" ORDER BY ")
-            .push(collection.order_by())
             .push(" LIMIT ")
             .push_bind(u32::from(collection.limit))
             .push(" OFFSET ")
@@ -851,7 +850,10 @@ fn search_query(uri: &Uri) -> Result<String, ()> {
 }
 
 fn search_pattern(term: &str) -> String {
-    let literal = term.replace('!', "!!").replace('%', "!%").replace('_', "!_");
+    let literal = term
+        .replace('!', "!!")
+        .replace('%', "!%")
+        .replace('_', "!_");
     format!("%{literal}%")
 }
 
@@ -945,18 +947,26 @@ fn pagination_values(uri: &Uri, page: u32, total: u64, per_page: u8) -> HashMap<
     ])
 }
 
-// Counts and result queries deliberately share all visibility and field predicates.
+enum CollectionSelect {
+    Count,
+    Entries,
+    Suggestions,
+}
+
+// Counts, results and suggestions share all visibility and field predicates.
 fn collection_query<'a>(
     collection: &'a super::themes::CollectionQuery,
     workspace_id: u64,
     title: &'a str,
     search: &'a str,
-    count: bool,
+    select: CollectionSelect,
 ) -> QueryBuilder<'a, MySql> {
-    let columns = if count {
-        "COUNT(*)"
-    } else {
-        "e.title, e.slug, CAST(e.data AS CHAR) AS data, DATE_FORMAT(e.created_at, '%Y-%m-%dT%H:%i:%sZ') AS created, t.permalink_pattern, t.permalink_slash"
+    let columns = match select {
+        CollectionSelect::Count => "COUNT(*)",
+        CollectionSelect::Suggestions => "e.title, e.slug, t.permalink_pattern, t.permalink_slash",
+        CollectionSelect::Entries => {
+            "e.title, e.slug, CAST(e.data AS CHAR) AS data, DATE_FORMAT(e.created_at, '%Y-%m-%dT%H:%i:%sZ') AS created, t.permalink_pattern, t.permalink_slash"
+        }
     };
     let mut query = QueryBuilder::new(crate::db::sql(&format!(
         "SELECT {columns} FROM content_entries e JOIN content_types t ON t.id = e.content_type_id WHERE t.workspace_id = "
@@ -1003,7 +1013,64 @@ fn collection_query<'a>(
                 .push(" ESCAPE '!'");
         }
     }
+    // Both the full results and the suggestion list use this ranking.
+    if matches!(select, CollectionSelect::Count) {
+        return query;
+    }
+    if !collection.search_fields.is_empty() {
+        query
+            .push(" ORDER BY e.title = ")
+            .push_bind(search)
+            .push(" DESC, e.title LIKE ")
+            .push_bind(search_pattern(search))
+            .push(" ESCAPE '!' DESC, ")
+            .push(collection.order_by());
+    } else {
+        query.push(" ORDER BY ").push(collection.order_by());
+    }
     query
+}
+
+async fn search_suggestions(
+    pool: &MySqlPool,
+    workspace_id: u64,
+    collection: &super::themes::CollectionQuery,
+    title: &str,
+    search: &str,
+    preview_prefix: &str,
+) -> Response {
+    if search.chars().count() < 2 {
+        return axum::Json(Vec::<serde_json::Value>::new()).into_response();
+    }
+    let mut query = collection_query(
+        collection,
+        workspace_id,
+        title,
+        search,
+        CollectionSelect::Suggestions,
+    );
+    query
+        .push(" LIMIT ")
+        .push_bind(u32::from(collection.limit.min(5)));
+    let rows = match query.build().fetch_all(pool).await {
+        Ok(rows) => rows,
+        Err(_) => return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let suggestions: Vec<_> = rows
+        .iter()
+        .filter_map(|row| {
+            let path = entry_url(
+                row.get("permalink_pattern"),
+                row.get("slug"),
+                row.get::<i32, _>("permalink_slash") != 0,
+            )?;
+            Some(serde_json::json!({
+                "title": row.get::<&str, _>("title"),
+                "url": format!("{preview_prefix}{path}"),
+            }))
+        })
+        .collect();
+    axum::Json(suggestions).into_response()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1169,6 +1236,25 @@ async fn public_entry(
         if paginated_count > 1 {
             return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
+        // A typeahead request only needs the main search loop. Skip counts,
+        // unrelated collections, and rendering the page and its plugins.
+        if !search.is_empty()
+            && url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+                .any(|(key, value)| key == "ord_suggest" && value == "1")
+            && let Some(collection) = collections
+                .iter()
+                .find(|c| c.paginated && c.search_fields.iter().any(|field| field == "title"))
+        {
+            return search_suggestions(
+                pool,
+                workspace_id,
+                collection,
+                &title_raw,
+                &search,
+                if is_preview { &preview } else { "" },
+            )
+            .await;
+        }
         let requested_page = if paginated_count == 0 {
             1
         } else {
@@ -1179,17 +1265,22 @@ async fn public_entry(
         };
         for collection in collections {
             let skip = if collection.paginated {
-                let total =
-                    match collection_query(&collection, workspace_id, &title_raw, &search, true)
-                        .build_query_scalar::<i64>()
-                        .fetch_one(pool)
-                        .await
-                    {
-                        Ok(total) => total as u64,
-                        Err(_) => {
-                            return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
-                        }
-                    };
+                let total = match collection_query(
+                    &collection,
+                    workspace_id,
+                    &title_raw,
+                    &search,
+                    CollectionSelect::Count,
+                )
+                .build_query_scalar::<i64>()
+                .fetch_one(pool)
+                .await
+                {
+                    Ok(total) => total as u64,
+                    Err(_) => {
+                        return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                    }
+                };
                 let pages = total.div_ceil(u64::from(collection.limit)).max(1);
                 if u64::from(requested_page) > pages {
                     return themed_not_found(pool, workspace_id, path, base_url).await;
@@ -1199,18 +1290,14 @@ async fn public_entry(
             } else {
                 u64::from(collection.skip)
             };
-            let mut query = collection_query(&collection, workspace_id, &title_raw, &search, false);
-            query.push(" ORDER BY ");
-            if !collection.search_fields.is_empty() {
-                query
-                    .push("e.title = ")
-                    .push_bind(&search)
-                    .push(" DESC, e.title LIKE ")
-                    .push_bind(search_pattern(&search))
-                    .push(" ESCAPE '!' DESC, ");
-            }
+            let mut query = collection_query(
+                &collection,
+                workspace_id,
+                &title_raw,
+                &search,
+                CollectionSelect::Entries,
+            );
             query
-                .push(collection.order_by())
                 .push(" LIMIT ")
                 .push_bind(u32::from(collection.limit))
                 .push(" OFFSET ")
@@ -1640,8 +1727,14 @@ mod tests {
         let homepage = sqlx::query(&crate::db::sql(
             "INSERT INTO content_entries (content_type_id, title, slug, status, data, created_at, updated_at) VALUES (?, 'Home', 'home', 'published', '{}', UTC_TIMESTAMP(), UTC_TIMESTAMP())",
         )).bind(sites[0].1["pages"]).execute(&pool).await.unwrap().last_insert_id();
-        sqlx::query(&crate::db::sql("UPDATE workspaces SET homepage_entry_id = ? WHERE id = ?"))
-            .bind(homepage).bind(sites[0].0).execute(&pool).await.unwrap();
+        sqlx::query(&crate::db::sql(
+            "UPDATE workspaces SET homepage_entry_id = ? WHERE id = ?",
+        ))
+        .bind(homepage)
+        .bind(sites[0].0)
+        .execute(&pool)
+        .await
+        .unwrap();
         sqlx::query(&crate::db::sql(
             "UPDATE content_entries SET data = ? WHERE content_type_id = ? AND title = 'Haven 00 published site0'",
         )).bind(serde_json::json!({"stadsdeel":"Almere Haven","categorie":"Cafés","adres":"Marktstraat","beschrijving":"Koffie & thee","email":"hidden@example.org"}).to_string())
@@ -1651,13 +1744,34 @@ mod tests {
         let (status, page) = get(&app, &format!("{home}?q=++")).await;
         assert_eq!(status, StatusCode::OK);
         assert!(page.contains(r#"id="home-search""#));
-        assert_eq!(page.matches(&format!(r#"method="get" action="{home}""#)).count(), 2);
+        assert_eq!(
+            page.matches(&format!(r#"method="get" action="{home}""#))
+                .count(),
+            2
+        );
         let (status, hits) = get(&app, &format!("{home}?q=caFE+markt+koffie+haven")).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(titles(&hits), ["Haven 00 published site0"]);
-        assert!(hits.contains(&format!(r#"href="{home}/bedrijf/haven-00-published-site0""#)));
+        assert!(hits.contains(&format!(
+            r#"href="{home}/bedrijf/haven-00-published-site0""#
+        )));
         assert!(hits.contains(r#"value="caFE markt koffie haven""#));
         assert!(!hits.contains("Uitgelichte bedrijven"));
+        let (status, json) = get(&app, &format!("{home}?q=caFE+markt&ord_suggest=1")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&json).unwrap(),
+            serde_json::json!([{"title":"Haven 00 published site0","url":format!("{home}/bedrijf/haven-00-published-site0")}])
+        );
+        let (_, json) = get(&app, &format!("{home}?q=haven&ord_suggest=1")).await;
+        let suggestions: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+        assert_eq!(suggestions.len(), 5);
+        assert_eq!(suggestions[0]["title"], "Haven 00 published site0");
+        for term in ["a", "site1", "draft", "hidden", "%25%25", "absent"] {
+            let (status, json) = get(&app, &format!("{home}?ord_suggest=1&q={term}")).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(json, "[]");
+        }
         let (status, hits) = get(&app, &format!("{home}?q=haven")).await;
         assert_eq!(status, StatusCode::OK);
         assert!(hits.contains("Gevonden bedrijven (31)"));
