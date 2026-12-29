@@ -20,7 +20,7 @@
 
 <section class="mx-auto w-full max-w-[1300px] pb-9 pt-5 sm:pb-12 sm:pt-7 lg:pb-14 lg:pt-8" id="district-page" data-stadsdeel="{{title}}">
   <div class="grid items-start gap-8 lg:grid-cols-[280px_minmax(0,1fr)] lg:gap-10">
-    <details class="aside-filters rounded-lg border border-line p-5 sm:p-6" open>
+    <div class="grid content-start gap-6"><details class="aside-filters rounded-lg border border-line p-5 sm:p-6" open>
       <summary class="flex cursor-pointer list-none items-center justify-between gap-3 text-[18px] font-bold text-petrol">Filters <img src="/themes/almeredirect/assets/icons/ArrowDown01Icon.svg" class="icon filters-chevron" alt="" aria-hidden="true"></summary>
       <div class="mt-5">
         <h3 class="text-sm font-bold text-body">Categorie</h3>
@@ -28,13 +28,13 @@
           {{#each collection:categories sort:title}}<a href="{{url}}" class="menu-item">{{title}}</a>{{/each}}
         </div>
       </div>
-      <div class="mt-6 rounded-lg border border-yellow bg-[#fffaf0] p-5">
-        <p class="text-xs font-extrabold uppercase tracking-wide text-ink">Advertentie</p>
-        <h3 class="mt-3 text-[18px] font-bold text-petrol">Uw bedrijf hier?</h3>
-        <p class="mt-2 text-sm leading-relaxed text-body">Word zichtbaar voor klanten die zoeken in {{title}}.</p>
-        <a href="/aanmelden" class="btn-primary mt-4 w-full">Bedrijf aanmelden</a>
-      </div>
     </details>
+    <div class="mt-6 rounded-lg border border-yellow bg-[#fffaf0] p-5">
+      <p class="text-xs font-extrabold uppercase tracking-wide text-ink">Advertentie</p>
+      <h3 class="mt-3 text-[18px] font-bold text-petrol">Uw bedrijf hier?</h3>
+      <p class="mt-2 text-sm leading-relaxed text-body">Word zichtbaar voor klanten die zoeken in {{title}}.</p>
+      <a href="/aanmelden" class="btn-primary mt-4 w-full">Bedrijf aanmelden</a>
+    </div></div>
 
     <div class="min-w-0">
       <div class="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
