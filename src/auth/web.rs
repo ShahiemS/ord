@@ -1226,10 +1226,7 @@ mod tests {
                 id: "ord-forms".into(),
                 label: "Forms".into(),
                 url: "/ord-manage/forms".into(),
-                children: vec![(
-                    "Submissions".into(),
-                    "/ord-manage/forms/submissions".into(),
-                )],
+                children: vec![("Submissions".into(), "/ord-manage/forms/submissions".into())],
             },
         ];
         let html = dashboard_sidebar(
