@@ -19,4 +19,29 @@
       const slider = btn.closest('section')?.querySelector('.ad-cat-slider');
       if (slider) slider.scrollBy({ left: (btn.hasAttribute('data-slider-next') ? 1 : -1) * slider.clientWidth * 0.8, behavior: 'smooth' });
     }));
+  document.querySelectorAll('.ad-cat-slider').forEach(slider => {
+    let start = null, moved = false;
+    slider.addEventListener('pointerdown', e => {
+      if (e.pointerType === 'touch' || e.button !== 0) return;
+      start = { x: e.clientX, left: slider.scrollLeft };
+      moved = false;
+    });
+    slider.addEventListener('pointermove', e => {
+      if (!start) return;
+      const dx = e.clientX - start.x;
+      if (!moved && Math.abs(dx) > 5) {
+        moved = true;
+        slider.classList.add('ad-dragging');
+        slider.setPointerCapture(e.pointerId);
+        getSelection()?.removeAllRanges();
+      }
+      if (moved) slider.scrollLeft = start.left - dx;
+    });
+    const stop = () => { start = null; slider.classList.remove('ad-dragging') };
+    slider.addEventListener('pointerup', () => { stop(); setTimeout(() => moved = false) });
+    slider.addEventListener('pointercancel', stop);
+    slider.addEventListener('lostpointercapture', stop);
+    slider.addEventListener('dragstart', e => e.preventDefault());
+    slider.addEventListener('click', e => { if (moved) { moved = false; e.preventDefault(); e.stopPropagation() } }, true);
+  });
 })();

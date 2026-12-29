@@ -953,7 +953,12 @@ fn collection_query<'a>(
     )));
     query.push_bind(workspace_id)
         .push(" AND t.slug = ").push_bind(&collection.slug)
-        .push(" AND e.status = 'published' AND e.hidden = 0 AND t.permalink_pattern IS NOT NULL AND e.slug IS NOT NULL");
+        .push(" AND e.status = 'published' AND t.permalink_pattern IS NOT NULL AND e.slug IS NOT NULL");
+    // `hidden` opts a loop into listing entries without a public page; search
+    // suggestions always skip them because their links would 404.
+    if !collection.hidden || matches!(select, CollectionSelect::Suggestions) {
+        query.push(" AND e.hidden = 0");
+    }
     if let Some(filter) = &collection.filter {
         query
             .push(" AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(e.data, ")
@@ -1618,9 +1623,13 @@ async fn admin_bar(
         ""
     };
     Some(format!(
-        r#"<link rel="stylesheet" href="/assets/admin-bar.css"><div id="ord-admin-bar"><span class="ord-admin-brand">{site_title}</span>{noindex}<a href="{edit}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg>Edit entry</a><a href="{customizer}">Customizer</a><a href="{settings}">Site settings</a><span class="ord-admin-spacer"></span><a href="{site_url}" target="_blank" rel="noopener noreferrer">Open website</a></div><div id="ord-admin-spacer" aria-hidden="true"></div>"#
+        r#"<div id="ord-admin-bar"><span class="ord-admin-brand">{site_title}</span>{noindex}<a href="{edit}">{ADMIN_EDIT_ICON}Edit entry</a><a href="{customizer}">Customizer</a><a href="{settings}">Site settings</a><span class="ord-admin-spacer"></span><a href="{site_url}" target="_blank" rel="noopener noreferrer">Open website</a></div><div id="ord-admin-spacer" aria-hidden="true"></div>"#
     ))
 }
+
+// Keep the pencil small and unfilled even when the stylesheet is unavailable.
+const ADMIN_EDIT_ICON: &str = r#"<svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg>"#;
+const ADMIN_BAR_CSS: &str = r#"<link rel="stylesheet" href="/assets/admin-bar.css">"#;
 
 fn inject_admin_bar(page: &str, bar: &str) -> String {
     if let Some(index) = page.find("<body") {
@@ -1629,10 +1638,18 @@ fn inject_admin_bar(page: &str, bar: &str) -> String {
             && let Some(end) = page[index..].find('>')
         {
             let at = index + end + 1;
-            return format!("{}{}{}", &page[..at], bar, &page[at..]);
+            // Load styles with the theme, before the first paint. Fragments
+            // without a head keep their stylesheet immediately before the bar.
+            let css = page[..at].rfind("</head>").unwrap_or(at);
+            return format!(
+                "{}{ADMIN_BAR_CSS}{}{bar}{}",
+                &page[..css],
+                &page[css..at],
+                &page[at..]
+            );
         }
     }
-    format!("{bar}{page}")
+    format!("{ADMIN_BAR_CSS}{bar}{page}")
 }
 
 #[cfg(test)]
@@ -2011,26 +2028,38 @@ mod tests {
     }
 
     #[test]
-    fn admin_bar_injects_after_body_tag() {
+    fn admin_bar_loads_styles_in_the_head_and_keeps_body_attributes() {
         let page =
             r#"<!doctype html><html><head></head><body class="dark"><h1>Hi</h1></body></html>"#;
-        let out = inject_admin_bar(page, "BAR");
         assert_eq!(
-            out,
-            r#"<!doctype html><html><head></head><body class="dark">BAR<h1>Hi</h1></body></html>"#
+            inject_admin_bar(page, "BAR"),
+            format!(
+                r#"<!doctype html><html><head>{ADMIN_BAR_CSS}</head><body class="dark">BAR<h1>Hi</h1></body></html>"#
+            )
         );
         assert_eq!(
             inject_admin_bar("<body>x</body>", "BAR"),
-            "<body>BARx</body>"
+            format!("<body>{ADMIN_BAR_CSS}BARx</body>")
         );
-        assert_eq!(
-            inject_admin_bar("<p>no body</p>", "BAR"),
-            "BAR<p>no body</p>"
-        );
-        assert_eq!(
-            inject_admin_bar("<bodyguard>x</bodyguard>", "BAR"),
-            "BAR<bodyguard>x</bodyguard>"
-        );
+        for fragment in ["<p>no body</p>", "<bodyguard>x</bodyguard>"] {
+            assert_eq!(
+                inject_admin_bar(fragment, "BAR"),
+                format!("{ADMIN_BAR_CSS}BAR{fragment}")
+            );
+        }
+    }
+
+    #[test]
+    fn admin_bar_pencil_has_intrinsic_size_and_no_fill_without_css() {
+        let html = scraper::Html::parse_fragment(ADMIN_EDIT_ICON);
+        let svg = html
+            .select(&scraper::Selector::parse("svg").unwrap())
+            .next()
+            .unwrap();
+        assert_eq!(svg.attr("width"), Some("14"));
+        assert_eq!(svg.attr("height"), Some("14"));
+        assert_eq!(svg.attr("fill"), Some("none"));
+        assert_eq!(svg.attr("stroke"), Some("currentColor"));
     }
 
     #[test]

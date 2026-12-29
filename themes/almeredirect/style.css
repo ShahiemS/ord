@@ -105,6 +105,9 @@ footer .menu-list a{overflow-wrap:anywhere;transition:color .15s}
 footer .menu-list a:hover{color:#f5c518}
 footer .menu-sublist{list-style:none;margin:8px 0 0 16px;padding:0;display:grid;gap:8px}
 .ad-cat-slider{display:flex;gap:12px;overflow-x:auto;scroll-snap-type:x mandatory;padding-bottom:10px;-webkit-overflow-scrolling:touch}
+@media(pointer:fine){.ad-cat-slider{cursor:grab}.ad-cat-slider.ad-dragging{cursor:grabbing}}
+.ad-cat-slider.ad-dragging{scroll-snap-type:none;user-select:none}
+.ad-cat-slider.ad-dragging *{user-select:none}
 .ad-cat-slider::-webkit-scrollbar{display:none}
 .ad-cat-slider>*{flex:0 0 78%;scroll-snap-align:start}
 @media(min-width:640px){.ad-cat-slider>*{flex:0 0 32%}}
