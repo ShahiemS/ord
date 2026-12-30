@@ -52,4 +52,10 @@
     slider.addEventListener('dragstart', e => e.preventDefault());
     slider.addEventListener('click', e => { if (moved) { moved = false; e.preventDefault(); e.stopPropagation() } }, true);
   });
+  // Split a combined "street, postcode" address into two lines (postcode pattern only).
+  document.querySelectorAll('.ad-address').forEach(el => {
+    if (!el.querySelector('br')) {
+      el.innerHTML = el.innerHTML.replace(/,\s*(\d{4}\s?[A-Za-z]{2}\b)/, '<br>$1');
+    }
+  });
 })();
