@@ -81,7 +81,7 @@
           {{#if email}}<li class="flex items-center gap-3"><img src="/themes/almeredirect/assets/icons/Mail02Icon.svg" class="icon text-teal" width="24" height="24" alt="" aria-hidden="true"><a href="mailto:{{field:email}}" class="font-bold text-teal hover:underline">{{field:email}}</a></li>{{/if}}
           {{#if telefoon}}<li class="flex items-center gap-3"><img src="/themes/almeredirect/assets/icons/PhoneCheckIcon.svg" class="icon text-teal" width="24" height="24" alt="" aria-hidden="true"><a href="tel:{{#if telefoon_link}}{{field:telefoon_link}}{{else}}{{field:telefoon}}{{/if}}" class="font-bold text-teal hover:underline">{{field:telefoon}}</a></li>{{/if}}
         </ul>
-        {{#if telefoon}}<a href="tel:{{#if telefoon_link}}{{field:telefoon_link}}{{else}}{{field:telefoon}}{{/if}}" class="btn-primary mt-5 w-full"><img src="/themes/almeredirect/assets/icons/PhoneCheckIcon.svg" class="icon" alt="" aria-hidden="true"> Bel {{title}}</a>{{/if}}
+        {{#if telefoon}}<a href="tel:{{#if telefoon_link}}{{field:telefoon_link}}{{else}}{{field:telefoon}}{{/if}}" class="btn-primary mt-5 w-full"><img src="/themes/almeredirect/assets/icons/PhoneCheckIcon.svg" class="icon" alt="" aria-hidden="true"> Bellen</a>{{/if}}
       </section>
 
       {{#if openingstijden}}<section class="rounded-lg border border-line p-5 sm:p-6">
@@ -92,7 +92,7 @@
       <section class="rounded-lg border border-[#f2e7c7] bg-[#fff7e2] p-5 sm:p-6">
         <h2 class="text-[18px] font-bold text-petrol">Is dit jouw bedrijf?</h2>
         <p class="mt-3 text-[15px] leading-[1.65] text-body">Claim dit profiel en beheer je gegevens, foto&rsquo;s en openingstijden.</p>
-        <a href="/claimen" class="btn-primary mt-5 w-full">Profiel claimen <img src="/themes/almeredirect/assets/icons/ArrowRight02Icon.svg" class="icon" alt="" aria-hidden="true"></a>
+        <a href="/bedrijf-claimen/" class="btn-primary mt-5 w-full">Profiel claimen <img src="/themes/almeredirect/assets/icons/ArrowRight02Icon.svg" class="icon" alt="" aria-hidden="true"></a>
       </section>
     </aside>
   </div>

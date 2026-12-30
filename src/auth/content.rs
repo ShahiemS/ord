@@ -109,6 +109,16 @@ pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
         .execute(pool)
         .await?;
     }
+    let exists: i64 = sqlx::query_scalar(&crate::db::sql(
+        "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = 'template'",
+    )).bind(crate::db::table("content_entries")).fetch_one(pool).await?;
+    if exists == 0 {
+        sqlx::query(&crate::db::sql(
+            "ALTER TABLE content_entries ADD COLUMN template VARCHAR(80) CHARACTER SET ascii NOT NULL DEFAULT ''",
+        ))
+        .execute(pool)
+        .await?;
+    }
     Ok(())
 }
 
@@ -2348,6 +2358,7 @@ fn entry_form(
     (relation, links): (&str, &str),
     media: &[(String, String)],
     site: (&str, &str, &str),
+    templates: &[String],
 ) -> String {
     let error = match feedback {
         Some(EntryFeedback::Error(error)) => Some(error),
@@ -2561,8 +2572,36 @@ fn entry_form(
     } else {
         String::new()
     };
+    let template_option = if item.permalink_pattern.is_some() && !templates.is_empty() {
+        let current = value(values, "template");
+        let prefix = format!("{}-", item.slug);
+        let mut options = String::new();
+        for key in templates {
+            let selected = if current == *key { " selected" } else { "" };
+            options.push_str(&format!(
+                r#"<option value="{}"{selected}>{}</option>"#,
+                web::escape(key),
+                web::escape(key.strip_prefix(&prefix).unwrap_or(key))
+            ));
+        }
+        // Keep a selection whose file was renamed or removed visible instead of
+        // silently reverting to the default template.
+        if !current.is_empty() && !templates.iter().any(|key| key == current) {
+            options.push_str(&format!(
+                r#"<option value="{}" selected>{} (missing)</option>"#,
+                web::escape(current),
+                web::escape(current.strip_prefix(&prefix).unwrap_or(current))
+            ));
+        }
+        format!(
+            r#"<label class="mt-4" for="entry-template">Template</label><select class="site-select" id="entry-template" name="template"><option value="">Default</option>{options}</select><p class="field-hint">Templates come from <code>post-{}-*.html</code> files in the active theme.</p>"#,
+            web::escape(&item.slug)
+        )
+    } else {
+        String::new()
+    };
     let mut html = format!(
-        r#"<section class="entry-editor w-full"><nav class="entry-breadcrumbs" aria-label="Breadcrumb"><ol><li><a href="/ord-manage/">Dashboard</a></li><li><a href="/ord-manage/content-types/{id}/entries">{name}</a></li><li aria-current="page">{heading}</li></ol></nav>{message}<form class="entry-editor-layout" method="post" action="{action}">{hidden}<div class="entry-editor-main"><section class="card"><p class="eyebrow">{name}</p><h1>{heading}</h1><label for="entry-title">Entry title</label><input id="entry-title" name="title" value="{title}" maxlength="120" required><div class="entry-permalink"><span class="field-hint">Permalink</span>{path}<details id="permalink-editor" class="entry-permalink-editor"{expanded}><summary aria-label="Edit permalink" title="Edit permalink"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg></summary><label class="sr-only" for="entry-slug">Entry slug</label><div class="entry-permalink-input"><span>{prefix}</span><input id="entry-slug" name="slug" value="{slug}" maxlength="120" pattern="[a-z0-9]+(-[a-z0-9]+)*" placeholder="generated-from-title" title="Changing a saved slug changes its public URL."></div></details></div>{inputs}</section>{plugin_cards}</div><aside class="entry-publish card" aria-labelledby="publishing-heading"><h2 id="publishing-heading">Publishing</h2><fieldset class="entry-status"><legend>Status</legend><div class="entry-status-options"><label class="entry-status-choice" data-status="draft"><input class="sr-only" type="radio" name="status" value="draft"{draft}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></svg><span>Draft</span></label><label class="entry-status-choice" data-status="published"><input class="sr-only" type="radio" name="status" value="published"{published}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg><span>Published</span></label></div></fieldset><p class="field-hint">Published entries are public only when the collection has a permalink pattern enabled.</p>{hide_option}{relation}<button class="primary" type="submit">Save</button>{links}{delete_link}</aside></form></section>"#
+        r#"<section class="entry-editor w-full"><nav class="entry-breadcrumbs" aria-label="Breadcrumb"><ol><li><a href="/ord-manage/">Dashboard</a></li><li><a href="/ord-manage/content-types/{id}/entries">{name}</a></li><li aria-current="page">{heading}</li></ol></nav>{message}<form class="entry-editor-layout" method="post" action="{action}">{hidden}<div class="entry-editor-main"><section class="card"><p class="eyebrow">{name}</p><h1>{heading}</h1><label for="entry-title">Entry title</label><input id="entry-title" name="title" value="{title}" maxlength="120" required><div class="entry-permalink"><span class="field-hint">Permalink</span>{path}<details id="permalink-editor" class="entry-permalink-editor"{expanded}><summary aria-label="Edit permalink" title="Edit permalink"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg></summary><label class="sr-only" for="entry-slug">Entry slug</label><div class="entry-permalink-input"><span>{prefix}</span><input id="entry-slug" name="slug" value="{slug}" maxlength="120" pattern="[a-z0-9]+(-[a-z0-9]+)*" placeholder="generated-from-title" title="Changing a saved slug changes its public URL."></div></details></div>{inputs}</section>{plugin_cards}</div><aside class="entry-publish card" aria-labelledby="publishing-heading"><h2 id="publishing-heading">Publishing</h2><fieldset class="entry-status"><legend>Status</legend><div class="entry-status-options"><label class="entry-status-choice" data-status="draft"><input class="sr-only" type="radio" name="status" value="draft"{draft}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></svg><span>Draft</span></label><label class="entry-status-choice" data-status="published"><input class="sr-only" type="radio" name="status" value="published"{published}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg><span>Published</span></label></div></fieldset><p class="field-hint">Published entries are public only when the collection has a permalink pattern enabled.</p>{template_option}{hide_option}{relation}<button class="primary" type="submit">Save</button>{links}{delete_link}</aside></form></section>"#
     );
     if definitions
         .iter()
@@ -3438,6 +3477,23 @@ async fn entry_page(
     } else {
         Vec::new()
     };
+    // `post-{collection}-*.html` files in the active theme are selectable as
+    // this entry's page template.
+    let templates =
+        super::themes::resolved_theme(&state.pool, ctx.workspace_id, item.theme.clone())
+            .await
+            .map(|theme| {
+                let prefix = format!("{}-", item.slug);
+                let mut keys: Vec<String> = theme
+                    .posts
+                    .keys()
+                    .filter(|key| key.starts_with(&prefix))
+                    .cloned()
+                    .collect();
+                keys.sort();
+                keys
+            })
+            .unwrap_or_default();
     let mut body = entry_form(
         item,
         &definitions,
@@ -3448,6 +3504,7 @@ async fn entry_page(
         (&relation, &links),
         &media,
         (&ctx.site_title, &ctx.domain, &favicon_url(&ctx)),
+        &templates,
     );
     if definitions.iter().any(|field| field.kind == "blocks") {
         body.push_str(&super::plugins::forms::selector(&state.pool, ctx.workspace_id).await);
@@ -3489,7 +3546,7 @@ async fn edit_entry(
     let item = load_collection(&state.pool, ctx.workspace_id, id).await?;
     let row = database(
         sqlx::query(&crate::db::sql(
-            "SELECT title, status, slug, hidden, CAST(data AS CHAR) AS data,
+            "SELECT title, status, slug, hidden, template, CAST(data AS CHAR) AS data,
         (SELECT target_id FROM content_entry_relations WHERE entry_id = e.id) AS relation_id,
         EXISTS(SELECT 1 FROM business_import_sources WHERE entry_id = e.id) AS imported
         FROM content_entries e WHERE id = ? AND content_type_id = ? AND status <> 'trash'",
@@ -3529,6 +3586,7 @@ async fn edit_entry(
             String::new()
         },
     );
+    values.insert("template".into(), row.get::<String, _>("template"));
     Ok(entry_page(
         &state,
         &headers,
@@ -3861,13 +3919,27 @@ async fn save_entry(
         return Ok(response);
     }
     let hidden = i32::from(value(&values, "hidden") == "1");
+    // Only theme-provided `post-{collection}-*.html` templates are storable;
+    // anything else falls back to the collection default.
+    let template = {
+        let requested = value(&values, "template");
+        if requested.starts_with(&format!("{}-", item.slug))
+            && super::themes::resolved_theme(&state.pool, ctx.workspace_id, item.theme.clone())
+                .await
+                .is_some_and(|theme| theme.posts.contains_key(requested))
+        {
+            requested.to_owned()
+        } else {
+            String::new()
+        }
+    };
     let saved_id = if let Some(entry_id) = entry_id {
-        database(sqlx::query(&crate::db::sql("UPDATE content_entries SET title = ?, status = ?, data = ?, slug = ?, hidden = ?, updated_at = UTC_TIMESTAMP() WHERE id = ? AND content_type_id = ?"))
-            .bind(value(&values, "title").trim()).bind(value(&values, "status")).bind(data).bind(&slug).bind(hidden).bind(entry_id).bind(id).execute(&mut *tx).await)?;
+        database(sqlx::query(&crate::db::sql("UPDATE content_entries SET title = ?, status = ?, data = ?, slug = ?, hidden = ?, template = ?, updated_at = UTC_TIMESTAMP() WHERE id = ? AND content_type_id = ?"))
+            .bind(value(&values, "title").trim()).bind(value(&values, "status")).bind(data).bind(&slug).bind(hidden).bind(&template).bind(entry_id).bind(id).execute(&mut *tx).await)?;
         entry_id
     } else {
-        database(sqlx::query(&crate::db::sql("INSERT INTO content_entries (content_type_id, title, status, data, slug, hidden, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP())"))
-            .bind(id).bind(value(&values, "title").trim()).bind(value(&values, "status")).bind(data).bind(&slug).bind(hidden).execute(&mut *tx).await)?.last_insert_id()
+        database(sqlx::query(&crate::db::sql("INSERT INTO content_entries (content_type_id, title, status, data, slug, hidden, template, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP())"))
+            .bind(id).bind(value(&values, "title").trim()).bind(value(&values, "status")).bind(data).bind(&slug).bind(hidden).bind(&template).execute(&mut *tx).await)?.last_insert_id()
     };
     if let Some(raw) = values.get("relation_id")
         && raw != "keep"
@@ -4886,6 +4958,7 @@ mod tests {
             ("", &links),
             &[],
             ("", "", ""),
+            &[],
         );
         assert!(html.contains(">Save</button>"));
         assert!(!html.contains(">Save entry</button>"));
@@ -4938,6 +5011,7 @@ mod tests {
             ("", ""),
             &[],
             ("", "", ""),
+            &[],
         );
         assert_eq!(html.matches("/plugins/ord-seo/assets/").count(), 2);
         assert!(
@@ -4972,6 +5046,7 @@ mod tests {
             ("", ""),
             &[],
             ("", "", ""),
+            &[],
         );
         assert!(html.contains("role=\"status\">Entry saved."));
         assert!(html.contains("href=\"/ord-manage/content-types/1/entries/2/delete\""));
@@ -4985,7 +5060,8 @@ mod tests {
                 None,
                 ("", ""),
                 &[],
-                ("", "", "")
+                ("", "", ""),
+                &[]
             )
             .contains("Move to Trash</a>")
         );
@@ -5078,6 +5154,7 @@ mod tests {
             ("", ""),
             &[],
             ("", "", ""),
+            &[],
         );
         assert!(html.contains("aria-label=\"Breadcrumb\""));
         assert!(html.contains("class=\"entry-publish card\""));
@@ -5097,7 +5174,8 @@ mod tests {
                 None,
                 ("", ""),
                 &[],
-                ("", "", "")
+                ("", "", ""),
+                &[]
             )
             .contains("value=\"false\"")
         );

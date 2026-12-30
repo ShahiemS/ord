@@ -490,7 +490,13 @@ fn entry_template<'a>(
     theme: &'a Theme,
     collection_slug: Option<&str>,
     entry_slug: &str,
+    saved: &str,
 ) -> &'a str {
+    if !saved.is_empty()
+        && let Some(template) = theme.posts.get(saved)
+    {
+        return template;
+    }
     collection_slug
         .and_then(|collection| {
             theme
@@ -534,11 +540,12 @@ pub(super) fn referenced_collections(
     theme: &Theme,
     collection_slug: Option<&str>,
     entry_slug: &str,
+    saved_template: &str,
     block_types: &std::collections::HashSet<String>,
 ) -> std::collections::BTreeSet<CollectionQuery> {
     template_collections(
         [
-            entry_template(theme, collection_slug, entry_slug),
+            entry_template(theme, collection_slug, entry_slug, saved_template),
             &theme.header,
             &theme.footer,
             &theme.page,
@@ -1049,6 +1056,7 @@ pub(super) fn render_entry(
     theme: &Theme,
     collection_slug: Option<&str>,
     entry_slug: &str,
+    saved_template: &str,
     vars: &Values,
     content: &str,
     fields: &Values,
@@ -1059,7 +1067,7 @@ pub(super) fn render_entry(
     site_html: &std::collections::HashSet<String>,
     plugins: &Values,
 ) -> String {
-    let post = entry_template(theme, collection_slug, entry_slug);
+    let post = entry_template(theme, collection_slug, entry_slug, saved_template);
     let mut post_vars = vars.clone();
     post_vars.insert("content".into(), content.to_owned());
     let article = fill(
@@ -1519,6 +1527,7 @@ mod tests {
             &theme,
             None,
             "entry",
+            "",
             &vars,
             "<p>Example content</p>",
             &Values::new(),
@@ -1563,6 +1572,7 @@ mod tests {
             &theme,
             None,
             "entry",
+            "",
             &vars,
             "<dl>fields</dl>",
             &fields,
@@ -1588,6 +1598,7 @@ mod tests {
                 &no_css,
                 None,
                 "entry",
+                "",
                 &vars,
                 "",
                 &fields,
@@ -1640,6 +1651,7 @@ mod tests {
             &theme,
             None,
             "entry",
+            "",
             &Values::new(),
             "BODY",
             &Values::new(),
@@ -1682,6 +1694,7 @@ mod tests {
             &theme,
             None,
             "entry",
+            "",
             &Values::new(),
             "BODY",
             &Values::new(),
@@ -1764,7 +1777,7 @@ mod tests {
             not_found: None,
         };
         assert_eq!(
-            referenced_collections(&theme, None, "entry", &std::collections::HashSet::new()),
+            referenced_collections(&theme, None, "entry", "", &std::collections::HashSet::new()),
             std::collections::BTreeSet::from([
                 CollectionQuery::parse("collection:categories").unwrap(),
                 CollectionQuery::parse("collection:news").unwrap(),
@@ -1777,6 +1790,7 @@ mod tests {
                 &theme,
                 Some("custom"),
                 "entry",
+                "",
                 &std::collections::HashSet::new()
             ),
             std::collections::BTreeSet::from([
@@ -1794,6 +1808,7 @@ mod tests {
             &theme,
             None,
             "entry",
+            "",
             &Values::new(),
             "",
             &Values::new(),
@@ -1885,6 +1900,7 @@ mod tests {
                 &theme,
                 collection,
                 entry_slug,
+                "",
                 &vars,
                 "",
                 &fields,
@@ -2089,14 +2105,14 @@ mod tests {
             not_found: None,
         };
         assert_eq!(
-            referenced_collections(&theme, None, "entry", &std::collections::HashSet::new()),
+            referenced_collections(&theme, None, "entry", "", &std::collections::HashSet::new()),
             std::collections::BTreeSet::from([CollectionQuery::parse(
                 "collection:city paginate limit:15"
             )
             .unwrap()])
         );
         let used = std::collections::HashSet::from(["list".to_owned(), "cta".to_owned()]);
-        let collections = referenced_collections(&theme, None, "entry", &used);
+        let collections = referenced_collections(&theme, None, "entry", "", &used);
         assert!(
             collections.contains(
                 &CollectionQuery::parse("collection:companies paginate limit:15").unwrap()
