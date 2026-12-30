@@ -115,6 +115,7 @@ fn parse_definition(values: &Values, id: u64) -> Result<FormDefinition, String> 
         name: get("name"),
         status: get("status"),
         fields,
+        site_key: None,
         settings: FormSettings {
             submit_text: get("submit_text"),
             success_message: get("success_message"),
@@ -122,6 +123,7 @@ fn parse_definition(values: &Values, id: u64) -> Result<FormDefinition, String> 
             redirect: get("redirect"),
             store: yes("store"),
             spam: yes("spam"),
+            recaptcha: yes("recaptcha"),
             notify: yes("notify"),
             recipient: get("recipient"),
             subject: get("subject"),
@@ -182,6 +184,12 @@ async fn builder(
         s.spam,
     ));
     settings.push_str("<p class=\"field-hint\">CSRF protection, single-use tokens, and rate limiting always remain enabled. With storage disabled, only configured email recipients receive the data.</p>");
+    settings.push_str(&toggle(
+        "recaptcha",
+        "Protect this form with Google reCAPTCHA v3",
+        s.recaptcha,
+    ));
+    settings.push_str(r#"<p class="field-hint">Requires JavaScript and a matching key pair in <a href="/ord-manage/plugins/ord-forms/settings#recaptcha" target="_blank" rel="noopener">Forms settings</a>. Google verifies each submission on your workspace domain.</p>"#);
     let mut email = toggle("notify", "Email an administrator", s.notify);
     email.push_str(&input(
         "recipient",
@@ -368,6 +376,22 @@ pub(super) async fn persist(
     form: &FormDefinition,
 ) -> Result<u64, Response> {
     let mut tx = database(pool.begin().await)?;
+    if form.settings.recaptcha && form.status == "published" {
+        let configured = database(
+            sqlx::query(&crate::db::sql(
+                "SELECT workspace_id FROM form_recaptcha WHERE workspace_id = ? LOCK IN SHARE MODE",
+            ))
+            .bind(workspace)
+            .fetch_optional(&mut *tx)
+            .await,
+        )?;
+        if configured.is_none() {
+            return Err(failure(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Save your reCAPTCHA v3 keys in Forms settings before publishing this form.",
+            ));
+        }
+    }
     let settings = serde_json::to_string(&form.settings).unwrap_or_default();
     let id = if form.id == 0 {
         database(sqlx::query(&crate::db::sql(
@@ -426,6 +450,20 @@ async fn save(state: AppState, headers: HeaderMap, id: u64, values: Values) -> P
         .is_some();
     if let Err(message) = form.validate(mail_ready) {
         return Ok(builder(&state, &ctx, &form, Some(&message)).await);
+    }
+    if form.settings.recaptcha
+        && form.status == "published"
+        && recaptcha::settings(&state.pool, ctx.workspace_id)
+            .await?
+            .is_none()
+    {
+        return Ok(builder(
+            &state,
+            &ctx,
+            &form,
+            Some("Save your reCAPTCHA v3 keys in Forms settings before publishing this form."),
+        )
+        .await);
     }
     let id = persist(&state.pool, ctx.workspace_id, &form).await?;
     Ok(web::redirect(
@@ -529,7 +567,48 @@ pub(in crate::auth::plugins) async fn settings_page(state: &AppState, ctx: &Cont
         hidden(ctx),
         days.unwrap_or(90)
     );
-    Ok(screen(state, ctx, "Settings", "Settings", &body).await)
+    let (site, minimum) = recaptcha::settings(&state.pool, ctx.workspace_id)
+        .await?
+        .unwrap_or((String::new(), 5));
+    let choices = (1..=10)
+        .map(|score| {
+            let selected = if score == minimum { " selected" } else { "" };
+            format!(
+                r#"<option value="{score}"{selected}>{:.1}</option>"#,
+                f64::from(score) / 10.0
+            )
+        })
+        .collect::<String>();
+    let (key_status, remove) = if site.is_empty() {
+        ("Enter both keys to set up verification.", String::new())
+    } else {
+        (
+            "Secret key saved. Leave it blank to keep it, or enter a replacement.",
+            toggle("remove_keys", "Remove both saved keys", false),
+        )
+    };
+    let section = format!(
+        r#"<section class="card" id="recaptcha"><h2>Google reCAPTCHA v3</h2>
+<p>Register your workspace domain with <a href="https://www.google.com/recaptcha/admin/create" target="_blank" rel="noopener noreferrer">Google reCAPTCHA</a>. Use a v3 site key and its matching secret for siteverify. Then turn protection on in each form’s settings.</p>
+<form method="post" action="/ord-manage/plugins/ord-forms/settings">
+{}<input type="hidden" name="section" value="recaptcha">
+{}<label for="forms-secret-key">Secret key</label><input id="forms-secret-key" name="secret_key" type="password" maxlength="128" autocomplete="new-password" spellcheck="false">
+<p class="field-hint">{key_status}</p>
+<label for="forms-minimum-score">Minimum score</label><select class="site-select" id="forms-minimum-score" name="minimum_score">{choices}</select>
+<p class="field-hint">Start with 0.5. Higher scores are stricter and may block genuine visitors. Protected forms reject submissions if Google cannot verify them.</p>
+<p class="field-hint">Protected forms load Google’s script on submission. Review your privacy notice before enabling it. Keep database backups private because they contain the secret key.</p>
+{remove}<button class="primary" type="submit">Save reCAPTCHA settings</button></form></section>"#,
+        hidden(ctx),
+        input("site_key", "Site key", &site, "text", 128)
+    );
+    Ok(screen(
+        state,
+        ctx,
+        "Settings",
+        "Settings",
+        &format!("{section}{body}"),
+    )
+    .await)
 }
 
 pub(in crate::auth::plugins) async fn save_settings(
@@ -542,6 +621,13 @@ pub(in crate::auth::plugins) async fn save_settings(
         return Err(StatusCode::FORBIDDEN.into_response());
     }
     verify_admin(state, headers, ctx, values)?;
+    if values.get("section").map(String::as_str) == Some("recaptcha") {
+        recaptcha::save(&state.pool, ctx.workspace_id, values).await?;
+        return Ok(web::redirect(
+            headers,
+            "/ord-manage/plugins/ord-forms/settings?saved=1#recaptcha",
+        ));
+    }
     let days = values
         .get("retention_days")
         .and_then(|v| v.parse::<u32>().ok())

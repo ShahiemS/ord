@@ -29,7 +29,10 @@ pub(super) fn routes() -> Router<AppState> {
 #[derive(Clone)]
 pub(super) struct AnalyticsNonce(pub(super) String);
 
-fn content_policy(analytics: Option<&AnalyticsNonce>) -> HeaderValue {
+#[derive(Clone)]
+pub(super) struct Recaptcha;
+
+fn content_policy(analytics: Option<&AnalyticsNonce>, recaptcha: bool) -> HeaderValue {
     // Only the server-generated loader and the gtag script it creates receive
     // this response's nonce. No script host or inline-script blanket exception.
     let (script, images, connections) = match analytics {
@@ -40,14 +43,26 @@ fn content_policy(analytics: Option<&AnalyticsNonce>) -> HeaderValue {
         ),
         None => (String::new(), "", ""),
     };
+    let (api, verify, frames) = if recaptcha {
+        (
+            " https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/",
+            " https://www.google.com/recaptcha/",
+            " frame-src 'self' https://www.google.com/recaptcha/ https://recaptcha.google.com/recaptcha/;",
+        )
+    } else {
+        ("", "", "")
+    };
     HeaderValue::from_str(&format!(
-        "default-src 'self'; script-src 'self'{script}; style-src 'self'; img-src 'self' blob:{images}; connect-src 'self'{connections}; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
+        "default-src 'self'; script-src 'self'{script}{api}; style-src 'self'; img-src 'self' blob:{images}; connect-src 'self'{connections}{verify};{frames} form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
     )).expect("ORD generates the nonce as hexadecimal")
 }
 
 pub(super) async fn security_headers(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
-    let policy = content_policy(response.extensions().get::<AnalyticsNonce>());
+    let policy = content_policy(
+        response.extensions().get::<AnalyticsNonce>(),
+        response.extensions().get::<Recaptcha>().is_some(),
+    );
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_SECURITY_POLICY, policy);
     headers.insert(
@@ -1606,11 +1621,11 @@ mod tests {
 
     #[test]
     fn analytics_policy_requires_a_response_nonce() {
-        let standard = content_policy(None);
+        let standard = content_policy(None, false);
         let standard = standard.to_str().unwrap();
         assert!(standard.contains("script-src 'self';"));
         assert!(!standard.contains("google"));
-        let policy = content_policy(Some(&AnalyticsNonce("abcd".to_owned())));
+        let policy = content_policy(Some(&AnalyticsNonce("abcd".to_owned())), false);
         let policy = policy.to_str().unwrap();
         assert!(policy.contains("script-src 'self' 'nonce-abcd';"));
         assert!(policy.contains(
@@ -1619,6 +1634,24 @@ mod tests {
         assert!(!policy.contains("unsafe-inline"));
         assert!(!policy.contains("unsafe-eval"));
         assert!(policy.contains("style-src 'self';"));
+    }
+
+    #[test]
+    fn recaptcha_policy_is_scoped_and_compatible_with_analytics() {
+        for analytics in [None, Some(AnalyticsNonce("abcd".to_owned()))] {
+            let policy = content_policy(analytics.as_ref(), true);
+            let policy = policy.to_str().unwrap();
+            assert!(policy.contains("https://www.gstatic.com/recaptcha/"));
+            assert!(policy.contains("frame-src 'self' https://www.google.com/recaptcha/ https://recaptcha.google.com/recaptcha/;"));
+            assert_eq!(policy.contains("'nonce-abcd'"), analytics.is_some());
+            assert!(!policy.contains("unsafe-inline") && !policy.contains("unsafe-eval"));
+            assert!(
+                !content_policy(analytics.as_ref(), false)
+                    .to_str()
+                    .unwrap()
+                    .contains("/recaptcha/")
+            );
+        }
     }
 
     #[tokio::test]

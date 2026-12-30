@@ -116,8 +116,20 @@ pub(super) fn render(
 ) -> String {
     let e = web::escape;
     let instance = &token[..16];
+    let protection = if form.settings.recaptcha {
+        let Some(key) = &form.site_key else {
+            return r#"<p class="ord-form-unavailable" role="status">This form is temporarily unavailable.</p>"#.into();
+        };
+        format!(
+            r#" data-recaptcha-key="{}" data-recaptcha-action="{}""#,
+            e(key),
+            recaptcha::action(workspace, form.id)
+        )
+    } else {
+        String::new()
+    };
     let mut html = format!(
-        r#"<form class="ord-form" method="post" action="/ord-forms/{workspace}/{}" data-ord-form aria-label="{}">
+        r#"<form class="ord-form" method="post" action="/ord-forms/{workspace}/{}" data-ord-form aria-label="{}"{protection}>
 <input type="hidden" name="_csrf" value="{}"><input type="hidden" name="_token" value="{}">
 <div class="ord-form-status" role="status" aria-live="polite">{}</div><div class="ord-form-fields">"#,
         form.id,
@@ -260,7 +272,17 @@ pub(super) fn render(
         r#"</div><div class="ord-form-honeypot" aria-hidden="true" hidden><label>Leave this field empty<input name="_website" tabindex="-1" autocomplete="off"></label></div><button class="ord-form-submit" type="submit">{}</button></form>"#,
         e(&form.settings.submit_text)
     ));
+    if form.settings.recaptcha {
+        html.push_str(r#"<p class="ord-form-help">Protected by reCAPTCHA. Google’s <a href="https://policies.google.com/privacy" rel="noopener noreferrer" target="_blank">Privacy Policy</a> and <a href="https://policies.google.com/terms" rel="noopener noreferrer" target="_blank">Terms of Service</a> apply.</p><noscript>Enable JavaScript to verify and submit this form.</noscript>"#);
+    }
     html
+}
+
+fn form_response(mut response: Response, protected: bool) -> Response {
+    if protected {
+        response.extensions_mut().insert(web::Recaptcha);
+    }
+    response
 }
 
 pub(super) async fn embed(
@@ -289,6 +311,7 @@ pub(super) async fn embed(
     let mut rest = page.as_str();
     let mut count = 0;
     let mut rendered = false;
+    let mut protected = false;
     while let Some(start) = rest.find(MARKER) {
         output.push_str(&rest[..start]);
         let after = &rest[start + MARKER.len()..];
@@ -302,7 +325,11 @@ pub(super) async fn embed(
             && form.status == "published"
         {
             match issue(pool, &form, &session).await {
-                Ok(token) => { output.push_str(&render(&form, workspace, &session, &token, None, &Errors::new())); rendered = true; }
+                Ok(token) => {
+                    output.push_str(&render(&form, workspace, &session, &token, None, &Errors::new()));
+                    protected |= form.settings.recaptcha;
+                    rendered = true;
+                }
                 Err(_) => output.push_str(r#"<p class="ord-form-unavailable" role="status">This form is temporarily unavailable.</p>"#),
             }
         }
@@ -319,11 +346,14 @@ pub(super) async fn embed(
         }
     }
     if rendered {
-        (
-            [(header::SET_COOKIE, cookie_header(&session, secure))],
-            Html(output),
+        form_response(
+            (
+                [(header::SET_COOKIE, cookie_header(&session, secure))],
+                Html(output),
+            )
+                .into_response(),
+            protected,
         )
-            .into_response()
     } else {
         Html(output).into_response()
     }
@@ -363,14 +393,17 @@ pub(super) async fn view(
     let session = cookie(&headers).unwrap_or_else(super::super::super::new_token);
     let token = issue(&state.pool, &form, &session).await?;
     let html = render(&form, workspace, &session, &token, None, &Errors::new());
-    Ok((
-        [(
-            header::SET_COOKIE,
-            cookie_header(&session, state.secure_cookies),
-        )],
-        Html(document(&state.pool, workspace, &form.name, &html).await),
-    )
-        .into_response())
+    Ok(form_response(
+        (
+            [(
+                header::SET_COOKIE,
+                cookie_header(&session, state.secure_cookies),
+            )],
+            Html(document(&state.pool, workspace, &form.name, &html).await),
+        )
+            .into_response(),
+        form.settings.recaptcha,
+    ))
 }
 
 fn parse(bytes: &[u8]) -> Result<Posted, Response> {
@@ -419,11 +452,14 @@ async fn validation_response(
         )
             .into_response())
     } else {
-        Ok((
-            status,
-            Html(document(pool, workspace, &form.name, &html).await),
-        )
-            .into_response())
+        Ok(form_response(
+            (
+                status,
+                Html(document(pool, workspace, &form.name, &html).await),
+            )
+                .into_response(),
+            form.settings.recaptcha,
+        ))
     }
 }
 
@@ -462,7 +498,8 @@ pub(super) async fn submit(
         return Err(StatusCode::NOT_FOUND.into_response());
     }
     if posted.keys().any(|key| {
-        !["_csrf", "_token", "_website"].contains(&key.as_str())
+        !(form.settings.recaptcha && key == "_recaptcha")
+            && !["_csrf", "_token", "_website"].contains(&key.as_str())
             && !form
                 .fields
                 .iter()
@@ -488,6 +525,20 @@ pub(super) async fn submit(
             .await;
         }
     };
+    if form.settings.recaptcha {
+        // Never hold a transaction open while waiting for Google.
+        let host = super::super::super::permalinks::host(&headers, &uri).unwrap_or_default();
+        let response = one(&posted, "_recaptcha").unwrap_or_default();
+        if !recaptcha::verify(&state.pool, workspace, id, &host, response).await {
+            let message = "reCAPTCHA verification failed. Please try again.";
+            let status = StatusCode::UNPROCESSABLE_ENTITY;
+            return Err(if wants_json(&headers) {
+                (status, axum::Json(json!({"ok":false,"message":message}))).into_response()
+            } else {
+                (status, message).into_response()
+            });
+        }
+    }
     let submission_id = super::super::super::new_token();
     let mut tx = database(state.pool.begin().await)?;
     // Serialize saves, unpublishing, and submissions so validation never uses a stale schema.

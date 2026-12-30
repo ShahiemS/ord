@@ -1,4 +1,50 @@
 (() => {
+  // One API loader per page. Each attempt gets its own short-lived token.
+  let api;
+  function loadRecaptcha(key) {
+    if (!api) {
+      api = new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        const fail = () => {
+          clearTimeout(timer);
+          script.remove();
+          api = undefined;
+          reject(new Error('Could not load reCAPTCHA. Please try again.'));
+        };
+        const timer = setTimeout(fail, 10000);
+        script.src = 'https://www.google.com/recaptcha/api.js?render=' + encodeURIComponent(key);
+        script.async = true;
+        script.onerror = fail;
+        script.onload = () => {
+          if (!window.grecaptcha?.ready) { fail(); return; }
+          window.grecaptcha.ready(() => {
+            clearTimeout(timer);
+            resolve(window.grecaptcha);
+          });
+        };
+        document.head.append(script);
+      });
+    }
+    return api;
+  }
+
+  async function recaptchaToken(key, action) {
+    let timer;
+    try {
+      const client = await loadRecaptcha(key);
+      const token = await Promise.race([
+        client.execute(key, { action }),
+        new Promise((_, reject) => { timer = setTimeout(reject, 10000); }),
+      ]);
+      if (!token) throw new Error();
+      return token;
+    } catch {
+      throw new Error('Could not verify reCAPTCHA. Check your connection and try again.');
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   function groups(form) {
     form.querySelectorAll('fieldset').forEach(group => {
       const inputs = [...group.querySelectorAll('[data-required-group]')];
@@ -24,10 +70,17 @@
     form.setAttribute('aria-busy', 'true');
     button.disabled = true;
     try {
+      const body = new URLSearchParams(new FormData(form));
+      const key = form.dataset.recaptchaKey;
+      if (key) {
+        status.textContent = 'Verifying…';
+        body.set('_recaptcha', await recaptchaToken(key, form.dataset.recaptchaAction));
+        status.textContent = '';
+      }
       const response = await fetch(form.action, {
         method: 'POST', credentials: 'same-origin',
         headers: { Accept: 'application/json' },
-        body: new URLSearchParams(new FormData(form)),
+        body,
       });
       if (!(response.headers.get('content-type') || '').includes('application/json')) {
         throw new Error(response.status === 429

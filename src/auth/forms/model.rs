@@ -90,6 +90,7 @@ pub(super) struct FormSettings {
     pub redirect: String,
     pub store: bool,
     pub spam: bool,
+    pub recaptcha: bool,
     pub notify: bool,
     pub recipient: String,
     pub subject: String,
@@ -111,6 +112,7 @@ impl Default for FormSettings {
             redirect: String::new(),
             store: true,
             spam: true,
+            recaptcha: false,
             notify: false,
             recipient: String::new(),
             subject: "New submission: {{form.name}}".into(),
@@ -133,6 +135,8 @@ pub(super) struct FormDefinition {
     pub name: String,
     pub status: String,
     pub settings: FormSettings,
+    #[serde(skip)]
+    pub site_key: Option<String>,
     pub fields: Vec<Field>,
 }
 

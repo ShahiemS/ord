@@ -18,6 +18,8 @@ mod admin;
 mod model;
 #[path = "forms/public.rs"]
 mod public;
+#[path = "forms/recaptcha.rs"]
+mod recaptcha;
 use model::*;
 
 const ID: &str = "ord-forms";
@@ -65,6 +67,13 @@ pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
         "CREATE TABLE IF NOT EXISTS form_settings (
             workspace_id BIGINT UNSIGNED NOT NULL PRIMARY KEY,
             retention_days INT UNSIGNED NOT NULL DEFAULT 90,
+            FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB",
+        "CREATE TABLE IF NOT EXISTS form_recaptcha (
+            workspace_id BIGINT UNSIGNED NOT NULL PRIMARY KEY,
+            site_key VARCHAR(128) CHARACTER SET ascii NOT NULL,
+            secret_key VARCHAR(128) CHARACTER SET ascii NOT NULL,
+            minimum_score TINYINT UNSIGNED NOT NULL DEFAULT 5,
             FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
         ) ENGINE=InnoDB",
         "CREATE TABLE IF NOT EXISTS form_tokens (
@@ -150,13 +159,22 @@ async fn load(pool: &MySqlPool, workspace: u64, id: u64) -> Result<FormDefinitio
         .fetch_all(pool)
         .await,
     )?;
+    let settings: FormSettings = serde_json::from_str(row.get("settings"))
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
+    let site_key = if settings.recaptcha {
+        recaptcha::settings(pool, workspace)
+            .await?
+            .map(|(key, _)| key)
+    } else {
+        None
+    };
     Ok(FormDefinition {
         id: row.get("id"),
         name: row.get("name"),
         status: row.get("status"),
         revision: row.get("revision"),
-        settings: serde_json::from_str(row.get("settings"))
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?,
+        settings,
+        site_key,
         fields: fields
             .iter()
             .map(|f| serde_json::from_str(f))

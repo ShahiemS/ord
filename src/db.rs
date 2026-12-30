@@ -23,6 +23,7 @@ const TABLES: &[&str] = &[
     "form_fields",
     "form_submissions",
     "form_settings",
+    "form_recaptcha",
     "form_tokens",
     "form_rate_limits",
 ];

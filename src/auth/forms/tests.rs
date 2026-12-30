@@ -543,3 +543,178 @@ async fn mysql_forms_persistence_isolation_replay_retention_and_export() {
     }
     pool.close().await;
 }
+
+#[test]
+fn older_form_settings_default_to_no_captcha() {
+    let settings = serde_json::from_str::<FormSettings>(r#"{"spam":true}"#).unwrap();
+    assert!(settings.spam && !settings.recaptcha);
+}
+
+#[tokio::test]
+#[ignore = "requires a dedicated disposable TEST_DATABASE_URL ending in _test"]
+async fn mysql_forms_recaptcha() {
+    let url = std::env::var("TEST_DATABASE_URL").unwrap();
+    assert!(url::Url::parse(&url).unwrap().path().ends_with("_test"));
+    crate::db::set_prefix("ord_captcha_test_".into());
+    let pool = MySqlPool::connect(&url).await.unwrap();
+    super::super::super::initialize(&pool).await.unwrap();
+    let a = owner(&pool).await;
+    let b = owner(&pool).await;
+    let app = super::super::super::router(pool.clone(), false)
+        .await
+        .unwrap();
+    let settings = "/ord-manage/plugins/ord-forms/settings";
+    let site = "example_public_site_key_12345";
+    let secret = "example_private_secret_key_12345";
+    let workspace = a.workspace.to_string();
+    let mut form = definition();
+    form.settings.recaptcha = true;
+    assert!(admin::persist(&pool, a.workspace, &form).await.is_err());
+    let mut config = vec![
+        ("section", "recaptcha"),
+        ("workspace_id", &workspace),
+        ("csrf", &a.csrf),
+        ("site_key", site),
+        ("secret_key", secret),
+        ("minimum_score", "5"),
+    ];
+    let response = send(&app, settings, &a.cookie, &config).await;
+    assert_eq!(
+        response.status(),
+        StatusCode::SEE_OTHER,
+        "{}",
+        body(response).await
+    );
+    assert!(
+        recaptcha::settings(&pool, b.workspace)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    config[4].1 = "";
+    config[5].1 = "7";
+    assert_eq!(
+        send(&app, settings, &a.cookie, &config).await.status(),
+        StatusCode::SEE_OTHER
+    );
+    assert_eq!(
+        recaptcha::settings(&pool, a.workspace).await.unwrap(),
+        Some((site.into(), 7))
+    );
+    config[3].1 = "replacement_site_key_12345";
+    assert_eq!(
+        send(&app, settings, &a.cookie, &config).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    config[3].1 = site;
+    let saved: String = sqlx::query_scalar(&crate::db::sql(
+        "SELECT secret_key FROM form_recaptcha WHERE workspace_id = ?",
+    ))
+    .bind(a.workspace)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(saved, secret);
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(settings)
+                .header(header::COOKIE, &a.cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let page = body(response).await;
+    assert!(page.contains(site) && !page.contains(secret));
+    form.id = admin::persist(&pool, a.workspace, &form).await.unwrap();
+    let edit = format!("{ROOT}/{}/edit", form.id);
+    let page = body(
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .uri(edit)
+                    .header(header::COOKIE, &a.cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(page.contains(r#"name="recaptcha" value="1" checked"#) && !page.contains(secret));
+    let path = format!("/ord-forms/{}/{}", a.workspace, form.id);
+    let (html, cookie) = public_get(&app, a.workspace, form.id).await;
+    assert!(html.contains(&format!(r#"data-recaptcha-key="{site}""#)));
+    assert!(html.contains(&format!(
+        r#"data-recaptcha-action="ord_form_{}_{}""#,
+        a.workspace, form.id
+    )));
+    assert!(!html.contains(secret));
+    let embedded = embed(
+        &pool,
+        a.workspace,
+        &HeaderMap::new(),
+        false,
+        format!("<!--ord-form:{}-->", form.id),
+        Some("127.0.0.1:9000".parse().unwrap()),
+    )
+    .await;
+    assert!(embedded.extensions().get::<web::Recaptcha>().is_some());
+    assert!(body(embedded).await.contains(site));
+    let csrf = value(&html, "_csrf");
+    let token = value(&html, "_token");
+    let email = form.fields[0].input_name();
+    let topics = form.fields[1].input_name();
+    let consent = form.fields[2].input_name();
+    let mut fields = vec![
+        ("_csrf", csrf.as_str()),
+        ("_token", token.as_str()),
+        ("_website", ""),
+        (&email, "test@example.test"),
+        (&topics, "news"),
+        (&consent, "1"),
+    ];
+    let response = send(&app, &path, &cookie, &fields).await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        body(response)
+            .await
+            .contains("reCAPTCHA verification failed")
+    );
+    fields.push(("_recaptcha", "token1"));
+    fields.push(("_recaptcha", "token2"));
+    assert_eq!(
+        send(&app, &path, &cookie, &fields).await.status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let count: i64 = sqlx::query_scalar(&crate::db::sql(
+        "SELECT COUNT(*) FROM form_submissions WHERE form_id = ?",
+    ))
+    .bind(form.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 0);
+    config.push(("remove_keys", "1"));
+    assert_eq!(
+        send(&app, settings, &a.cookie, &config).await.status(),
+        StatusCode::CONFLICT
+    );
+    let mut current = load(&pool, a.workspace, form.id).await.unwrap();
+    current.settings.recaptcha = false;
+    admin::persist(&pool, a.workspace, &current).await.unwrap();
+    assert_eq!(
+        send(&app, settings, &a.cookie, &config).await.status(),
+        StatusCode::SEE_OTHER
+    );
+    assert!(
+        recaptcha::settings(&pool, a.workspace)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let (html, _) = public_get(&app, a.workspace, form.id).await;
+    assert!(!html.contains("recaptcha"));
+}
