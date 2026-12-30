@@ -179,3 +179,9 @@ fieldset.ord-form-field{border:0;padding:0}
 #mobile-menu .menu-close-icon{display:none}
 #mobile-menu[aria-expanded="true"] .menu-open-icon{display:none}
 #mobile-menu[aria-expanded="true"] .menu-close-icon{display:block}
+.category-strip details>summary .arrow-icon{transition:transform .18s ease}
+.category-strip details[open]>summary .arrow-icon{transform:rotate(180deg)}
+.location-toggle .close-icon{display:none}
+.category-strip details[open]>.location-toggle{color:#007c70}
+.category-strip details[open]>.location-toggle .arrow-icon{display:none}
+.category-strip details[open]>.location-toggle .close-icon{display:block}

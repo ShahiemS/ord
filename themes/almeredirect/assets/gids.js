@@ -116,10 +116,12 @@
   all('[data-menu]').forEach(b=>b.onclick=()=>{
     const show=b.getAttribute('aria-expanded')!=='true';
     closeMenu(); if(!show)return;
-    const locations=b.dataset.menu==='locations';
-    options.replaceChildren();
-    (locations?districts:cat).forEach(item=>{link(options,item,()=>choose(item));options.lastChild.className='menu-item'});
-    $('#mobile-actions').classList.toggle('hidden',locations);
+    if(!options.hasAttribute('data-static')){
+      const locations=b.dataset.menu==='locations';
+      options.replaceChildren();
+      (locations?districts:cat).forEach(item=>{link(options,item,()=>choose(item));options.lastChild.className='menu-item'});
+      $('#mobile-actions').classList.toggle('hidden',locations);
+    }
     menu.classList.remove('hidden');b.setAttribute('aria-expanded','true');
   });
   all('[data-page]').forEach(b=>b.onclick=()=>choose(b.dataset.page));

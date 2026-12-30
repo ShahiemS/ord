@@ -1884,21 +1884,16 @@ pub(super) async fn relation_options(
         .fetch_all(pool)
         .await,
     )?;
-    let mut groups = Vec::<(u64, String, String, bool)>::new();
+    let mut groups = Vec::<(u64, String, String, usize)>::new();
     for row in rows {
         let collection = row.get::<u64, _>("collection_id");
         if groups.last().is_none_or(|group| group.0 != collection) {
-            groups.push((
-                collection,
-                web::escape(row.get("name")),
-                String::new(),
-                false,
-            ));
+            groups.push((collection, web::escape(row.get("name")), String::new(), 0));
         }
-        let (_, _, items, active) = groups.last_mut().unwrap();
+        let (_, _, items, count) = groups.last_mut().unwrap();
         let id = row.get::<u64, _>("id");
         let checked = if selected.remove(&id) {
-            *active = true;
+            *count += 1;
             " checked"
         } else {
             ""
@@ -1910,10 +1905,15 @@ pub(super) async fn relation_options(
         ));
     }
     let mut options = String::new();
-    for (index, (_, name, items, active)) in groups.into_iter().enumerate() {
-        let open = if active || index == 0 { " open" } else { "" };
+    for (index, (_, name, items, count)) in groups.into_iter().enumerate() {
+        let open = if count > 0 || index == 0 { " open" } else { "" };
+        let badge = if count > 0 {
+            format!(r#" <span class="relation-count">{count}</span>"#)
+        } else {
+            String::new()
+        };
         options.push_str(&format!(
-            r#"<details{open}><summary>{name}</summary><div class="relation-items">{items}</div></details>"#
+            r#"<details{open}><summary>{name}{badge}</summary><div class="relation-items">{items}</div></details>"#
         ));
     }
     // Preserve temporarily unavailable links on edit, but allow explicit removal.

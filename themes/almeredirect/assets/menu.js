@@ -1,9 +1,17 @@
 (() => {
   const menus = document.querySelectorAll('.category-strip details');
+  const panel = document.getElementById('header-menu');
+  const buttons = document.querySelectorAll('[data-menu]');
   menus.forEach(d => d.addEventListener('toggle', () => {
-    if (d.open) menus.forEach(o => { if (o !== d) o.open = false });
+    if (!d.open) return;
+    menus.forEach(o => { if (o !== d) o.open = false });
+    if (panel) panel.classList.add('hidden');
+    buttons.forEach(b => b.setAttribute('aria-expanded', 'false'));
   }));
   const closeAll = () => menus.forEach(d => d.open = false);
+  buttons.forEach(b => b.addEventListener('click', () => {
+    if (b.getAttribute('aria-expanded') !== 'true') closeAll();
+  }));
   document.addEventListener('keydown', e => { if (e.key === 'Escape') closeAll() });
   document.addEventListener('click', e => { if (!e.target.closest('.category-strip')) closeAll() });
   const filters = document.querySelector('.aside-filters');

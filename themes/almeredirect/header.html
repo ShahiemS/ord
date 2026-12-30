@@ -27,7 +27,7 @@
       <div class="category-strip mx-auto flex min-h-14 w-full max-w-[1300px] items-center gap-4 sm:gap-6">
         <details class="shrink-0">
           <summary class="btn-plain cursor-pointer list-none text-[14px] font-bold text-teal sm:text-[15px]">
-            <img src="/themes/almeredirect/assets/icons/GridViewIcon.svg" class="icon" alt="" aria-hidden="true"> Alle categorieën <img src="/themes/almeredirect/assets/icons/ArrowDown01Icon.svg" class="icon" alt="" aria-hidden="true">
+            <img src="/themes/almeredirect/assets/icons/GridViewIcon.svg" class="icon" alt="" aria-hidden="true"> Alle categorieën <img src="/themes/almeredirect/assets/icons/ArrowDown01Icon.svg" class="icon arrow-icon" alt="" aria-hidden="true">
           </summary>
           <nav class="absolute left-0 right-0 top-full z-30 border-b border-line bg-white shadow-sm" aria-label="Alle categorieën">
             <div class="mx-auto w-full max-w-[1300px] py-5">
@@ -42,7 +42,7 @@
         </nav>
         <details class="ml-auto shrink-0">
           <summary class="location-toggle btn-plain cursor-pointer list-none gap-1.5 border-l border-line pl-3 text-[13px] text-muted sm:gap-2 sm:pl-5 sm:text-sm">
-            <img src="/themes/almeredirect/assets/icons/Location01Icon.svg" class="icon" alt="" aria-hidden="true"> <span id="selected-location">Heel Almere</span> <img src="/themes/almeredirect/assets/icons/ArrowDown01Icon.svg" class="icon" alt="" aria-hidden="true">
+            <img src="/themes/almeredirect/assets/icons/Location01Icon.svg" class="icon" alt="" aria-hidden="true"> <span id="selected-location">Heel Almere</span> <img src="/themes/almeredirect/assets/icons/Cancel01Icon.svg" class="icon close-icon" alt="" aria-hidden="true"><img src="/themes/almeredirect/assets/icons/ArrowDown01Icon.svg" class="icon arrow-icon" alt="" aria-hidden="true">
           </summary>
           <nav class="absolute left-0 right-0 top-full z-30 border-b border-line bg-white shadow-sm" aria-label="Stadsdelen">
             <div class="mx-auto w-full max-w-[1300px] py-5">
@@ -57,7 +57,7 @@
     </div>
     <div id="header-menu" class="hidden border-b border-line bg-white shadow-sm" aria-label="Uitklapmenu">
       <div class="mx-auto w-full max-w-[1300px] py-5">
-        <div id="menu-options" class="grid grid-cols-2 gap-3 sm:grid-cols-3"></div>
+        <div id="menu-options" class="grid grid-cols-2 gap-3 sm:grid-cols-3" data-static>{{#each collection:categories nonempty sort:title}}<a href="{{url}}" class="menu-item">{{title}}</a>{{/each}}</div>
         <div id="mobile-actions" class="mt-4 flex flex-wrap gap-3 border-t border-line pt-4 lg:hidden">
           <a href="/bedrijf-aanmelden/" class="btn-primary">Bedrijf aanmelden</a>
         </div>

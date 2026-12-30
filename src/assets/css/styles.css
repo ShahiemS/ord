@@ -332,6 +332,7 @@
   .relation-picker small { color: var(--muted); font-size: 12px; }
   .relation-picker input[type="checkbox"] { flex: none; width: 17px; height: 17px; padding: 0; accent-color: var(--accent); }
   .relation-picker label:hover, .relation-picker label:has(input:checked) { background: var(--lav); }
+  .relation-count { display: inline-block; margin-left: 6px; padding: 1px 8px; border-radius: 999px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 600; vertical-align: 1px; }
   .relation-picker summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
   .entry-publish .relation-groups { max-height: 14rem; }
   .ai-checkbox input[type="checkbox"] { width: 18px; height: 18px; padding: 0; accent-color: var(--accent); }
