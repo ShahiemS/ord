@@ -27,7 +27,7 @@
         <a href="/categorieen" class="text-link">Bekijk alle categorieën <img src="/themes/almeredirect/assets/icons/ArrowRight02Icon.svg" class="icon" alt="" aria-hidden="true"></a>
       </div>
       <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {{#each collection:categories where:show_homepage nonempty sort:title}}<a href="{{url}}" class="info-card transition hover:border-teal hover:shadow-sm"><div class="info-icon"><img src="/themes/almeredirect/assets/icons/GridViewIcon.svg" class="icon" alt="" aria-hidden="true"></div><h3 class="card-title">{{title}}</h3><p class="text-[15px] leading-[1.7] text-body">{{field:beschrijving}}</p></a>{{/each}}
+        {{#each collection:categories where:show_homepage nonempty sort:title}}<a href="{{url}}" class="info-card transition hover:border-teal hover:shadow-sm"><div class="info-icon"><img src="/themes/almeredirect/assets/icons/GridViewIcon.svg" class="icon" alt="" aria-hidden="true"></div><h3 class="card-title">{{title}}</h3><p class="text-[15px] leading-[1.7] text-body">{{field:beschrijving:text}}</p></a>{{/each}}
       </div>
     </section>
 
@@ -62,7 +62,7 @@
             <div class="p-5">
               <p class="text-sm font-bold text-teal">{{#if gesponsord}}{{#if bron}}{{field:bron}}{{else}}Gesponsord{{/if}}{{else}}{{#if bron}}{{field:bron}}{{else}}AlmereDirect{{/if}} · {{#if blog}}Blog{{else}}{{date}}{{/if}}{{/if}}</p>
               <h3 class="card-title mt-2 group-hover:text-teal">{{title}}</h3>
-              <p class="text-sm text-body">{{#if excerpt}}{{field:excerpt}}{{else}}{{field:beschrijving}}{{/if}}</p>
+              <p class="text-sm text-body">{{#if excerpt}}{{field:excerpt:text}}{{else}}{{field:beschrijving:text}}{{/if}}</p>
               <span class="text-link mt-4">{{#if gesponsord}}Adverteer lokaal{{else}}{{#if blog}}Lees blog{{else}}Lees artikel{{/if}}{{/if}} <img src="/themes/almeredirect/assets/icons/ArrowRight02Icon.svg" class="icon" alt="" aria-hidden="true"></span>
             </div>
           </a>
@@ -72,7 +72,7 @@
             <div class="p-5">
               <p class="text-sm font-bold text-teal">{{#if gesponsord}}{{#if bron}}{{field:bron}}{{else}}Gesponsord{{/if}}{{else}}{{#if bron}}{{field:bron}}{{else}}AlmereDirect{{/if}} · {{#if blog}}Blog{{else}}{{date}}{{/if}}{{/if}}</p>
               <h3 class="card-title mt-2 group-hover:text-teal">{{title}}</h3>
-              <p class="text-sm text-body">{{#if excerpt}}{{field:excerpt}}{{else}}{{field:beschrijving}}{{/if}}</p>
+              <p class="text-sm text-body">{{#if excerpt}}{{field:excerpt:text}}{{else}}{{field:beschrijving:text}}{{/if}}</p>
               <span class="text-link mt-4">{{#if gesponsord}}Adverteer lokaal{{else}}{{#if blog}}Lees blog{{else}}Lees artikel{{/if}}{{/if}} <img src="/themes/almeredirect/assets/icons/ArrowRight02Icon.svg" class="icon" alt="" aria-hidden="true"></span>
             </div>
           </a>
@@ -82,7 +82,7 @@
             <div class="p-5">
               <p class="text-sm font-bold text-teal">{{#if gesponsord}}{{#if bron}}{{field:bron}}{{else}}Gesponsord{{/if}}{{else}}{{#if bron}}{{field:bron}}{{else}}AlmereDirect{{/if}} · {{#if blog}}Blog{{else}}{{date}}{{/if}}{{/if}}</p>
               <h3 class="card-title mt-2 group-hover:text-teal">{{title}}</h3>
-              <p class="text-sm text-body">{{#if excerpt}}{{field:excerpt}}{{else}}{{field:beschrijving}}{{/if}}</p>
+              <p class="text-sm text-body">{{#if excerpt}}{{field:excerpt:text}}{{else}}{{field:beschrijving:text}}{{/if}}</p>
               <span class="text-link mt-4">{{#if gesponsord}}Adverteer lokaal{{else}}{{#if blog}}Lees blog{{else}}Lees artikel{{/if}}{{/if}} <img src="/themes/almeredirect/assets/icons/ArrowRight02Icon.svg" class="icon" alt="" aria-hidden="true"></span>
             </div>
           </a>

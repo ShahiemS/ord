@@ -2811,8 +2811,17 @@ mod tests {
                 &Values::new(),
             );
             let full = "Voorbeeldstraat 12A, 1333 AA Almere";
-            assert_eq!(page.matches(full).count(), 3);
-            assert!(page.contains(&format!("https://maps.google.com/?q={full}")));
+            assert_eq!(
+                page.matches(&format!("https://maps.google.com/?q={full}"))
+                    .count(),
+                3
+            );
+            if postcode.is_some() {
+                assert_eq!(page.matches(full).count(), 3);
+                assert!(page.contains("Voorbeeldstraat 12A<br>1333 AA Almere"));
+            } else {
+                assert_eq!(page.matches(full).count(), 5);
+            }
             assert!(!page.contains("{{"));
         }
         let schema = json!({"fields":[{"key":"adres","label":"Adres","kind":"text"},{"key":"postcode","label":"Postcode","kind":"number"}]});
