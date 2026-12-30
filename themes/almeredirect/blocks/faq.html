@@ -1,0 +1,10 @@
+<section class="block-faq mx-auto w-full max-w-[1300px] py-8 sm:py-10" aria-label="{{#if heading}}{{heading}}{{else}}Veelgestelde vragen{{/if}}">
+  <h2 class="section-title">{{#if heading}}{{heading}}{{else}}Veelgestelde vragen{{/if}}</h2>
+  {{#if intro}}<p class="faq-intro">{{intro}}</p>{{/if}}
+  {{#if vragen}}<div class="faq-list">
+    {{#each vragen}}<details class="faq-item">
+      <summary class="faq-question">{{vraag}}<img src="/themes/almeredirect/assets/icons/ArrowDown01Icon.svg" class="icon faq-chevron" alt="" aria-hidden="true"></summary>
+      <div class="faq-answer">{{antwoord:raw}}</div>
+    </details>{{/each}}
+  </div>{{/if}}
+</section>

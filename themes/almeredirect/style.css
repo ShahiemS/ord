@@ -158,3 +158,21 @@ fieldset.ord-form-field{border:0;padding:0}
 .ad-suggestion-all::after{mask-image:url("/themes/almeredirect/assets/icons/ArrowRight02Icon.svg")}
 .ad-suggestions a:hover,.ad-suggestions a[aria-selected="true"]{background:#e4f5ef;color:#005d54}
 .ad-suggestions a[aria-selected="true"]{box-shadow:inset 3px 0 #007c70}
+
+/* FAQ block */
+.faq-intro{margin-top:8px;max-width:42rem;font-size:15px;line-height:1.7;color:#536864}
+.faq-list{margin-top:20px;display:grid;gap:12px}
+.faq-item{border:1px solid #dfe8e6;border-radius:.5rem;background:#fff;padding:16px 20px;transition:border-color .15s,box-shadow .15s}
+.faq-item:hover{border-color:#007c70;box-shadow:0 1px 2px rgb(9 49 51 / .06)}
+.faq-item[open]{border-color:#007c70}
+.faq-item>summary{display:flex;align-items:center;justify-content:space-between;gap:12px;list-style:none;cursor:pointer;font-size:16px;font-weight:700;color:#123a3d}
+.faq-item>summary::-webkit-details-marker{display:none}
+.faq-item .faq-chevron{flex-shrink:0;transition:transform .15s}
+.faq-item[open] .faq-chevron{transform:rotate(180deg)}
+.faq-answer{margin-top:12px;font-size:15px;line-height:1.7;color:#536864}
+.faq-answer p+p{margin-top:.6em}
+.faq-answer ul,.faq-answer ol{margin:.6em 0;padding-left:1.4em}
+.faq-answer ul{list-style:disc}
+.faq-answer ol{list-style:decimal}
+.faq-answer a{color:#007c70;font-weight:600}
+.faq-answer a:hover{text-decoration:underline}
