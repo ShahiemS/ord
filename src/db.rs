@@ -3,6 +3,7 @@ use std::sync::OnceLock;
 const TABLES: &[&str] = &[
     "users",
     "sessions",
+    "password_resets",
     "workspaces",
     "content_types",
     "content_fields",
