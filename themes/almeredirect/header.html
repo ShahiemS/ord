@@ -2,7 +2,7 @@
     <div class="mx-auto w-full max-w-[1300px]">
       <div class="flex flex-wrap items-center gap-x-6 gap-y-4 py-[18px] lg:flex-nowrap lg:gap-9">
         <a href="/" class="brand-logo block w-[170px] shrink-0 sm:w-[195px] lg:w-[204px]" aria-label="AlmereDirect, start">
-          <img src="/themes/almeredirect/assets/logo.svg" class="block h-auto w-full" alt="" aria-hidden="true">
+          <img src="/themes/almeredirect/assets/logo.svg" class="block h-auto w-full" width="612" height="118" alt="" aria-hidden="true">
         </a>
         <button id="mobile-menu" class="btn-plain ml-auto lg:hidden" aria-label="Categorieën openen" aria-controls="header-menu" aria-expanded="false" type="button" data-menu="categories">
           <img src="/themes/almeredirect/assets/icons/Menu01Icon.svg" class="icon menu-open-icon" alt="" aria-hidden="true">
@@ -17,7 +17,7 @@
           </button>
         </form>
         <div class="hidden shrink-0 items-center gap-6 lg:flex">
-          <a href="/bedrijf-aanmelden/" class="btn-primary">
+          <a href="/bedrijf-aanmelden/" class="btn-primary" data-track="cta_click" data-track-cta="bedrijf_aanmelden" data-track-position="header">
             <img src="/themes/almeredirect/assets/icons/Add01Icon.svg" class="icon" alt="" aria-hidden="true"> Bedrijf aanmelden
           </a>
         </div>
@@ -59,7 +59,7 @@
       <div class="mx-auto w-full max-w-[1300px] py-5">
         <div id="menu-options" class="grid grid-cols-2 gap-3 sm:grid-cols-3" data-static>{{#each collection:categories nonempty sort:title}}<a href="{{url}}" class="menu-item">{{title}}</a>{{/each}}</div>
         <div id="mobile-actions" class="mt-4 flex flex-wrap gap-3 border-t border-line pt-4 lg:hidden">
-          <a href="/bedrijf-aanmelden/" class="btn-primary">Bedrijf aanmelden</a>
+          <a href="/bedrijf-aanmelden/" class="btn-primary" data-track="cta_click" data-track-cta="bedrijf_aanmelden" data-track-position="menu">Bedrijf aanmelden</a>
         </div>
       </div>
     </div>

@@ -1,4 +1,4 @@
-<section id="company-search" aria-labelledby="page-title">
+<section id="company-search" aria-labelledby="page-title" data-search-term="{{search_query}}" data-results-total="{{results_total}}">
   <div class="bg-petrol text-white">
     <div class="mx-auto w-full max-w-[1300px] py-9 sm:py-12">
       <p class="text-sm font-bold text-mint">Bedrijven in Almere</p>
@@ -19,7 +19,7 @@
     </div>
     <div id="results-list" class="grid gap-4">
       {{#each collection:companies search:title,categorie,stadsdeel,adres,beschrijving sort:title paginate limit:15}}
-      <a href="{{url}}" class="group flex flex-col gap-4 rounded-lg border border-line p-4 transition hover:border-teal hover:shadow-sm sm:flex-row sm:items-center sm:p-5">
+      <a href="{{url}}" class="group flex flex-col gap-4 rounded-lg border border-line p-4 transition hover:border-teal hover:shadow-sm sm:flex-row sm:items-center sm:p-5" data-entry="{{slug}}">
         <div class="relative flex h-44 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-mint/35 sm:h-36 sm:w-48">
           {{#if afbeelding}}<img src="{{field:afbeelding}}" class="absolute inset-0 size-full object-cover" loading="lazy" decoding="async" alt="">{{else}}<img src="/themes/almeredirect/assets/mark.svg" class="size-16" alt="" aria-hidden="true">{{/if}}
         </div>
