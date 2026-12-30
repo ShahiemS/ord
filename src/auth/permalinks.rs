@@ -678,7 +678,7 @@ fn split_path(path: &str) -> Option<(String, &str)> {
     (valid_pattern(&pattern) && valid_slug(slug)).then_some((pattern, slug))
 }
 
-fn base_url(state: &AppState, headers: &HeaderMap) -> String {
+pub(super) fn base_url(state: &AppState, headers: &HeaderMap) -> String {
     let host = headers
         .get(header::HOST)
         .and_then(|value| value.to_str().ok())
@@ -1453,11 +1453,20 @@ async fn public_entry(
         ""
     };
     let mut page = if let Some(theme) = theme {
-        let siblings = sqlx::query(&crate::db::sql("SELECT title, slug, CAST(data AS CHAR) AS data, DATE_FORMAT(created_at, '%Y-%m-%dT%H:%i:%sZ') AS created FROM content_entries WHERE content_type_id = ? AND status = 'published' AND hidden = 0 ORDER BY updated_at DESC, id DESC LIMIT 50"))
-            .bind(row.get::<u64, _>("collection_id"))
-            .fetch_all(pool)
-            .await
-            .unwrap_or_default();
+        let siblings = if super::themes::uses_siblings(
+            &theme,
+            row.get::<Option<&str>, _>("collection_slug"),
+            row.get::<&str, _>("slug"),
+            row.get::<&str, _>("template"),
+        ) {
+            sqlx::query(&crate::db::sql("SELECT title, slug, CAST(data AS CHAR) AS data, DATE_FORMAT(created_at, '%Y-%m-%dT%H:%i:%sZ') AS created FROM content_entries WHERE content_type_id = ? AND status = 'published' AND hidden = 0 ORDER BY updated_at DESC, id DESC LIMIT 50"))
+                .bind(row.get::<u64, _>("collection_id"))
+                .fetch_all(pool)
+                .await
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let mut entries: Vec<super::themes::Entry> = siblings
             .iter()
             .filter_map(|entry| {

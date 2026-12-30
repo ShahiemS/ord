@@ -127,6 +127,17 @@ pub async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
     ))
     .execute(pool)
     .await?;
+    sqlx::query(&crate::db::sql(
+        "CREATE TABLE IF NOT EXISTS password_resets (
+        token_hash BINARY(32) NOT NULL PRIMARY KEY,
+        user_id BIGINT UNSIGNED NOT NULL,
+        expires_at DATETIME NOT NULL,
+        INDEX (expires_at),
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB",
+    ))
+    .execute(pool)
+    .await?;
     workspaces::initialize(pool).await?;
     media::initialize(pool).await?;
     content::initialize(pool).await?;
@@ -198,6 +209,8 @@ pub async fn router(
         .route("/ord-manage/auth/login", post(login))
         .route("/ord-manage/login", post(web::login))
         .route("/ord-manage/register", post(web::register))
+        .route("/ord-manage/forgot-password", post(web::forgot_password))
+        .route("/ord-manage/reset-password", post(web::reset_password))
         .route("/ord-manage/account", post(web::update_account))
         .route(
             "/ord-manage/workspaces/new",
@@ -230,7 +243,7 @@ pub async fn router(
             not_found::monitor,
         ))
         .layer(DefaultBodyLimit::max(4096))
-        .layer(middleware::from_fn(no_store))
+        .layer(middleware::from_fn(response_policy))
         .layer(middleware::from_fn(web::security_headers))
         .with_state(state))
 }
@@ -254,11 +267,40 @@ async fn site_or_admin_home(
     Redirect::to("/ord-manage/").into_response()
 }
 
-async fn no_store(request: Request, next: Next) -> Response {
+async fn response_policy(request: Request, next: Next) -> Response {
+    let started = Instant::now();
+    // Log the route pattern only. URLs can contain upload keys and private data.
+    let route = request
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .cloned();
     let mut response = next.run(request).await;
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    let elapsed = started.elapsed();
+    if elapsed >= Duration::from_secs(1) {
+        eprintln!(
+            "[slow request] route={} status={} duration_ms={}",
+            route.as_ref().map_or("public", |path| path.as_str()),
+            response.status().as_u16(),
+            elapsed.as_millis()
+        );
+    }
+    let status = response.status();
+    let headers = response.headers_mut();
+    // Only successful assets may opt in to caching. Keep pages, cookies,
+    // redirects and failures private even under an asset-like URL.
+    if headers.contains_key(header::SET_COOKIE)
+        || !matches!(status, StatusCode::OK | StatusCode::NOT_MODIFIED)
+        || !headers.get(header::CACHE_CONTROL).is_some_and(|policy| {
+            policy.as_bytes().starts_with(b"public,") || policy == "private, no-cache"
+        })
+    {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        headers.insert(
+            "server-timing",
+            HeaderValue::from_str(&format!("app;dur={:.1}", elapsed.as_secs_f64() * 1000.0))
+                .expect("numeric duration"),
+        );
+    }
     response
 }
 
@@ -676,9 +718,10 @@ async fn me(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Json
         StatusCode::UNAUTHORIZED,
         "Authentication required",
     ))?;
-    let id = sqlx::query_scalar::<_, u64>(&crate::db::sql(
-        "SELECT user_id FROM sessions WHERE token_hash = ? AND expires_at > UTC_TIMESTAMP()",
-    ))
+    let row = sqlx::query(&crate::db::sql(&format!(
+        "SELECT {USER_COLUMNS} FROM users JOIN sessions ON sessions.user_id = users.id
+         WHERE sessions.token_hash = ? AND sessions.expires_at > UTC_TIMESTAMP()"
+    )))
     .bind(token_hash(token))
     .fetch_optional(&state.pool)
     .await
@@ -687,7 +730,7 @@ async fn me(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Json
         StatusCode::UNAUTHORIZED,
         "Authentication required",
     ))?;
-    Ok(Json(fetch_user(&state.pool, id).await?))
+    Ok(Json(user_from_row(row)?))
 }
 
 async fn logout(

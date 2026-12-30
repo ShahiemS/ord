@@ -1,4 +1,5 @@
-use super::{AppState, Login, Register, User, new_token};
+use super::{AppState, Login, Register, User, new_token, token_hash};
+use crate::mail::{MailService, Message, Sendmail, Transport};
 use axum::{
     Form, Json, Router,
     extract::{Query, Request, State},
@@ -8,6 +9,7 @@ use axum::{
     routing::{get, post},
 };
 use serde::Deserialize;
+use sqlx::Row;
 use std::collections::HashMap;
 
 pub(super) fn routes() -> Router<AppState> {
@@ -18,6 +20,8 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/ord-manage/account", get(account_page))
         .route("/ord-manage/login", get(login_page))
         .route("/ord-manage/register", get(register_page))
+        .route("/ord-manage/forgot-password", get(forgot_page))
+        .route("/ord-manage/reset-password", get(reset_page))
         .route("/ord-manage/logout", post(logout))
         .merge(super::assets::routes())
 }
@@ -174,6 +178,14 @@ fn auth_page(kind: Kind, panel: &str) -> String {
         Kind::Login => (" aria-current=\"page\"", ""),
         Kind::Register => ("", " aria-current=\"page\""),
     };
+    auth_layout(kind.title(), login_current, register_current, panel)
+}
+
+fn auth_page_titled(title: &str, panel: &str) -> String {
+    auth_layout(title, "", "", panel)
+}
+
+fn auth_layout(title: &str, login_current: &str, register_current: &str, panel: &str) -> String {
     let content = format!(
         r#"<div class="auth-layout">
 <aside class="auth-story" aria-label="ORD">
@@ -190,7 +202,7 @@ fn auth_page(kind: Kind, panel: &str) -> String {
 <footer class="auth-footer"><span>© ORD CMS</span><span>Organize. Refine. Deliver</span></footer></div>
 </div>"#
     );
-    document(kind.title(), "auth-page", &content)
+    document(title, "auth-page", &content)
 }
 
 fn form_panel(
@@ -247,7 +259,7 @@ fn form_panel(
     let password_help = if matches!(kind, Kind::Register) {
         r#"<p class="field-hint" id="password-help">At least 8 characters.</p>"#
     } else {
-        ""
+        r#"<p class="field-hint"><a href="/ord-manage/forgot-password">Forgot your password?</a></p>"#
     };
     format!(
         r##"<section class="card auth-card mx-auto w-full max-w-[520px] p-6 sm:p-9" id="auth-panel" aria-labelledby="form-title">
@@ -309,7 +321,13 @@ async fn login_page(
     let notice = query
         .get("registered")
         .filter(|value| value.as_str() == "1")
-        .map(|_| "Account created. You can sign in now.");
+        .map(|_| "Account created. You can sign in now.")
+        .or_else(|| {
+            query
+                .get("reset")
+                .filter(|value| value.as_str() == "1")
+                .map(|_| "Password updated. Sign in with your new password.")
+        });
     form_response(
         &state,
         &headers,
@@ -451,6 +469,429 @@ pub(super) async fn register(
             None,
             (&email, &username),
         ),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ForgotForm {
+    #[serde(alias = "email", alias = "username")]
+    identifier: String,
+    csrf: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ResetForm {
+    token: String,
+    password: String,
+    confirm_password: String,
+    csrf: String,
+}
+
+const RESET_NOTICE: &str = "If an account matches, we've emailed a reset link. It arrives within a few minutes and stays valid for one hour.";
+
+fn messages(error: Option<&str>, notice: Option<&str>) -> String {
+    let mut html = String::new();
+    if let Some(message) = error {
+        html.push_str(&format!(
+            r#"<p class="message error" role="alert">{}</p>"#,
+            escape(message)
+        ));
+    }
+    if let Some(message) = notice {
+        html.push_str(&format!(
+            r#"<p class="message success" role="status">{}</p>"#,
+            escape(message)
+        ));
+    }
+    html
+}
+
+fn forgot_panel(
+    token: &str,
+    error: Option<&str>,
+    notice: Option<&str>,
+    identifier: &str,
+) -> String {
+    let messages = messages(error, notice);
+    let identifier = escape(identifier);
+    format!(
+        r##"<section class="card auth-card mx-auto w-full max-w-[520px] p-6 sm:p-9" id="auth-panel" aria-labelledby="form-title">
+<h1 class="mb-3 text-[32px] leading-tight font-bold tracking-tight sm:text-[36px]" id="form-title">Reset your password</h1><p class="intro mb-7 text-[18px] leading-relaxed">Enter your account's email address or username. If it exists, we'll send a reset link.</p>
+{messages}
+<form method="post" action="/ord-manage/forgot-password" hx-post="/ord-manage/forgot-password" hx-target="#auth-panel" hx-swap="outerHTML" hx-disabled-elt="find button[type='submit']" hx-indicator="find .request-status" hx-history="false">
+<input type="hidden" name="csrf" value="{token}">
+<label class="mt-5 mb-2 block text-[16px] font-semibold" for="identifier">Email or username</label><input class="h-14 w-full rounded-lg px-4 py-3 text-[18px]" id="identifier" name="identifier" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" value="{identifier}" maxlength="254" required>
+<button class="primary mt-7 flex min-h-14 w-full items-center justify-center gap-3 rounded-lg bg-brand px-5 py-3 text-[18px] font-semibold text-white hover:bg-brand-dark disabled:opacity-60" type="submit">Send reset link<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></button>
+<p class="request-status" role="status">Working on it…</p>
+</form>
+<p class="alternate">Remembered it? <a href="/ord-manage/login">Back to sign in</a></p>
+</section>"##
+    )
+}
+
+fn reset_panel(token: &str, reset_token: &str, error: Option<&str>) -> String {
+    let messages = messages(error, None);
+    let mut passwords = String::new();
+    for (id, label) in [
+        ("password", "New password"),
+        ("confirm_password", "Confirm new password"),
+    ] {
+        passwords.push_str(&format!(r#"<label class="mt-5 mb-2 block text-[16px] font-semibold" for="{id}">{label}</label><div class="password-field"><input class="h-14 w-full rounded-lg py-3 pr-14 pl-4 text-[18px]" id="{id}" name="{id}" type="password" autocomplete="new-password" minlength="8" maxlength="128" required><button class="password-toggle" type="button" data-password-toggle aria-controls="{id}" aria-label="Show password" aria-pressed="false" title="Show password" hidden><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="eye-slash" d="m3 3 18 18"/></svg></button></div>"#));
+    }
+    format!(
+        r##"<section class="card auth-card mx-auto w-full max-w-[520px] p-6 sm:p-9" id="auth-panel" aria-labelledby="form-title">
+<h1 class="mb-3 text-[32px] leading-tight font-bold tracking-tight sm:text-[36px]" id="form-title">Choose a new password</h1><p class="intro mb-7 text-[18px] leading-relaxed">Pick a strong password you don't use anywhere else.</p>
+{messages}
+<form method="post" action="/ord-manage/reset-password" hx-post="/ord-manage/reset-password" hx-target="#auth-panel" hx-swap="outerHTML" hx-disabled-elt="find button[type='submit']" hx-indicator="find .request-status" hx-history="false">
+<input type="hidden" name="csrf" value="{token}">
+<input type="hidden" name="token" value="{reset_token}">
+{passwords}
+<p class="field-hint" id="password-help">At least 8 characters. Saving signs out every other session.</p>
+<button class="primary mt-7 flex min-h-14 w-full items-center justify-center gap-3 rounded-lg bg-brand px-5 py-3 text-[18px] font-semibold text-white hover:bg-brand-dark disabled:opacity-60" type="submit">Save password<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></button>
+<p class="request-status" role="status">Working on it…</p>
+</form>
+<p class="alternate"><a href="/ord-manage/login">Back to sign in</a></p>
+</section>"##
+    )
+}
+
+fn message_panel(title: &str, text: &str) -> String {
+    format!(
+        r##"<section class="card auth-card mx-auto w-full max-w-[520px] p-6 sm:p-9" id="auth-panel" aria-labelledby="form-title"><h1 class="mb-3 text-[32px] leading-tight font-bold tracking-tight sm:text-[36px]" id="form-title">{title}</h1><p class="intro mb-7 text-[18px] leading-relaxed">{text}</p><p class="alternate"><a href="/ord-manage/forgot-password">Request a new reset link</a> · <a href="/ord-manage/login">Sign in</a></p></section>"##
+    )
+}
+
+fn forgot_response(
+    state: &AppState,
+    headers: &HeaderMap,
+    status: StatusCode,
+    error: Option<&str>,
+    notice: Option<&str>,
+    identifier: &str,
+) -> Response {
+    let token = csrf_token(headers, state.secure_cookies);
+    let panel = forgot_panel(&token, error, notice, identifier);
+    let body = if is_htmx(headers) {
+        panel
+    } else {
+        auth_page_titled("Reset your password", &panel)
+    };
+    (
+        status,
+        [(
+            header::SET_COOKIE,
+            csrf_cookie(&token, state.secure_cookies),
+        )],
+        Html(body),
+    )
+        .into_response()
+}
+
+fn reset_response(
+    state: &AppState,
+    headers: &HeaderMap,
+    status: StatusCode,
+    reset_token: &str,
+    error: Option<&str>,
+) -> Response {
+    let token = csrf_token(headers, state.secure_cookies);
+    let panel = reset_panel(&token, reset_token, error);
+    let body = if is_htmx(headers) {
+        panel
+    } else {
+        auth_page_titled("Choose a new password", &panel)
+    };
+    (
+        status,
+        [(
+            header::SET_COOKIE,
+            csrf_cookie(&token, state.secure_cookies),
+        )],
+        Html(body),
+    )
+        .into_response()
+}
+
+fn reset_message_response(
+    state: &AppState,
+    headers: &HeaderMap,
+    status: StatusCode,
+    title: &str,
+    text: &str,
+) -> Response {
+    let token = csrf_token(headers, state.secure_cookies);
+    let panel = message_panel(title, text);
+    let body = if is_htmx(headers) {
+        panel
+    } else {
+        auth_page_titled(title, &panel)
+    };
+    (
+        status,
+        [(
+            header::SET_COOKIE,
+            csrf_cookie(&token, state.secure_cookies),
+        )],
+        Html(body),
+    )
+        .into_response()
+}
+
+fn reset_invalid_response(state: &AppState, headers: &HeaderMap, status: StatusCode) -> Response {
+    reset_message_response(
+        state,
+        headers,
+        status,
+        "This reset link isn't valid",
+        "It may have expired or already been used. Request a fresh link to continue.",
+    )
+}
+
+fn reset_error_response(state: &AppState, headers: &HeaderMap) -> Response {
+    reset_message_response(
+        state,
+        headers,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "We couldn't verify that link",
+        "Something went wrong on our side. Please try again shortly.",
+    )
+}
+
+async fn forgot_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    forgot_response(&state, &headers, StatusCode::OK, None, None, "")
+}
+
+fn valid_reset_token(token: &str) -> bool {
+    token.len() == 64 && token.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
+async fn reset_token_user(pool: &sqlx::MySqlPool, token: &str) -> Result<Option<u64>, sqlx::Error> {
+    sqlx::query_scalar(&crate::db::sql(
+        "SELECT user_id FROM password_resets WHERE token_hash = ? AND expires_at > UTC_TIMESTAMP()",
+    ))
+    .bind(token_hash(token))
+    .fetch_optional(pool)
+    .await
+}
+
+/// Look up the account, store a one-hour single-use token, and email the reset
+/// link. Detached from the request so responses and timing stay uniform
+/// whether or not the account exists.
+async fn send_reset_link(state: &AppState, base: &str, identifier: &str) {
+    let Ok(row) = sqlx::query(&crate::db::sql(
+        "SELECT u.id, u.email, w.id AS workspace_id FROM users u LEFT JOIN workspaces w ON w.id = u.current_workspace_id AND w.owner_id = u.id WHERE u.email = ? OR u.username = ?",
+    ))
+    .bind(identifier)
+    .bind(identifier)
+    .fetch_optional(&state.pool)
+    .await
+    else {
+        return;
+    };
+    let Some(row) = row else { return };
+    let user_id: u64 = row.get("id");
+    let email: String = row.get("email");
+    let workspace: Option<u64> = row.get("workspace_id");
+    let service = match workspace {
+        Some(id) => super::plugins::mail::transport(&state.pool, id).await,
+        None => Sendmail::configured().map(Transport::Sendmail),
+    };
+    let Some(service) = service else { return };
+    let token = new_token();
+    let saved: Result<(), sqlx::Error> = async {
+        let mut tx = state.pool.begin().await?;
+        sqlx::query(&crate::db::sql(
+            "DELETE FROM password_resets WHERE expires_at <= UTC_TIMESTAMP() OR user_id = ?",
+        ))
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(&crate::db::sql("INSERT INTO password_resets (token_hash, user_id, expires_at) VALUES (?, ?, DATE_ADD(UTC_TIMESTAMP(), INTERVAL 1 HOUR))"))
+        .bind(token_hash(&token))
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await
+    }
+    .await;
+    if saved.is_err() {
+        return;
+    }
+    let link = format!("{base}/ord-manage/reset-password?token={token}");
+    let _ = service
+        .send(&Message {
+            recipient: email,
+            sender_name: "ORD CMS".to_owned(),
+            reply_to: None,
+            subject: "Reset your ORD CMS password".to_owned(),
+            body: format!(
+                "Someone requested a password reset for your ORD CMS account.\n\nOpen this link within the next hour to choose a new password:\n{link}\n\nIf this wasn't you, you can ignore this email — your password stays the same."
+            ),
+        })
+        .await;
+}
+
+pub(super) async fn forgot_password(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(input): Form<ForgotForm>,
+) -> Response {
+    if !valid_csrf(&headers, &input.csrf, state.secure_cookies) {
+        return forgot_response(
+            &state,
+            &headers,
+            StatusCode::FORBIDDEN,
+            Some("This form expired. Please try again."),
+            None,
+            &input.identifier,
+        );
+    }
+    let identifier = match super::normalize_identifier(&input.identifier) {
+        Ok(identifier) => identifier,
+        Err(_) => {
+            return forgot_response(
+                &state,
+                &headers,
+                StatusCode::BAD_REQUEST,
+                Some("Enter a valid email address or username."),
+                None,
+                &input.identifier,
+            );
+        }
+    };
+    let base = super::permalinks::base_url(&state, &headers);
+    if !base.is_empty() {
+        let task = state.clone();
+        tokio::spawn(async move {
+            send_reset_link(&task, &base, &identifier).await;
+        });
+    }
+    forgot_response(
+        &state,
+        &headers,
+        StatusCode::OK,
+        None,
+        Some(RESET_NOTICE),
+        "",
+    )
+}
+
+async fn reset_page(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let token = query.get("token").map_or("", String::as_str);
+    if valid_reset_token(token) {
+        match reset_token_user(&state.pool, token).await {
+            Ok(Some(_)) => {
+                return reset_response(&state, &headers, StatusCode::OK, token, None);
+            }
+            Err(_) => return reset_error_response(&state, &headers),
+            Ok(None) => {}
+        }
+    }
+    reset_invalid_response(&state, &headers, StatusCode::OK)
+}
+
+pub(super) async fn reset_password(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(input): Form<ResetForm>,
+) -> Response {
+    if !valid_reset_token(&input.token) {
+        return reset_invalid_response(&state, &headers, StatusCode::BAD_REQUEST);
+    }
+    let user = match reset_token_user(&state.pool, &input.token).await {
+        Ok(user) => user,
+        Err(_) => return reset_error_response(&state, &headers),
+    };
+    let Some(user_id) = user else {
+        return reset_invalid_response(&state, &headers, StatusCode::BAD_REQUEST);
+    };
+    if !valid_csrf(&headers, &input.csrf, state.secure_cookies) {
+        return reset_response(
+            &state,
+            &headers,
+            StatusCode::FORBIDDEN,
+            &input.token,
+            Some("This form expired. Please try again."),
+        );
+    }
+    if input.password != input.confirm_password {
+        return reset_response(
+            &state,
+            &headers,
+            StatusCode::BAD_REQUEST,
+            &input.token,
+            Some("The new passwords do not match."),
+        );
+    }
+    if input.password.chars().count() < 8 || input.password.len() > 128 {
+        return reset_response(
+            &state,
+            &headers,
+            StatusCode::BAD_REQUEST,
+            &input.token,
+            Some("Password must be at least 8 characters."),
+        );
+    }
+    let permit = match state.hashing.clone().try_acquire_owned() {
+        Ok(permit) => permit,
+        Err(_) => {
+            return reset_response(
+                &state,
+                &headers,
+                StatusCode::TOO_MANY_REQUESTS,
+                &input.token,
+                Some("Too many attempts. Please wait a minute and try again."),
+            );
+        }
+    };
+    let password = input.password.clone();
+    let hash = match tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        super::hash_password(&password)
+    })
+    .await
+    {
+        Ok(Ok(hash)) => hash,
+        _ => return reset_error_response(&state, &headers),
+    };
+    let result: Result<bool, sqlx::Error> = async {
+        let mut tx = state.pool.begin().await?;
+        let locked: Option<u64> = sqlx::query_scalar(&crate::db::sql(
+            "SELECT user_id FROM password_resets WHERE token_hash = ? AND expires_at > UTC_TIMESTAMP() FOR UPDATE",
+        ))
+        .bind(token_hash(&input.token))
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(user_id) = locked.filter(|id| *id == user_id) else {
+            return Ok(false);
+        };
+        sqlx::query(&crate::db::sql("UPDATE users SET password_hash = ? WHERE id = ?"))
+            .bind(hash)
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(&crate::db::sql("DELETE FROM sessions WHERE user_id = ?"))
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(&crate::db::sql("DELETE FROM password_resets WHERE user_id = ?"))
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+    .await;
+    match result {
+        Ok(true) => redirect(&headers, "/ord-manage/login?reset=1"),
+        Ok(false) => reset_invalid_response(&state, &headers, StatusCode::BAD_REQUEST),
+        Err(_) => reset_error_response(&state, &headers),
     }
 }
 
@@ -1053,9 +1494,11 @@ fn logout_error(headers: &HeaderMap, status: StatusCode, message: &str) -> Respo
 }
 
 pub(super) async fn form_errors(request: Request, next: Next) -> Response {
-    let kind = match request.uri().path() {
-        "/ord-manage/login" => Kind::Login,
-        "/ord-manage/register" => Kind::Register,
+    let (title, path) = match request.uri().path() {
+        "/ord-manage/login" => (Kind::Login.title(), Kind::Login.path()),
+        "/ord-manage/register" => (Kind::Register.title(), Kind::Register.path()),
+        "/ord-manage/forgot-password" => ("Reset your password", "/ord-manage/forgot-password"),
+        "/ord-manage/reset-password" => ("Choose a new password", "/ord-manage/reset-password"),
         _ => return next.run(request).await,
     };
     let headers = request.headers().clone();
@@ -1074,16 +1517,14 @@ pub(super) async fn form_errors(request: Request, next: Next) -> Response {
             _ => "Please complete all fields and submit the form again.",
         };
         let body = format!(
-            r#"<section id="auth-panel" class="card auth-card"><h1>{}</h1><p class="message error" role="alert">{message}</p><a href="{}">Back to form</a></section>"#,
-            kind.title(),
-            kind.path()
+            r#"<section id="auth-panel" class="card auth-card"><h1>{title}</h1><p class="message error" role="alert">{message}</p><a href="{path}">Back to form</a></section>"#
         );
         return (
             response.status(),
             Html(if is_htmx(&headers) {
                 body
             } else {
-                auth_page(kind, &body)
+                auth_page_titled(title, &body)
             }),
         )
             .into_response();
@@ -1351,6 +1792,7 @@ mod tests {
             if path == "/ord-manage/login" {
                 assert!(body.contains("Email or username"));
                 assert!(body.contains("name=\"identifier\" type=\"text\""));
+                assert!(body.contains("href=\"/ord-manage/forgot-password\""));
             } else {
                 assert!(body.contains("name=\"email\" type=\"email\""));
             }
@@ -1463,6 +1905,108 @@ mod tests {
         .await;
         assert!(license.contains("Open Sans"));
         assert!(license.contains("Apache License"));
+    }
+
+    #[tokio::test]
+    async fn forgot_and_reset_password_pages() {
+        let app = app().await;
+        let (status, headers, body) =
+            request(&app, "GET", "/ord-manage/forgot-password", "", None, false).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.starts_with("<!doctype html>"));
+        assert!(body.contains("id=\"auth-panel\""));
+        assert!(body.contains("Send reset link"));
+        assert!(body.contains("name=\"identifier\""));
+        assert!(body.contains("hx-post=\"/ord-manage/forgot-password\""));
+        assert!(body.contains("href=\"/ord-manage/login\""));
+        let cookie = cookie(&headers, "__Host-ord_csrf");
+        let token = cookie.split_once('=').unwrap().1;
+        let (status, _, body) = request(
+            &app,
+            "POST",
+            "/ord-manage/forgot-password",
+            "identifier=alice&csrf=bad",
+            None,
+            true,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(body.contains("This form expired"));
+        let (status, _, body) = request(
+            &app,
+            "POST",
+            "/ord-manage/forgot-password",
+            &format!("identifier=not%20valid&csrf={token}"),
+            Some(&cookie),
+            true,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body.contains("Enter a valid email address or username"));
+        // A valid identifier returns the same notice whether or not the
+        // account exists (here the database is unreachable anyway).
+        let (status, _, body) = request(
+            &app,
+            "POST",
+            "/ord-manage/forgot-password",
+            &format!("identifier=alice%40example.com&csrf={token}"),
+            Some(&cookie),
+            true,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("If an account matches"));
+        assert!(!body.contains("<!doctype"));
+
+        let (status, _, body) =
+            request(&app, "GET", "/ord-manage/reset-password", "", None, false).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("This reset link isn't valid"));
+        assert!(body.contains("/ord-manage/forgot-password"));
+        let (status, _, body) = request(
+            &app,
+            "GET",
+            "/ord-manage/reset-password?token=abc",
+            "",
+            None,
+            false,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("This reset link isn't valid"));
+        // A well-formed token reaches the (unreachable) database.
+        let token64 = "a".repeat(64);
+        let (status, _, _) = request(
+            &app,
+            "GET",
+            &format!("/ord-manage/reset-password?token={token64}"),
+            "",
+            None,
+            false,
+        )
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        let (status, _, body) = request(
+            &app,
+            "POST",
+            "/ord-manage/reset-password",
+            "token=abc&password=long-enough-password&confirm_password=long-enough-password&csrf=x",
+            None,
+            true,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body.contains("This reset link isn't valid"));
+        let (status, _, _) = request(
+            &app,
+            "POST",
+            "/ord-manage/reset-password",
+            &format!("token={token64}&password=long-enough-password&confirm_password=long-enough-password&csrf=x"),
+            None,
+            true,
+        )
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     }
 
     #[tokio::test]

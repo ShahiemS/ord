@@ -102,7 +102,7 @@ async fn plugin_transport(
 
 /// Resolved transport for this workspace: the active Mail plugin configuration,
 /// otherwise the server's local sendmail transport when configured.
-pub(super) async fn transport(pool: &MySqlPool, workspace_id: u64) -> Option<Transport> {
+pub(crate) async fn transport(pool: &MySqlPool, workspace_id: u64) -> Option<Transport> {
     plugin_transport(pool, workspace_id, true)
         .await
         .or_else(|| Sendmail::configured().map(Transport::Sendmail))

@@ -28,18 +28,23 @@ static CACHE: LazyLock<RwLock<std::collections::HashMap<PathBuf, Arc<WasmPlugin>
     LazyLock::new(|| RwLock::new(std::collections::HashMap::new()));
 
 pub fn load(path: &Path) -> Option<Arc<WasmPlugin>> {
-    let bytes = std::fs::read(path).ok()?;
-    let modified = std::fs::metadata(path)
-        .and_then(|meta| meta.modified())
-        .unwrap_or(SystemTime::UNIX_EPOCH);
-    if let Some(plugin) = CACHE.read().ok().and_then(|cache| cache.get(path).cloned())
-        && plugin.modified == modified
+    let metadata = std::fs::metadata(path).ok()?;
+    let modified = metadata.modified().ok();
+    if let Some(time) = modified
+        && let Some(plugin) = CACHE.read().ok().and_then(|cache| cache.get(path).cloned())
+        && plugin.modified == time
     {
         return Some(plugin);
     }
+    let bytes = std::fs::read(path).ok()?;
     let module = Module::new(&ENGINE, bytes.as_slice()).ok()?;
-    let plugin = Arc::new(WasmPlugin { module, modified });
-    if let Ok(mut cache) = CACHE.write() {
+    let plugin = Arc::new(WasmPlugin {
+        module,
+        modified: modified.unwrap_or(SystemTime::UNIX_EPOCH),
+    });
+    if modified.is_some()
+        && let Ok(mut cache) = CACHE.write()
+    {
         cache.insert(path.to_owned(), plugin.clone());
     }
     Some(plugin)
@@ -71,7 +76,8 @@ impl WasmPlugin {
 
     /// Call an arbitrary export by name.
     pub fn call_named(&self, export: &str, input: &str) -> Option<String> {
-        if input.len() > MAX_INPUT || export.is_empty() {
+        if input.len() > MAX_INPUT || export.is_empty() || self.module.get_export(export).is_none()
+        {
             return None;
         }
         let mut store = Store::new(&ENGINE, ());

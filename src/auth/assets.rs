@@ -27,6 +27,18 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/favicon.ico", get(favicon))
         .route("/assets/fonts/{weight}", get(font))
         .route("/assets/design-assets-LICENSE.txt", get(design_license))
+        .route_layer(axum::middleware::map_response(cache_bundled_asset))
+}
+
+async fn cache_bundled_asset(mut response: Response) -> Response {
+    if response.status() == StatusCode::OK {
+        // Embedded files have stable URLs, so keep the update window short.
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("public, max-age=300"),
+        );
+    }
+    response
 }
 
 async fn codeoptimist_logo() -> impl IntoResponse {
@@ -128,4 +140,67 @@ async fn admin_bar_stylesheet() -> impl IntoResponse {
         [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
         include_str!("../assets/css/admin-bar.css"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::{
+        body::Body,
+        http::{Request, StatusCode, header},
+    };
+    use sqlx::mysql::MySqlPoolOptions;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn only_successful_static_assets_are_publicly_cacheable() {
+        let pool = MySqlPoolOptions::new()
+            .connect_lazy("mysql://unused@127.0.0.1:1/unused")
+            .unwrap();
+        let app = super::super::router(pool, true).await.unwrap();
+        for (path, status, policy) in [
+            ("/assets/site.css", StatusCode::OK, "public, max-age=300"),
+            (
+                "/assets/fonts/400.woff",
+                StatusCode::OK,
+                "public, max-age=300",
+            ),
+            ("/assets/media.js", StatusCode::OK, "public, max-age=300"),
+            (
+                "/themes/almeredirect/style.css",
+                StatusCode::OK,
+                "public, max-age=60",
+            ),
+            (
+                "/themes/almeredirect/assets/logo.svg",
+                StatusCode::OK,
+                "public, max-age=60",
+            ),
+            (
+                "/plugins/ord-consent/assets/consent.js",
+                StatusCode::OK,
+                "public, max-age=60",
+            ),
+            ("/assets/fonts/missing", StatusCode::NOT_FOUND, "no-store"),
+            ("/ord-manage/login", StatusCode::OK, "no-store"),
+            ("/ord-manage/media", StatusCode::SEE_OTHER, "no-store"),
+        ] {
+            let req = Request::builder().uri(path).body(Body::empty()).unwrap();
+            let response = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(response.status(), status, "{path}");
+            assert_eq!(response.headers()[header::CACHE_CONTROL], policy, "{path}");
+            assert!(
+                response
+                    .headers()
+                    .contains_key(header::CONTENT_SECURITY_POLICY)
+            );
+            if policy == "no-store" {
+                assert!(
+                    response.headers()["server-timing"]
+                        .to_str()
+                        .unwrap()
+                        .starts_with("app;dur=")
+                );
+            }
+        }
+    }
 }

@@ -507,14 +507,38 @@ fn entry_template<'a>(
         .unwrap_or(&theme.post)
 }
 
+fn loop_names(template: &str) -> impl Iterator<Item = &str> {
+    template
+        .split("{{")
+        .skip(1)
+        .filter_map(|part| part.split_once("}}"))
+        .filter_map(|(token, _)| token.trim().strip_prefix("#each "))
+        .map(str::trim)
+}
+
 fn template_collections<'a>(
     templates: impl Iterator<Item = &'a str> + 'a,
 ) -> impl Iterator<Item = CollectionQuery> + 'a {
     templates
-        .flat_map(|template| template.split("{{").skip(1))
-        .filter_map(|part| part.split_once("}}"))
-        .filter_map(|(token, _)| token.trim().strip_prefix("#each "))
-        .filter_map(|name| CollectionQuery::parse(name.trim()))
+        .flat_map(loop_names)
+        .filter_map(CollectionQuery::parse)
+}
+
+pub(super) fn uses_siblings(
+    theme: &Theme,
+    collection_slug: Option<&str>,
+    entry_slug: &str,
+    saved_template: &str,
+) -> bool {
+    [
+        entry_template(theme, collection_slug, entry_slug, saved_template),
+        &theme.header,
+        &theme.footer,
+        &theme.page,
+    ]
+    .into_iter()
+    .flat_map(loop_names)
+    .any(|name| name == "entries")
 }
 
 /// Block types present on the rendered entry. `blocks` fields keep their
@@ -1868,6 +1892,37 @@ mod tests {
             html,
             "<html><body>Almere Stad<h1>Page not found</h1><a href=\"/steden/almere-stad\">Almere Stad</a>footer-menu</body></html>"
         );
+    }
+
+    #[test]
+    fn sibling_queries_follow_the_active_entry_and_shared_templates() {
+        let mut theme = Theme {
+            slug: "t".into(),
+            name: "Test".into(),
+            page: "{{content}}".into(),
+            post: "{{#each entries}}{{title}}{{/each}}".into(),
+            posts: HashMap::from([
+                (
+                    "news".into(),
+                    "{{#each collection:news}}{{title}}{{/each}}".into(),
+                ),
+                (
+                    "news-local".into(),
+                    "{{ #each   entries  }}{{title}}{{/each}}".into(),
+                ),
+            ]),
+            blocks: HashMap::new(),
+            header: String::new(),
+            footer: String::new(),
+            has_css: false,
+            not_found: None,
+        };
+        assert!(uses_siblings(&theme, None, "local", ""));
+        assert!(!uses_siblings(&theme, Some("news"), "world", ""));
+        assert!(uses_siblings(&theme, Some("news"), "local", ""));
+        assert!(!uses_siblings(&theme, Some("news"), "local", "news"));
+        theme.footer = "{{#each entries}}{{title}}{{/each}}".into();
+        assert!(uses_siblings(&theme, Some("news"), "world", ""));
     }
 
     #[test]

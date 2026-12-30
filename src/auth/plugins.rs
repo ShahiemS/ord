@@ -22,7 +22,7 @@ mod business_importer;
 #[path = "forms.rs"]
 pub(super) mod forms;
 #[path = "mail.rs"]
-mod mail;
+pub(super) mod mail;
 
 const MAX_UPLOAD: usize = 8 * 1024 * 1024;
 const MAX_FILE: u64 = 2 * 1024 * 1024;

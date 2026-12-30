@@ -1213,7 +1213,11 @@ async fn download(
         .into_response())
 }
 
-async fn thumbnail(State(state): State<AppState>, Path(key): Path<String>) -> PageResult {
+async fn thumbnail(
+    State(state): State<AppState>,
+    Path(key): Path<String>,
+    headers: HeaderMap,
+) -> PageResult {
     if !valid_key(&key) {
         return Err(StatusCode::NOT_FOUND.into_response());
     }
@@ -1227,7 +1231,33 @@ async fn thumbnail(State(state): State<AppState>, Path(key): Path<String>) -> Pa
     )?
     .flatten()
     .ok_or_else(|| StatusCode::NOT_FOUND.into_response())?;
-    Ok(([(header::CONTENT_TYPE, "image/png")], bytes).into_response())
+    Ok(thumbnail_response(bytes, &headers))
+}
+
+fn thumbnail_response(bytes: Vec<u8>, headers: &HeaderMap) -> Response {
+    use sha2::{Digest, Sha256};
+    // Replacements keep the same URL and may occur within one second.
+    let tag = format!(r#""{:x}""#, Sha256::digest(&bytes));
+    let unchanged = headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(str::trim)
+        .any(|value| value == "*" || value.strip_prefix("W/").unwrap_or(value) == tag);
+    let mut response = if unchanged {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        ([(header::CONTENT_TYPE, "image/png")], bytes).into_response()
+    };
+    response
+        .headers_mut()
+        .insert(header::ETAG, tag.parse().expect("hex ETag"));
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("private, no-cache"),
+    );
+    response
 }
 
 #[cfg(test)]
@@ -1239,6 +1269,27 @@ mod tests {
     };
     use sqlx::mysql::MySqlPoolOptions;
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn thumbnail_revalidation_tracks_the_actual_image() {
+        let mut headers = HeaderMap::new();
+        let first = thumbnail_response(vec![1, 2], &headers);
+        let tag = &first.headers()[header::ETAG];
+        assert_eq!(first.headers()[header::CACHE_CONTROL], "private, no-cache");
+        headers.insert(
+            header::IF_NONE_MATCH,
+            format!(r#""old", W/{}"#, tag.to_str().unwrap())
+                .parse()
+                .unwrap(),
+        );
+        let unchanged = thumbnail_response(vec![1, 2], &headers);
+        assert_eq!(unchanged.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(&unchanged.headers()[header::ETAG], tag);
+        assert!(to_bytes(unchanged.into_body(), 0).await.unwrap().is_empty());
+        let replaced = thumbnail_response(vec![2, 1], &headers);
+        assert_eq!(replaced.status(), StatusCode::OK);
+        assert_ne!(&replaced.headers()[header::ETAG], tag);
+    }
 
     fn image_bytes(format: ImageFormat) -> Vec<u8> {
         let image = if format == ImageFormat::Gif {
@@ -1600,7 +1651,16 @@ mod tests {
         let detail_path = format!("/ord-manage/media/{id}");
         let replace_path = format!("/ord-manage/media/{id}/replace");
         let thumb_url = format!("/uploads/{}/thumbnail", initial.key);
-        let initial_thumb = request(&app, "GET", &thumb_url, vec![], "", "").await.2;
+        let (_, headers, initial_thumb) = request(&app, "GET", &thumb_url, vec![], "", "").await;
+        assert_eq!(headers[header::CACHE_CONTROL], "private, no-cache");
+        let recheck = Request::builder()
+            .uri(&thumb_url)
+            .header(header::IF_NONE_MATCH, &headers[header::ETAG])
+            .body(Body::empty())
+            .unwrap();
+        let cached = app.clone().oneshot(recheck).await.unwrap();
+        assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(cached.headers()[header::CACHE_CONTROL], "private, no-cache");
         let bob_form = format!("csrf={bob_csrf}&workspace_id={bob_site}&filename=stolen.png");
         assert_eq!(
             request(
