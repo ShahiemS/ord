@@ -176,3 +176,6 @@ fieldset.ord-form-field{border:0;padding:0}
 .faq-answer ol{list-style:decimal}
 .faq-answer a{color:#007c70;font-weight:600}
 .faq-answer a:hover{text-decoration:underline}
+#mobile-menu .menu-close-icon{display:none}
+#mobile-menu[aria-expanded="true"] .menu-open-icon{display:none}
+#mobile-menu[aria-expanded="true"] .menu-close-icon{display:block}

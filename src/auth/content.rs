@@ -7,7 +7,7 @@ use axum::{
     routing::{get, post},
 };
 use sqlx::{MySqlPool, Row};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 pub(super) const KINDS: &[(&str, &str)] = &[
     ("text", "Text"),
@@ -58,8 +58,9 @@ pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
             FOREIGN KEY (content_type_id) REFERENCES content_types(id) ON DELETE CASCADE
         ) ENGINE=InnoDB",
         "CREATE TABLE IF NOT EXISTS content_entry_relations (
-            entry_id BIGINT UNSIGNED NOT NULL PRIMARY KEY,
+            entry_id BIGINT UNSIGNED NOT NULL,
             target_id BIGINT UNSIGNED NOT NULL,
+            PRIMARY KEY (entry_id, target_id),
             INDEX related_entries (target_id, entry_id),
             FOREIGN KEY (entry_id) REFERENCES content_entries(id) ON DELETE CASCADE,
             FOREIGN KEY (target_id) REFERENCES content_entries(id) ON DELETE CASCADE
@@ -68,6 +69,23 @@ pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
         sqlx::query(&crate::db::sql(statement))
             .execute(pool)
             .await?;
+    }
+    // Older installs allowed only one target per entry. Keep the existing rows,
+    // reverse index and both cascading foreign keys when widening the key.
+    let multi_target: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM information_schema.STATISTICS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?
+         AND INDEX_NAME = 'PRIMARY' AND COLUMN_NAME = 'target_id'",
+    )
+    .bind(crate::db::table("content_entry_relations"))
+    .fetch_one(pool)
+    .await?;
+    if multi_target == 0 {
+        sqlx::query(&crate::db::sql(
+            "ALTER TABLE content_entry_relations DROP PRIMARY KEY, ADD PRIMARY KEY (entry_id, target_id)",
+        ))
+        .execute(pool)
+        .await?;
     }
     let exists: i64 = sqlx::query_scalar(&crate::db::sql("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?"))
         .bind(crate::db::table("content_fields"))
@@ -1854,88 +1872,109 @@ pub(super) async fn relation_options(
     pool: &MySqlPool,
     workspace_id: u64,
     collection_id: u64,
-    selected: &str,
+    mut selected: BTreeSet<u64>,
 ) -> Result<String, Response> {
     let rows = database(
         sqlx::query(&crate::db::sql(&format!(
             "SELECT t.id AS collection_id, t.name, e.id, e.title, e.slug {RELATION_TARGETS}
-         ORDER BY t.name, t.id, e.title, e.id"
+             ORDER BY (t.slug = 'categories') DESC, t.name, t.id, e.title, e.id"
         )))
         .bind(workspace_id)
         .bind(collection_id)
         .fetch_all(pool)
         .await,
     )?;
-    let mut options = String::new();
-    let mut group = None;
-    let mut found = false;
+    let mut groups = Vec::<(u64, String, String, bool)>::new();
     for row in rows {
         let collection = row.get::<u64, _>("collection_id");
-        if group != Some(collection) {
-            if group.is_some() {
-                options.push_str("</optgroup>");
-            }
-            group = Some(collection);
-            options.push_str(&format!(
-                r#"<optgroup label="{}">"#,
-                web::escape(row.get("name"))
+        if groups.last().is_none_or(|group| group.0 != collection) {
+            groups.push((
+                collection,
+                web::escape(row.get("name")),
+                String::new(),
+                false,
             ));
         }
+        let (_, _, items, active) = groups.last_mut().unwrap();
         let id = row.get::<u64, _>("id");
-        let active = if id.to_string() == selected {
-            found = true;
-            " selected"
+        let checked = if selected.remove(&id) {
+            *active = true;
+            " checked"
         } else {
             ""
         };
-        options.push_str(&format!(
-            r#"<option value="{id}"{active}>{} ({})</option>"#,
+        items.push_str(&format!(
+            r#"<label><input type="checkbox" name="link_target_{id}" value="1"{checked}><span>{} <small>({})</small></span></label>"#,
             web::escape(row.get("title")),
             web::escape(row.get("slug"))
         ));
     }
-    if group.is_some() {
-        options.push_str("</optgroup>");
+    let mut options = String::new();
+    for (index, (_, name, items, active)) in groups.into_iter().enumerate() {
+        let open = if active || index == 0 { " open" } else { "" };
+        options.push_str(&format!(
+            r#"<details{open}><summary>{name}</summary><div class="relation-items">{items}</div></details>"#
+        ));
     }
-    if !selected.is_empty() && !found {
-        // A temporarily unpublished target must not be silently unlinked on edit.
-        options
-            .push_str(r#"<option value="keep" selected>Keep existing link (unavailable)</option>"#);
+    // Preserve temporarily unavailable links on edit, but allow explicit removal.
+    for id in selected {
+        options.push_str(&format!(
+            r#"<label><input type="checkbox" name="link_target_{id}" value="1" checked>Keep unavailable link #{id}</label>"#
+        ));
     }
     Ok(options)
 }
 
-pub(super) fn relation_id(raw: &str) -> Result<Option<u64>, Response> {
-    if raw.is_empty() {
-        return Ok(None);
-    }
+fn target_id(raw: &str) -> Result<u64, Response> {
     raw.parse::<u64>()
         .ok()
-        .filter(|id| *id != 0)
-        .map(Some)
+        .filter(|id| *id != 0 && id.to_string() == raw)
         .ok_or_else(|| failure(StatusCode::BAD_REQUEST, "Ongeldige koppeling."))
 }
 
-async fn check_relation(
+// Each checkbox needs a distinct name because forms are decoded into a map.
+// Also accept the single target submitted by an already-open legacy form.
+pub(super) fn relation_ids(values: &Values) -> Result<BTreeSet<u64>, Response> {
+    let mut ids = BTreeSet::new();
+    let legacy = value(values, "relation_id");
+    if !legacy.is_empty() {
+        ids.insert(target_id(legacy)?);
+    }
+    for (key, flag) in values {
+        if let Some(raw) = key.strip_prefix("link_target_") {
+            if flag != "1" {
+                return Err(failure(StatusCode::BAD_REQUEST, "Ongeldige koppeling."));
+            }
+            ids.insert(target_id(raw)?);
+        }
+    }
+    Ok(ids)
+}
+
+async fn check_relations(
     connection: &mut sqlx::MySqlConnection,
     workspace_id: u64,
     collection_id: u64,
-    target: u64,
+    targets: &BTreeSet<u64>,
 ) -> Result<(), Response> {
-    let exists = database(
-        sqlx::query_scalar::<_, u64>(&crate::db::sql(&format!(
-            "SELECT e.id {RELATION_TARGETS} AND e.id = ? LOCK IN SHARE MODE"
-        )))
-        .bind(workspace_id)
-        .bind(collection_id)
-        .bind(target)
-        .fetch_optional(connection)
-        .await,
-    )?;
-    if exists.is_none() {
+    if targets.is_empty() {
+        return Ok(());
+    }
+    let placeholders = std::iter::repeat_n("?", targets.len())
+        .collect::<Vec<_>>()
+        .join(",");
+    let sql = crate::db::sql(&format!(
+        "SELECT e.id {RELATION_TARGETS} AND e.id IN ({placeholders}) LOCK IN SHARE MODE"
+    ));
+    let mut query = sqlx::query(&sql).bind(workspace_id).bind(collection_id);
+    for target in targets {
+        query = query.bind(*target);
+    }
+    let rows = database(query.fetch_all(connection).await)?;
+    if rows.len() != targets.len() {
         return Err(failure(
             StatusCode::BAD_REQUEST,
-            "Kies een gepubliceerde, zichtbare pagina uit een andere collectie in deze werkruimte.",
+            "Kies alleen gepubliceerde, zichtbare pagina’s uit andere collecties in deze werkruimte.",
         ));
     }
     Ok(())
@@ -1944,19 +1983,40 @@ async fn check_relation(
 async fn link_entry(
     connection: &mut sqlx::MySqlConnection,
     entry_id: u64,
-    target: u64,
+    targets: &BTreeSet<u64>,
 ) -> Result<(), Response> {
-    database(sqlx::query(&crate::db::sql(
-        "INSERT INTO content_entry_relations (entry_id, target_id) VALUES (?, ?) ON DUPLICATE KEY UPDATE target_id = ?"
-    )).bind(entry_id).bind(target).bind(target).execute(connection).await)?;
+    if !targets.is_empty() {
+        let mut query = sqlx::QueryBuilder::<sqlx::MySql>::new(crate::db::sql(
+            "INSERT INTO content_entry_relations (entry_id, target_id) ",
+        ));
+        query.push_values(targets, |mut row, target| {
+            row.push_bind(entry_id).push_bind(*target);
+        });
+        database(query.build().execute(connection).await)?;
+    }
     Ok(())
+}
+
+async fn linked_targets<'a>(
+    connection: impl sqlx::Executor<'a, Database = sqlx::MySql>,
+    entry_id: u64,
+) -> Result<BTreeSet<u64>, Response> {
+    let ids = database(
+        sqlx::query_scalar::<_, u64>(&crate::db::sql(
+            "SELECT target_id FROM content_entry_relations WHERE entry_id = ?",
+        ))
+        .bind(entry_id)
+        .fetch_all(connection)
+        .await,
+    )?;
+    Ok(ids.into_iter().collect())
 }
 
 pub(super) struct ImportBatch<'a> {
     pub id: &'a str,
     pub user_id: u64,
     pub evidence: &'a [serde_json::Value],
-    pub relation: Option<u64>,
+    pub relations: BTreeSet<u64>,
 }
 
 pub(super) async fn business_import_save(
@@ -2008,9 +2068,7 @@ async fn save_drafts(
                 "Deze import is al opgeslagen, verlopen of hoort bij een andere werkruimte.",
             ));
         }
-        if let Some(target) = batch.relation {
-            check_relation(&mut tx, workspace_id, id, target).await?;
-        }
+        check_relations(&mut tx, workspace_id, id, &batch.relations).await?;
     }
     let item = load_collection(pool, workspace_id, id).await?;
     let definitions = fields_with_plugins(pool, workspace_id, id).await?;
@@ -2084,9 +2142,7 @@ async fn save_drafts(
         let entry_id = database(sqlx::query(&crate::db::sql("INSERT INTO content_entries (content_type_id, title, status, data, slug, created_at, updated_at) VALUES (?, ?, 'draft', ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP())"))
             .bind(id).bind(value(entry, "title").trim()).bind(data).bind(&slug).execute(&mut *tx).await)?.last_insert_id();
         if let Some(batch) = &import {
-            if let Some(target) = batch.relation {
-                link_entry(&mut tx, entry_id, target).await?;
-            }
+            link_entry(&mut tx, entry_id, &batch.relations).await?;
             let evidence = &batch.evidence[index];
             let source_id = evidence["source_id"]
                 .as_str()
@@ -2141,8 +2197,10 @@ fn validate_entry(
             "slug",
             "hidden",
             "relation_id",
+            "template",
         ]
         .contains(&key.as_str())
+            && !key.starts_with("link_target_")
             && !definitions
                 .iter()
                 .any(|field| *key == format!("f_{}", field.key))
@@ -3456,14 +3514,17 @@ async fn entry_page(
         entry_metadata(None)
     };
     let relation = if item.slug == "companies" || values.contains_key("relation_id") {
-        let selected = value(values, "relation_id");
+        let selected = match relation_ids(values) {
+            Ok(ids) => ids,
+            Err(response) => return response,
+        };
         let options = match relation_options(&state.pool, ctx.workspace_id, item.id, selected).await
         {
             Ok(options) => options,
             Err(response) => return response,
         };
         format!(
-            r#"<label for="entry-relation">Linked entry</label><select class="site-select" id="entry-relation" name="relation_id"><option value="">No link</option>{options}</select>"#
+            r#"<fieldset class="relation-picker"><legend>Linked entries</legend><input type="hidden" name="relation_id" value=""><div class="relation-groups">{options}</div></fieldset>"#
         )
     } else {
         String::new()
@@ -3547,7 +3608,6 @@ async fn edit_entry(
     let row = database(
         sqlx::query(&crate::db::sql(
             "SELECT title, status, slug, hidden, template, CAST(data AS CHAR) AS data,
-        (SELECT target_id FROM content_entry_relations WHERE entry_id = e.id) AS relation_id,
         EXISTS(SELECT 1 FROM business_import_sources WHERE entry_id = e.id) AS imported
         FROM content_entries e WHERE id = ? AND content_type_id = ? AND status <> 'trash'",
         ))
@@ -3567,10 +3627,12 @@ async fn edit_entry(
         .into_iter()
         .map(|(key, value)| (format!("f_{key}"), value))
         .collect();
-    if let Some(target) = row.get::<Option<u64>, _>("relation_id") {
-        values.insert("relation_id".into(), target.to_string());
-    } else if row.get::<i32, _>("imported") != 0 {
+    let targets = linked_targets(&state.pool, entry_id).await?;
+    if !targets.is_empty() || row.get::<i32, _>("imported") != 0 {
         values.insert("relation_id".into(), String::new());
+        for target in targets {
+            values.insert(format!("link_target_{target}"), "1".into());
+        }
     }
     values.insert("title".into(), row.get("title"));
     values.insert("status".into(), row.get("status"));
@@ -3941,13 +4003,16 @@ async fn save_entry(
         database(sqlx::query(&crate::db::sql("INSERT INTO content_entries (content_type_id, title, status, data, slug, hidden, template, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP())"))
             .bind(id).bind(value(&values, "title").trim()).bind(value(&values, "status")).bind(data).bind(&slug).bind(hidden).bind(&template).execute(&mut *tx).await)?.last_insert_id()
     };
-    if let Some(raw) = values.get("relation_id")
-        && raw != "keep"
+    // A missing picker means leave links untouched. An empty picker clears them.
+    if value(&values, "relation_id") != "keep"
+        && (values.contains_key("relation_id")
+            || values.keys().any(|k| k.starts_with("link_target_")))
     {
-        if let Some(target) = relation_id(raw)? {
-            check_relation(&mut tx, ctx.workspace_id, id, target).await?;
-            link_entry(&mut tx, saved_id, target).await?;
-        } else {
+        let selected = relation_ids(&values)?;
+        let previous = linked_targets(&mut *tx, saved_id).await?;
+        if selected != previous {
+            let added = selected.difference(&previous).copied().collect();
+            check_relations(&mut tx, ctx.workspace_id, id, &added).await?;
             database(
                 sqlx::query(&crate::db::sql(
                     "DELETE FROM content_entry_relations WHERE entry_id = ?",
@@ -3956,6 +4021,7 @@ async fn save_entry(
                 .execute(&mut *tx)
                 .await,
             )?;
+            link_entry(&mut tx, saved_id, &selected).await?;
         }
     }
     database(tx.commit().await)?;
@@ -5277,6 +5343,25 @@ mod tests {
         owners
     }
 
+    #[test]
+    fn relation_form_accepts_optional_multiple_and_legacy_links() {
+        let mut values = Values::new();
+        assert!(relation_ids(&values).unwrap().is_empty());
+        values.insert("relation_id".into(), "8".into());
+        assert_eq!(relation_ids(&values).unwrap(), BTreeSet::from([8]));
+        values.insert("link_target_8".into(), "1".into());
+        values.insert("link_target_2".into(), "1".into());
+        assert_eq!(relation_ids(&values).unwrap(), BTreeSet::from([2, 8]));
+        for (key, flag) in [
+            ("link_target_0", "1"),
+            ("link_target_3", "0"),
+            ("link_target_bad", "1"),
+        ] {
+            let invalid = Values::from([(key.to_owned(), flag.to_owned())]);
+            assert!(relation_ids(&invalid).is_err());
+        }
+    }
+
     #[tokio::test]
     #[ignore = "requires a dedicated disposable TEST_DATABASE_URL ending in _test"]
     async fn mysql_business_import_relations() {
@@ -5317,40 +5402,80 @@ mod tests {
             }
         }
         let taxi = targets[0];
+        let second = targets[1];
+        // Simulate an existing installation with a single-category primary key.
+        sqlx::query(&crate::db::sql(
+            "ALTER TABLE content_entry_relations DROP PRIMARY KEY, ADD PRIMARY KEY (entry_id)",
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let original = sqlx::query(&crate::db::sql("INSERT INTO content_entries (content_type_id,title,slug,status,data,created_at,updated_at) VALUES (?, 'Old company', 'old-company', 'draft', '{}', UTC_TIMESTAMP(), UTC_TIMESTAMP())"))
+            .bind(companies).execute(&pool).await.unwrap().last_insert_id();
+        sqlx::query(&crate::db::sql(
+            "INSERT INTO content_entry_relations (entry_id, target_id) VALUES (?, ?)",
+        ))
+        .bind(original)
+        .bind(taxi)
+        .execute(&pool)
+        .await
+        .unwrap();
+        initialize(&pool).await.unwrap();
+        initialize(&pool).await.unwrap();
+        assert_eq!(
+            linked_targets(&pool, original).await.unwrap(),
+            BTreeSet::from([taxi])
+        );
         let batch = super::super::new_token();
         let payload = serde_json::json!({"state":"ready","category":"taxibedrijven","district":"Almere Buiten","notes":[],
-            "businesses":[{"name":"Taxi Test","source_id":"node/1","facts":{},"sources":[],"notes":[],"pdok_verified":false,"website_checked":false,"duplicate":false}]});
+            "businesses":[{"name":"Taxi Test","source_id":"node/1","facts":{},"sources":[],"notes":[],"pdok_verified":false,"website_checked":false,"duplicate":false},
+            {"name":"Bus Test","source_id":"node/2","facts":{},"sources":[],"notes":[],"pdok_verified":false,"website_checked":false,"duplicate":false}]});
         sqlx::query(&crate::db::sql("INSERT INTO business_import_batches (id,workspace_id,user_id,content_type_id,payload,created_at) VALUES (?,?,?,?,?,UTC_TIMESTAMP())"))
             .bind(&batch).bind(site).bind(user).bind(companies).bind(payload.to_string()).execute(&pool).await.unwrap();
         let path = format!("/ord-manage/plugins/business-importer/batches/{batch}");
         let (status, _, preview) = request(&app, "GET", &path, "", cookies, form).await;
         assert_eq!(status, StatusCode::OK);
-        assert!(preview.contains(r#"<optgroup label="Categorieën">"#));
-        assert_eq!(preview.matches("taxibedrijven (taxibedrijven)").count(), 1);
-        assert!(!preview.contains("draft (draft)"));
+        assert!(preview.contains("<summary>Categorieën</summary>"));
+        for id in [taxi, second] {
+            assert_eq!(
+                preview
+                    .matches(&format!(r#"type="checkbox" name="link_target_{id}""#))
+                    .count(),
+                1
+            );
+        }
+        for id in &targets[2..] {
+            assert!(!preview.contains(&format!(r#"name="link_target_{id}""#)));
+        }
         let hidden = format!("csrf={csrf}&workspace_id={site}");
         let save = format!("{path}/save");
         for (target, expected) in [
             (targets[3], StatusCode::BAD_REQUEST),
             (targets[2], StatusCode::BAD_REQUEST),
-            (taxi, StatusCode::SEE_OTHER),
+            (second, StatusCode::SEE_OTHER),
         ] {
-            let body = format!("{hidden}&selected_0=1&reviewed=1&relation_id={target}");
+            let body = format!(
+                "{hidden}&selected_0=1&selected_1=1&reviewed=1&link_target_{taxi}=1&link_target_{target}=1"
+            );
             assert_eq!(
                 request(&app, "POST", &save, &body, cookies, form).await.0,
                 expected
             );
         }
-        let entry = sqlx::query_scalar::<_, u64>(&crate::db::sql(
-            "SELECT id FROM content_entries WHERE content_type_id = ? AND status = 'draft'",
-        ))
-        .bind(companies)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let entries = sqlx::query_scalar::<_, u64>(&crate::db::sql(
+            "SELECT id FROM content_entries WHERE content_type_id = ? AND status = 'draft' AND id <> ? ORDER BY title DESC",
+        )).bind(companies).bind(original).fetch_all(&pool).await.unwrap();
+        assert_eq!(entries.len(), 2);
+        let both = BTreeSet::from([taxi, second]);
+        for id in &entries {
+            assert_eq!(linked_targets(&pool, *id).await.unwrap(), both);
+        }
+        let entry = entries[0];
         let edit = format!("/ord-manage/content-types/{companies}/entries/{entry}/edit");
         let (_, _, editor) = request(&app, "GET", &edit, "", cookies, form).await;
-        assert!(editor.contains(&format!(r#"<option value="{taxi}" selected>"#)));
+        for id in &both {
+            assert!(editor.contains(&format!(r#"name="link_target_{id}" value="1" checked"#)));
+        }
         let category = format!("/sites/{site}/categorie/taxibedrijven/");
         assert!(
             request(&app, "GET", &category, "", cookies, form)
@@ -5365,6 +5490,47 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
+        let category2 = format!("/sites/{site}/categorie/slagers/");
+        let update = format!("{hidden}&title=Taxi+Test&status=published&template=&relation_id=");
+        let invalid = format!("{update}&link_target_{taxi}=1&link_target_{}=1", targets[3]);
+        assert_eq!(
+            request(&app, "POST", &edit, &invalid, cookies, form)
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(linked_targets(&pool, entry).await.unwrap(), both);
+        let publish = format!("{update}&link_target_{taxi}=1&link_target_{second}=1");
+        assert_eq!(
+            request(&app, "POST", &edit, &publish, cookies, form)
+                .await
+                .0,
+            StatusCode::SEE_OTHER
+        );
+        for url in [&category, &category2] {
+            let (status, _, html) = request(&app, "GET", url, "", cookies, form).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(html.matches(r#"data-entry="taxi-test""#).count(), 1);
+            assert!(!html.contains(r#"data-entry="bus-test""#));
+        }
+        let remove_second = format!("{update}&link_target_{taxi}=1");
+        assert_eq!(
+            request(&app, "POST", &edit, &remove_second, cookies, form)
+                .await
+                .0,
+            StatusCode::SEE_OTHER
+        );
+        assert_eq!(
+            linked_targets(&pool, entry).await.unwrap(),
+            BTreeSet::from([taxi])
+        );
+        assert_eq!(linked_targets(&pool, entries[1]).await.unwrap(), both);
+        assert!(
+            !request(&app, "GET", &category2, "", cookies, form)
+                .await
+                .2
+                .contains(r#"data-entry="taxi-test""#)
+        );
         // An ordinary update without a picker must also preserve the original link.
         for (change, visible) in [
             (String::new(), true),

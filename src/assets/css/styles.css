@@ -321,6 +321,19 @@
   .ai-guidance li::marker { color: var(--accent); font-weight: 700; }
   .ai-guidance li span { display: block; margin-top: 4px; color: var(--muted); font-size: 13px; }
   .ai-form .ai-checkbox { display: flex; align-items: center; gap: 10px; font-weight: 400; }
+  .relation-picker { min-width: 0; border: 0; padding: 0; margin: 16px 0 0; }
+  .relation-picker legend { margin-bottom: 8px; font-size: 14px; font-weight: 600; }
+  .relation-groups { max-height: 22rem; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+  .relation-groups:empty { display: none; }
+  .relation-groups details + details { border-top: 1px solid var(--line); }
+  .relation-groups summary { cursor: pointer; padding: 12px; font-size: 14px; font-weight: 600; }
+  .relation-items { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 4px; padding: 0 6px 6px; }
+  .relation-picker label { display: flex; align-items: center; gap: 10px; min-width: 0; margin: 0; padding: 9px; border-radius: 6px; cursor: pointer; font-weight: 400; overflow-wrap: anywhere; }
+  .relation-picker small { color: var(--muted); font-size: 12px; }
+  .relation-picker input[type="checkbox"] { flex: none; width: 17px; height: 17px; padding: 0; accent-color: var(--accent); }
+  .relation-picker label:hover, .relation-picker label:has(input:checked) { background: var(--lav); }
+  .relation-picker summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+  .entry-publish .relation-groups { max-height: 14rem; }
   .ai-checkbox input[type="checkbox"] { width: 18px; height: 18px; padding: 0; accent-color: var(--accent); }
   @media (max-width: 1100px) { .ai-layout { grid-template-columns: minmax(0, 1fr); } .ai-guidance { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   @media (max-width: 600px) { .ai-guidance { grid-template-columns: minmax(0, 1fr); } .ai-compose { padding: 22px; } .ai-form-footer button { width: 100%; } }
