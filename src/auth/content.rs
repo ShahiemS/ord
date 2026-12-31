@@ -285,6 +285,16 @@ fn value<'a>(values: &'a Values, key: &str) -> &'a str {
     values.get(key).map(String::as_str).unwrap_or_default()
 }
 
+/// Valid `?status=` filter for the entries list — active entries are only ever
+/// `published` or `draft`, and the Trash view already scopes on its own status.
+fn status_filter<'a>(trash: bool, status: &'a str) -> &'a str {
+    if !trash && matches!(status, "published" | "draft") {
+        status
+    } else {
+        ""
+    }
+}
+
 fn verify(
     state: &AppState,
     headers: &HeaderMap,
@@ -1194,13 +1204,14 @@ async fn entries(
             "Use a shorter title to search.",
         ));
     }
+    let status_filter = status_filter(trash, value(&flags, "status"));
     let counts = database(sqlx::query(&crate::db::sql(
         "SELECT COUNT(CASE WHEN status <> 'trash' THEN 1 END) AS active_count, COUNT(CASE WHEN status = 'trash' THEN 1 END) AS trash_count FROM content_entries WHERE content_type_id = ?",
     )).bind(id).fetch_one(&state.pool).await)?;
     let active_count: i64 = counts.get("active_count");
     let trash_count: i64 = counts.get("trash_count");
-    let rows = database(sqlx::query(&crate::db::sql("SELECT e.id, e.title, e.status, e.slug, e.hidden, CAST(e.data AS CHAR) AS data, DATE_FORMAT(e.updated_at, '%Y-%m-%d %H:%i:%s') AS updated, w.timezone, w.date_format, w.time_format, w.homepage_entry_id FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE t.id = ? AND w.id = ? AND w.owner_id = ? AND (e.status = 'trash') = ? AND (? = '' OR LOCATE(?, CONCAT(e.title, '\\n', IFNULL(e.slug, ''))) > 0) ORDER BY e.updated_at DESC, e.id DESC"))
-        .bind(id).bind(ctx.workspace_id).bind(ctx.user.id).bind(trash).bind(search).bind(search).fetch_all(&state.pool).await)?;
+    let rows = database(sqlx::query(&crate::db::sql("SELECT e.id, e.title, e.status, e.slug, e.hidden, CAST(e.data AS CHAR) AS data, DATE_FORMAT(e.updated_at, '%Y-%m-%d %H:%i:%s') AS updated, w.timezone, w.date_format, w.time_format, w.homepage_entry_id FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE t.id = ? AND w.id = ? AND w.owner_id = ? AND (e.status = 'trash') = ? AND (? = '' OR e.status = ?) AND (? = '' OR LOCATE(?, CONCAT(e.title, '\\n', IFNULL(e.slug, ''))) > 0) ORDER BY e.updated_at DESC, e.id DESC"))
+        .bind(id).bind(ctx.workspace_id).bind(ctx.user.id).bind(trash).bind(status_filter).bind(status_filter).bind(search).bind(search).fetch_all(&state.pool).await)?;
     let result_count = rows.len();
     let mut cards = String::new();
     let mut restore_forms = String::new();
@@ -1321,10 +1332,14 @@ async fn entries(
     }
     let has_entries = !cards.is_empty();
     let view_query = if trash { "?view=trash" } else { "" };
-    if !has_entries && !search.is_empty() {
+    if !has_entries && (!search.is_empty() || !status_filter.is_empty()) {
+        let heading = if search.is_empty() {
+            "No entries match this filter".to_owned()
+        } else {
+            format!("No entries match &ldquo;{}&rdquo;", web::escape(search))
+        };
         cards = format!(
-            r#"<section class="card text-center"><h2>No entries match &ldquo;{}&rdquo;</h2><p class="text-slate-500">Try a different search term or <a class="font-semibold text-brand underline-offset-4 hover:underline" href="/ord-manage/content-types/{id}/entries{view_query}">show all entries</a>.</p></section>"#,
-            web::escape(search)
+            r#"<section class="card text-center"><h2>{heading}</h2><p class="text-slate-500">Try a different search term or filter, or <a class="font-semibold text-brand underline-offset-4 hover:underline" href="/ord-manage/content-types/{id}/entries{view_query}">show all entries</a>.</p></section>"#
         );
     } else if !has_entries && trash {
         cards = r#"<section class="card text-center"><h2>Trash is empty</h2><p class="text-slate-500">Entries you move to Trash will appear here. Restore them as drafts or delete them permanently.</p></section>"#.to_owned();
@@ -1406,11 +1421,27 @@ async fn entries(
     } else {
         ""
     };
+    let status_select = if trash {
+        String::new()
+    } else {
+        let selected = |value: &str| {
+            if status_filter == value {
+                " selected"
+            } else {
+                ""
+            }
+        };
+        format!(
+            r#"<label class="sr-only" for="entry-status">Filter by status</label><select id="entry-status" class="h-11 w-full rounded-md border border-slate-200 bg-white px-3 text-sm sm:w-auto" name="status"><option value="">All statuses</option><option value="published"{}>Published</option><option value="draft"{}>Draft</option></select>"#,
+            selected("published"),
+            selected("draft")
+        )
+    };
     let search_form = format!(
-        r#"<form class="mb-5 flex flex-wrap items-center gap-2" method="get" action="/ord-manage/content-types/{id}/entries" role="search">{view_input}<label class="sr-only" for="entry-search">Search entries</label><input id="entry-search" class="h-11 w-full min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-3 text-sm sm:max-w-sm" type="search" name="q" value="{}" maxlength="100" placeholder="Search by title or slug" autocomplete="off"><button class="inline-flex h-11 shrink-0 items-center gap-2 rounded-md border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-600 transition-colors hover:border-slate-300 hover:text-slate-800" type="submit"><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4.5-4.5"/></svg>Search</button></form>"#,
+        r#"<form class="mb-5 flex flex-wrap items-center gap-2" method="get" action="/ord-manage/content-types/{id}/entries" role="search">{view_input}<label class="sr-only" for="entry-search">Search entries</label><input id="entry-search" class="h-11 w-full min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-3 text-sm sm:max-w-sm" type="search" name="q" value="{}" maxlength="100" placeholder="Search by title or slug" autocomplete="off">{status_select}<button class="inline-flex h-11 shrink-0 items-center gap-2 rounded-md border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-600 transition-colors hover:border-slate-300 hover:text-slate-800" type="submit"><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4.5-4.5"/></svg>Search</button></form>"#,
         web::escape(search)
     );
-    let search_note = if search.is_empty() {
+    let search_note = if search.is_empty() && status_filter.is_empty() {
         String::new()
     } else {
         let word = if result_count == 1 {
@@ -1418,9 +1449,23 @@ async fn entries(
         } else {
             "entries"
         };
+        let mut found = format!("{result_count} {word} found");
+        if !search.is_empty() {
+            found.push_str(&format!(
+                " for <strong>&ldquo;{}&rdquo;</strong>",
+                web::escape(search)
+            ));
+        }
+        if !status_filter.is_empty() {
+            found.push_str(&format!(" with status <strong>{status_filter}</strong>"));
+        }
+        let clear = if status_filter.is_empty() {
+            "Clear search"
+        } else {
+            "Clear filters"
+        };
         format!(
-            r#"<p class="mb-5 text-sm text-slate-500">{result_count} {word} found for <strong>&ldquo;{}&rdquo;</strong>. <a class="font-semibold text-brand underline-offset-4 hover:underline" href="/ord-manage/content-types/{id}/entries{view_query}">Clear search</a></p>"#,
-            web::escape(search)
+            r#"<p class="mb-5 text-sm text-slate-500">{found}. <a class="font-semibold text-brand underline-offset-4 hover:underline" href="/ord-manage/content-types/{id}/entries{view_query}">{clear}</a></p>"#
         )
     };
     let body = format!(
@@ -5232,6 +5277,18 @@ mod tests {
     }
 
     #[test]
+    fn entries_status_filter_only_accepts_active_statuses() {
+        assert_eq!(status_filter(false, "published"), "published");
+        assert_eq!(status_filter(false, "draft"), "draft");
+        assert_eq!(status_filter(false, ""), "");
+        assert_eq!(status_filter(false, "trash"), "");
+        assert_eq!(status_filter(false, "published' OR 1=1"), "");
+        // The Trash view already filters on its own status.
+        assert_eq!(status_filter(true, "published"), "");
+        assert_eq!(status_filter(true, "draft"), "");
+    }
+
+    #[test]
     fn escapes_editor_values_and_collection_names() {
         let malicious = "\"><script>alert(1)</script>";
         let item = Collection {
@@ -5779,6 +5836,41 @@ mod tests {
         assert!(listing.contains("Select all"));
         assert!(listing.contains("Move to Trash"));
         assert!(listing.contains("All entries (1)"));
+        assert!(listing.contains(r#"id="entry-status""#));
+        let (_, _, filtered) = request(
+            &app,
+            "GET",
+            &format!("{base}?status=published"),
+            "",
+            &cookies,
+            form,
+        )
+        .await;
+        assert!(filtered.contains("Recoverable post"));
+        assert!(filtered.contains("1 entry found"));
+        let (_, _, filtered) = request(
+            &app,
+            "GET",
+            &format!("{base}?status=draft"),
+            "",
+            &cookies,
+            form,
+        )
+        .await;
+        assert!(!filtered.contains("Recoverable post"));
+        assert!(filtered.contains("0 entries found"));
+        assert!(filtered.contains("No entries match this filter"));
+        let (_, _, filtered) = request(
+            &app,
+            "GET",
+            &format!("{base}?status=trash"),
+            "",
+            &cookies,
+            form,
+        )
+        .await;
+        assert!(filtered.contains("Recoverable post"));
+        assert!(!filtered.contains("entries found"));
         assert_eq!(
             request(
                 &app,
@@ -5815,6 +5907,8 @@ mod tests {
         assert!(trash.contains("Restore selected"));
         assert!(trash.contains(&format!("form=\"restore-entry-{entry}\"")));
         assert!(!trash.contains(&format!("href=\"{edit}\"")));
+        // The status filter only applies to active entries.
+        assert!(!trash.contains(r#"id="entry-status""#));
         let retained: (String, String, String) = sqlx::query_as(&crate::db::sql(
             "SELECT title, CAST(data AS CHAR), slug FROM content_entries WHERE id = ? AND status = 'trash'",
         )).bind(entry).fetch_one(&pool).await.unwrap();
