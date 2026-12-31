@@ -519,9 +519,17 @@ async fn process_upload(
     name: String,
     bytes: Vec<u8>,
     compress: bool,
+    htmx: bool,
 ) -> Result<Prepared, Response> {
+    let fail = |status: StatusCode, message: &str| {
+        if htmx {
+            web::error_fragment(status, message)
+        } else {
+            failure(status, message)
+        }
+    };
     let permit = IMAGE_JOBS.acquire().await.map_err(|_| {
-        failure(
+        fail(
             StatusCode::SERVICE_UNAVAILABLE,
             "Please try uploading again.",
         )
@@ -532,12 +540,12 @@ async fn process_upload(
     })
     .await
     .map_err(|_| {
-        failure(
+        fail(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Could not process the file.",
         )
     })?
-    .map_err(|message| failure(StatusCode::BAD_REQUEST, &message))
+    .map_err(|message| fail(StatusCode::BAD_REQUEST, &message))
 }
 
 #[derive(Serialize)]
@@ -591,7 +599,8 @@ async fn upload(
     }
     let mut batch = Vec::with_capacity(files.len());
     for (original_name, bytes) in files {
-        let prepared = process_upload(original_name.clone(), bytes, false).await?;
+        let prepared =
+            process_upload(original_name.clone(), bytes, false, web::is_htmx(&headers)).await?;
         batch.push((original_name, prepared));
     }
     let mut uploaded = Vec::with_capacity(batch.len());
@@ -645,23 +654,43 @@ async fn upload(
 // Store an image fetched server-side (for example a Google Maps photo chosen in
 // Business Importer) in the workspace media library. The extension always comes
 // from the sniffed image format, never from the requested name.
+pub(super) struct FetchedImage<'a> {
+    pub name: &'a str,
+    pub alt: &'a str,
+    pub data: Vec<u8>,
+    pub compress: bool,
+    /// htmx requests get compact error fragments instead of a full page.
+    pub htmx: bool,
+}
+
 pub(super) async fn store_fetched_image(
     pool: &MySqlPool,
     user_id: u64,
     workspace_id: u64,
-    name: &str,
-    alt: &str,
-    data: Vec<u8>,
-    compress: bool,
+    image: FetchedImage<'_>,
 ) -> Result<(u64, String), Response> {
+    let FetchedImage {
+        name,
+        alt,
+        data,
+        compress,
+        htmx,
+    } = image;
+    let fail = |status: StatusCode, message: &str| {
+        if htmx {
+            web::error_fragment(status, message)
+        } else {
+            failure(status, message)
+        }
+    };
     if name.is_empty() || name.chars().count() > 150 || name.chars().any(char::is_control) {
-        return Err(failure(
+        return Err(fail(
             StatusCode::BAD_REQUEST,
             "Choose a file name of 1-150 characters, without control characters.",
         ));
     }
     if !valid_alt(alt) {
-        return Err(failure(
+        return Err(fail(
             StatusCode::BAD_REQUEST,
             "Alt text must be 500 characters or fewer, without control characters.",
         ));
@@ -672,7 +701,7 @@ pub(super) async fn store_fetched_image(
         Ok(ImageFormat::WebP) => "webp",
         Ok(ImageFormat::Gif) => "gif",
         _ => {
-            return Err(failure(
+            return Err(fail(
                 StatusCode::BAD_REQUEST,
                 "The fetched file is not a PNG, JPEG, WebP or GIF image.",
             ));
@@ -680,7 +709,7 @@ pub(super) async fn store_fetched_image(
     };
     let stem = clean_stem(name.rsplit_once('.').map_or(name, |(stem, _)| stem));
     let stem: String = stem.chars().take(179 - extension.len()).collect();
-    let prepared = process_upload(format!("{stem}.{extension}"), data, compress).await?;
+    let prepared = process_upload(format!("{stem}.{extension}"), data, compress, htmx).await?;
     let mut tx = database(pool.begin().await)?;
     database(
         sqlx::query(&crate::db::sql(
@@ -698,7 +727,7 @@ pub(super) async fn store_fetched_image(
             .as_ref()
             .map_or(0, |data| data.len() as u64);
     if used.saturating_add(added) > MAX_ACCOUNT {
-        return Err(failure(
+        return Err(fail(
             StatusCode::PAYLOAD_TOO_LARGE,
             "Your account's 250 MB media storage limit has been reached. Delete unused media before uploading.",
         ));
@@ -710,7 +739,7 @@ pub(super) async fn store_fetched_image(
     .bind(prepared.width).bind(prepared.height).bind(alt).bind(prepared.data).bind(prepared.thumbnail)
     .bind(workspace_id).bind(user_id).execute(&mut *tx).await)?;
     if result.rows_affected() == 0 {
-        return Err(failure(StatusCode::NOT_FOUND, "Workspace not found."));
+        return Err(fail(StatusCode::NOT_FOUND, "Workspace not found."));
     }
     let id = result.last_insert_id();
     database(tx.commit().await)?;
@@ -1197,7 +1226,7 @@ async fn replace_image(
             "Choose an image to replace this file.",
         )
     })?;
-    let prepared = process_upload(name, bytes, false).await?;
+    let prepared = process_upload(name, bytes, false, web::is_htmx(&headers)).await?;
     if !prepared.mime.starts_with("image/") {
         return Err(failure(
             StatusCode::BAD_REQUEST,

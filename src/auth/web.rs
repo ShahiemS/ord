@@ -96,6 +96,19 @@ pub(super) fn is_htmx(headers: &HeaderMap) -> bool {
         .is_some_and(|value| value == "true")
 }
 
+/// Compact error for htmx fragment swaps — a full document inside a small
+/// swap target would render the whole admin chrome inside a card.
+pub(super) fn error_fragment(status: StatusCode, message: &str) -> Response {
+    (
+        status,
+        Html(format!(
+            r#"<p class="message error" role="alert">{}</p>"#,
+            escape(message)
+        )),
+    )
+        .into_response()
+}
+
 pub(super) fn escape(value: &str) -> String {
     value
         .replace('&', "&amp;")

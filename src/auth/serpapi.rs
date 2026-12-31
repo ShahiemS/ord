@@ -507,7 +507,9 @@ fn media_html(data: &Value, kind: &str, save: Option<&PhotoSave>) -> String {
             html.push_str(&format!(r#"<a target="_blank" rel="noopener noreferrer" href="{full}"><img width="220" height="160" loading="lazy" referrerpolicy="no-referrer" src="{url}" alt="Bedrijfsfoto op Google Maps"></a>"#));
             if let Some(save) = save {
                 html.push_str(&format!(
-                    r#"<form method="post" action="{ROOT}/batches/{}/serpapi/{}/photo" class="photo-save"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="workspace_id" value="{}"><input type="hidden" name="image" value="{full}"><label>Bestandsnaam<input name="filename" value="{}-{}.jpg" maxlength="150" required></label><label>Alt-tekst<input name="alt_text" value="{}" maxlength="500"></label><label class="ai-checkbox"><input type="checkbox" name="compress" value="1"> Grote foto’s verkleinen naar max. 10 MB</label><button class="secondary" type="submit">Opslaan in mediabibliotheek</button></form>"#,
+                    r##"<form method="post" action="{ROOT}/batches/{}/serpapi/{}/photo" hx-post="{ROOT}/batches/{}/serpapi/{}/photo" hx-target="find .save-result" hx-swap="innerHTML" hx-disabled-elt="find button" class="photo-save"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="workspace_id" value="{}"><input type="hidden" name="image" value="{full}"><label>Bestandsnaam<input name="filename" value="{}-{}.jpg" maxlength="150" required></label><label>Alt-tekst<input name="alt_text" value="{}" maxlength="500"></label><label class="ai-checkbox"><input type="checkbox" name="compress" value="1"> Grote foto’s verkleinen naar max. 10 MB</label><div class="save-result" aria-live="polite"></div><span class="serpapi-loading photo-saving" role="status">Opslaan…</span><button class="secondary" type="submit">Opslaan in mediabibliotheek</button></form>"##,
+                    save.batch_id,
+                    save.index,
                     save.batch_id,
                     save.index,
                     save.csrf,
@@ -662,11 +664,18 @@ fn scaled_photo(url: &url::Url) -> url::Url {
     scaled
 }
 
-async fn download(url: &url::Url, limit: usize) -> Result<Vec<u8>, Response> {
+async fn download(url: &url::Url, limit: usize, htmx: bool) -> Result<Vec<u8>, Response> {
+    let fail = |status: StatusCode, message: &str| {
+        if htmx {
+            web::error_fragment(status, message)
+        } else {
+            failure(status, message)
+        }
+    };
     tokio::time::timeout(Duration::from_secs(20), fetch_photo(url, limit))
         .await
-        .map_err(|_| failure(StatusCode::GATEWAY_TIMEOUT, "Foto niet bereikbaar."))?
-        .map_err(|reason| failure(StatusCode::BAD_GATEWAY, reason))
+        .map_err(|_| fail(StatusCode::GATEWAY_TIMEOUT, "Foto niet bereikbaar."))?
+        .map_err(|reason| fail(StatusCode::BAD_GATEWAY, reason))
 }
 
 async fn fetch_photo(url: &url::Url, limit: usize) -> Result<Vec<u8>, &'static str> {
@@ -731,12 +740,20 @@ async fn save_photo(
     Path((id, index)): Path<(String, usize)>,
     Form(values): Form<Values>,
 ) -> PageResult {
+    let htmx = web::is_htmx(&headers);
+    let fail = |status: StatusCode, message: &str| {
+        if htmx {
+            web::error_fragment(status, message)
+        } else {
+            failure(status, message)
+        }
+    };
     let ctx = context(&state, &headers).await?;
     verify(&state, &headers, &ctx, &values)?;
     check_workspace(&values, &ctx)?;
     require_enabled(&state, &ctx).await?;
     let (_, batch, used) = load_batch(&state.pool, &ctx, &id).await?;
-    let missing = || failure(StatusCode::NOT_FOUND, "Dit voorbeeld is niet beschikbaar.");
+    let missing = || fail(StatusCode::NOT_FOUND, "Dit voorbeeld is niet beschikbaar.");
     if used || batch.state != "ready" || batch.source != Source::SerpApi {
         return Err(missing());
     }
@@ -751,7 +768,7 @@ async fn save_photo(
     let url = values
         .get("image")
         .and_then(|raw| media_url(raw, true))
-        .ok_or_else(|| failure(StatusCode::BAD_REQUEST, "Ongeldige foto-URL."))?;
+        .ok_or_else(|| fail(StatusCode::BAD_REQUEST, "Ongeldige foto-URL."))?;
     let name = values.get("filename").map_or("", String::as_str).trim();
     let alt = values.get("alt_text").map_or("", String::as_str).trim();
     let compress = values.get("compress").is_some_and(|v| v == "1");
@@ -760,28 +777,31 @@ async fn save_photo(
     let _permit = PHOTO_JOBS
         .acquire()
         .await
-        .map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE, "Probeer opnieuw."))?;
+        .map_err(|_| fail(StatusCode::SERVICE_UNAVAILABLE, "Probeer opnieuw."))?;
     let limit = if compress {
         MAX_COMPRESS_FETCH
     } else {
         crate::auth::media::MAX_FILE
     };
     let bytes = if compress {
-        match download(&scaled_photo(&url), limit).await {
+        match download(&scaled_photo(&url), limit, htmx).await {
             Ok(bytes) => bytes,
-            Err(_) => download(&url, limit).await?,
+            Err(_) => download(&url, limit, htmx).await?,
         }
     } else {
-        download(&url, limit).await?
+        download(&url, limit, htmx).await?
     };
     let (stored, url) = crate::auth::media::store_fetched_image(
         &state.pool,
         ctx.user.id,
         ctx.workspace_id,
-        name,
-        alt,
-        bytes,
-        compress,
+        crate::auth::media::FetchedImage {
+            name,
+            alt,
+            data: bytes,
+            compress,
+            htmx,
+        },
     )
     .await?;
     // Link the saved photo into the batch so Veldkoppeling can map it to a
@@ -796,16 +816,23 @@ async fn save_photo(
     .execute(&state.pool)
     .await
     .map_err(|_| {
-        failure(
+        fail(
             StatusCode::INTERNAL_SERVER_ERROR,
             "De foto is opgeslagen, maar koppelen aan de import lukte niet.",
         )
     })?;
     if linked.rows_affected() == 0 {
-        return Err(failure(
+        return Err(fail(
             StatusCode::CONFLICT,
             "De foto staat in je mediabibliotheek, maar de import is inmiddels opgeslagen of verlopen. Koppel de foto handmatig in de entry-editor.",
         ));
+    }
+    if htmx {
+        return Ok(axum::response::Html(format!(
+            r#"<p class="message">Foto opgeslagen en gekoppeld aan <strong>{}</strong>. <a href="/ord-manage/media/{stored}" target="_blank" rel="noopener noreferrer">Bekijk in mediabibliotheek</a></p>"#,
+            web::escape(&item.name)
+        ))
+        .into_response());
     }
     let body = format!(
         r#"<section class="card ai-compose"><h1>Foto opgeslagen</h1><p>De foto staat in je mediabibliotheek en is gekoppeld aan <strong>{}</strong>. Koppel bij Veldkoppeling “Bedrijfsfoto” aan een mediaveld om hem mee te importeren.</p><div class="import-actions"><a class="secondary" href="/ord-manage/media/{stored}">Bekijk in mediabibliotheek</a><a href="{ROOT}/batches/{id}">Terug naar je import</a></div></section>"#,
@@ -925,7 +952,8 @@ mod tests {
         };
         let html = media_html(&value, "photos", Some(&save));
         assert_eq!(html.matches("photo-save").count(), 2);
-        assert_eq!(html.matches("serpapi/3/photo\"").count(), 2);
+        assert_eq!(html.matches("serpapi/3/photo\"").count(), 4);
+        assert_eq!(html.matches(r#"hx-target="find .save-result""#).count(), 2);
         assert!(html.contains(r#"name="workspace_id" value="7""#));
         assert!(html.contains(r#"name="csrf" value="csrf-token""#));
         assert!(
