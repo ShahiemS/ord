@@ -732,13 +732,19 @@ fn fill(
             output.push_str(&super::plugins::forms::placeholder(id));
         } else if let Some(key) = token.strip_prefix("field:") {
             // `:text` strips markup first — a field key cannot contain a colon.
-            let (key, plain) = match key.strip_suffix(":text") {
-                Some(key) => (key, true),
-                None => (key, false),
+            let (key, mode) = match key
+                .strip_suffix(":text")
+                .map(|key| (key, "text"))
+                .or_else(|| key.strip_suffix(":hours").map(|key| (key, "hours")))
+            {
+                Some((key, mode)) => (key, mode),
+                None => (key, ""),
             };
             let value = fields.get(key).map_or("", String::as_str);
-            if plain {
+            if mode == "text" {
                 output.push_str(&web::escape(&plain_text(value)));
+            } else if mode == "hours" {
+                output.push_str(&opening_hours(value));
             } else if html_fields.contains(key) {
                 output.push_str(value);
             } else {
@@ -766,6 +772,36 @@ fn fill(
     }
     output.push_str(rest);
     output
+}
+
+/// Opening hours for `{{field:key:hours}}` — imported `day: time` lines become
+/// definition-list rows; other lines (OSM rules, notes) render full width.
+fn opening_hours(value: &str) -> String {
+    let rows = value
+        .split(['\n', ';'])
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .take(28)
+        .map(|line| {
+            if let Some((day, hours)) = line.split_once(": ") {
+                format!(
+                    "<div><dt>{}</dt><dd>{}</dd></div>",
+                    web::escape(day.trim_end_matches(':')),
+                    web::escape(hours.trim())
+                )
+            } else {
+                format!(
+                    r#"<div class="field-hours-note"><dd>{}</dd></div>"#,
+                    web::escape(line)
+                )
+            }
+        })
+        .collect::<String>();
+    if rows.is_empty() {
+        String::new()
+    } else {
+        format!(r#"<dl class="field-hours">{rows}</dl>"#)
+    }
 }
 
 /// Plain-text content of an HTML fragment for `{{field:key:text}}` — tags are
@@ -1525,7 +1561,7 @@ async fn show(
     let body = format!(
         r#"<section class="dashboard menu-overview">
 <div class="menu-overview-heading"><div><p class="eyebrow">THEME</p><h1>{name}{badge}</h1><p class="menu-overview-description"><code>{path}</code></p></div><div class="menu-overview-actions"><a class="collection-secondary-action" href="/ord-manage/customizer">Customizer</a>{activate}</div></div>{notice}
-<div class="menu-overview-layout"><div class="menu-editor-main"><section class="card"><h2>Files</h2><ul class="content-fields">{files}</ul><p class="field-hint mt-4">Edit these files on disk to change the theme. Use <code>post-collection-slug.html</code> to give one collection its own entry template, or <code>post-collection-slug-entry-slug.html</code> for a single entry; <code>post.html</code> remains the fallback. Use <code>block-text.html</code>, <code>block-heading.html</code>, <code>block-image.html</code>, <code>block-quote.html</code>, <code>block-button.html</code>, or <code>block-divider.html</code> to style each Content blocks type; their values fill <code>{{{{type}}}}</code>, <code>{{{{text}}}}</code>, <code>{{{{html}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{alt}}}}</code>, <code>{{{{caption}}}}</code>, <code>{{{{cite}}}}</code>, <code>{{{{label}}}}</code>, and <code>{{{{level}}}}</code>. A field's custom block types render with <code>blocks/&lt;your-slug&gt;.html</code> (or the flat <code>block-&lt;slug&gt;.html</code>); its fields fill <code>{{{{key}}}}</code> tokens (<code>{{{{key:raw}}}}</code> renders a value unescaped, for sanitized rich text) and repeater fields loop with <code>{{{{#each key}}}}…{{{{/each}}}}</code>. Templates support <code>{{{{title}}}}</code>, <code>{{{{site_title}}}}</code>, <code>{{{{content}}}}</code>, <code>{{{{header}}}}</code>, <code>{{{{footer}}}}</code>, <code>{{{{stylesheet}}}}</code>, <code>{{{{language}}}}</code>, <code>{{{{slug}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{domain}}}}</code>, <code>{{{{robots}}}}</code>, <code>{{{{date}}}}</code> (the entry's creation date in the site's date format), and <code>{{{{field:key}}}}</code>. Render menus with <code>{{{{menu:slug}}}}</code>, loop sibling published entries with <code>{{{{#each entries}}}}…{{{{/each}}}}</code>, or a collection with <code>{{{{#each collection:slug}}}}…{{{{/each}}}}</code>. Add <code>sort:title</code>, <code>limit:3</code>, <code>skip:N</code>, or <code>where:key</code> inside the opening tag to sort, shorten, offset, or only list entries whose <code>key</code> field has a value (a checked checkbox counts; empty, <code>false</code>, and <code>0</code> do not). Use <code>where:!key</code> for the opposite — only entries where <code>key</code> is empty or unchecked. Add <code>hidden</code> to also list entries whose permalink is hidden (their public page stays unavailable). Show markup only when a field or value is truthy with <code>{{{{#if key}}}}…{{{{/if}}}}</code>, with an optional <code>{{{{else}}}}…{{{{/if}}}}</code> branch — for example a sponsored or external-URL card variant. Rich text fields render their saved HTML through <code>{{{{field:key}}}}</code>. Add <code>:text</code> — <code>{{{{field:key:text}}}}</code> — to strip markup and render only the text content, for description fields that contain stored HTML. Site values from the <a href="/ord-manage/customizer">Customizer</a> render with <code>{{{{site:key}}}}</code>, such as <code>{{{{site:logo}}}}</code>.</p>{used_by}</section></div>
+<div class="menu-overview-layout"><div class="menu-editor-main"><section class="card"><h2>Files</h2><ul class="content-fields">{files}</ul><p class="field-hint mt-4">Edit these files on disk to change the theme. Use <code>post-collection-slug.html</code> to give one collection its own entry template, or <code>post-collection-slug-entry-slug.html</code> for a single entry; <code>post.html</code> remains the fallback. Use <code>block-text.html</code>, <code>block-heading.html</code>, <code>block-image.html</code>, <code>block-quote.html</code>, <code>block-button.html</code>, or <code>block-divider.html</code> to style each Content blocks type; their values fill <code>{{{{type}}}}</code>, <code>{{{{text}}}}</code>, <code>{{{{html}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{alt}}}}</code>, <code>{{{{caption}}}}</code>, <code>{{{{cite}}}}</code>, <code>{{{{label}}}}</code>, and <code>{{{{level}}}}</code>. A field's custom block types render with <code>blocks/&lt;your-slug&gt;.html</code> (or the flat <code>block-&lt;slug&gt;.html</code>); its fields fill <code>{{{{key}}}}</code> tokens (<code>{{{{key:raw}}}}</code> renders a value unescaped, for sanitized rich text) and repeater fields loop with <code>{{{{#each key}}}}…{{{{/each}}}}</code>. Templates support <code>{{{{title}}}}</code>, <code>{{{{site_title}}}}</code>, <code>{{{{content}}}}</code>, <code>{{{{header}}}}</code>, <code>{{{{footer}}}}</code>, <code>{{{{stylesheet}}}}</code>, <code>{{{{language}}}}</code>, <code>{{{{slug}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{domain}}}}</code>, <code>{{{{robots}}}}</code>, <code>{{{{date}}}}</code> (the entry's creation date in the site's date format), and <code>{{{{field:key}}}}</code>. Render menus with <code>{{{{menu:slug}}}}</code>, loop sibling published entries with <code>{{{{#each entries}}}}…{{{{/each}}}}</code>, or a collection with <code>{{{{#each collection:slug}}}}…{{{{/each}}}}</code>. Add <code>sort:title</code>, <code>limit:3</code>, <code>skip:N</code>, or <code>where:key</code> inside the opening tag to sort, shorten, offset, or only list entries whose <code>key</code> field has a value (a checked checkbox counts; empty, <code>false</code>, and <code>0</code> do not). Use <code>where:!key</code> for the opposite — only entries where <code>key</code> is empty or unchecked. Add <code>hidden</code> to also list entries whose permalink is hidden (their public page stays unavailable). Show markup only when a field or value is truthy with <code>{{{{#if key}}}}…{{{{/if}}}}</code>, with an optional <code>{{{{else}}}}…{{{{/if}}}}</code> branch — for example a sponsored or external-URL card variant. Rich text fields render their saved HTML through <code>{{{{field:key}}}}</code>. Add <code>:text</code> — <code>{{{{field:key:text}}}}</code> — to strip markup and render only the text content, for description fields that contain stored HTML. Add <code>:hours</code> — <code>{{{{field:key:hours}}}}</code> — to render stored opening hours as a styled day/time list (<code>.field-hours</code>). Site values from the <a href="/ord-manage/customizer">Customizer</a> render with <code>{{{{site:key}}}}</code>, such as <code>{{{{site:logo}}}}</code>.</p>{used_by}</section></div>
 <aside class="card menu-overview-theme" aria-labelledby="theme-rename-heading"><span class="menu-overview-theme-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg></span><h2 id="theme-rename-heading">Rename theme</h2><p>Shown in the theme list. Saved as the “Theme Name” header in <code>style.css</code>.</p><form method="post" action="/ord-manage/themes/{slug_escaped}/rename">{hidden}<label for="theme-name">Name</label><input id="theme-name" name="name" value="{name}" maxlength="80" required><button class="site-action mt-4" type="submit">Rename theme</button></form></aside></div></section>"#
     );
     Ok(page(&state, &headers, &ctx, "Theme", &body, StatusCode::OK).await)
@@ -1668,6 +1704,48 @@ mod tests {
         );
         assert!(html.contains("<p>Hello world. Second &amp; more</p>"));
         assert!(html.contains("&lt;p&gt;&lt;span&gt;Hello"));
+    }
+
+    #[test]
+    fn field_hours_modifier_renders_day_rows_and_keeps_notes_and_osm_lines() {
+        let fields = Values::from([(
+            "openingstijden".into(),
+            "maandag: Gesloten\ndinsdag: 09:00–18:00\nvrijdag: 09:00–18:00 (Tijdens Nieuwjaarsdag afwijkend)\nMo-Fr 09:00-18:00; <b>bold</b>".into(),
+        )]);
+        let html = fill(
+            "{{field:openingstijden:hours}}",
+            &Values::new(),
+            &fields,
+            &Default::default(),
+            &[],
+            &Values::new(),
+            &Values::new(),
+            &Default::default(),
+            &Values::new(),
+        );
+        assert!(html.contains(r#"<dl class="field-hours">"#));
+        assert!(html.contains("<div><dt>maandag</dt><dd>Gesloten</dd></div>"));
+        assert!(html.contains("<div><dt>dinsdag</dt><dd>09:00–18:00</dd></div>"));
+        // A colon inside the hours never splits the row.
+        assert!(html.contains(
+            "<div><dt>vrijdag</dt><dd>09:00–18:00 (Tijdens Nieuwjaarsdag afwijkend)</dd></div>"
+        ));
+        // OSM-style rules and other lines render as full-width note rows.
+        assert!(html.contains(r#"field-hours-note"><dd>Mo-Fr 09:00-18:00</dd>"#));
+        assert!(html.contains("&lt;b&gt;bold&lt;/b&gt;"));
+        assert!(!html.contains("<b>"));
+        let empty = fill(
+            "x{{field:openingstijden:hours}}x",
+            &Values::new(),
+            &Values::new(),
+            &Default::default(),
+            &[],
+            &Values::new(),
+            &Values::new(),
+            &Default::default(),
+            &Values::new(),
+        );
+        assert_eq!(empty, "xx");
     }
 
     #[test]
