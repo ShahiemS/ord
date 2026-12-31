@@ -1514,6 +1514,10 @@ async fn public_entry(
                                 .unwrap_or_default(),
                             ),
                         ),
+                        (
+                            "is_current".into(),
+                            (slug == row.get::<&str, _>("slug")).to_string(),
+                        ),
                         ("date".into(), web::escape(&entry_date_for_row(entry, &row))),
                         ("now".into(), now_marker(row.get::<&str, _>("timezone"))),
                     ]),

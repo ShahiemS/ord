@@ -152,12 +152,24 @@
   if (bulk) {
     const form = bulk.closest('form');
     const all = bulk.querySelector('[data-media-select-all]');
-    const button = bulk.querySelector('[data-media-bulk-delete]');
+    const button = bulk.querySelector('[data-media-bulk-delete], [data-media-alt]');
     const count = bulk.querySelector('[data-media-bulk-count]');
+    if (button.hasAttribute('data-media-alt')) {
+      form.addEventListener('submit', () => {
+        button.disabled = true;
+        button.textContent = 'Generating alt text…';
+        form.setAttribute('aria-busy', 'true');
+      });
+      window.addEventListener('pageshow', () => {
+        button.textContent = 'Generate with Ord AI';
+        form.removeAttribute('aria-busy');
+        update();
+      });
+    }
     const boxes = () => [...form.querySelectorAll('[data-media-check]')];
     const update = () => {
       const checked = boxes().filter((box) => box.checked);
-      button.disabled = !checked.length;
+      button.disabled = !checked.length || form.hasAttribute('aria-busy');
       count.textContent = checked.length ? `${checked.length} selected` : '';
       all.checked = checked.length > 0 && checked.length === boxes().length;
     };

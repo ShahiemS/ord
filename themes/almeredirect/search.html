@@ -27,7 +27,7 @@
           <h3 class="card-title group-hover:text-teal">{{title}}</h3>
           {{#if stadsdeel}}<p class="mt-1 flex items-center gap-1.5 text-sm text-muted"><img src="/themes/almeredirect/assets/icons/Location01Icon.svg" class="icon size-4" alt=""> {{field:stadsdeel}}{{#if adres}} · {{field:adres}}{{/if}}</p>{{/if}}
           {{#if beschrijving}}<p class="ad-search-description mt-2 text-[15px] leading-relaxed text-body">{{field:beschrijving:text}}</p>{{/if}}
-          <div class="mt-3 flex flex-wrap items-center gap-2">{{#if categorie}}<span class="rounded-full bg-mint px-3 py-1 text-[13px] font-bold text-petrol">{{field:categorie}}</span>{{/if}}{{field:openingstijden:open}}</div>
+          <div class="mt-3 flex flex-wrap items-center gap-2">{{#if categorie}}<span class="rounded-full bg-mint px-3 py-1 text-[13px] font-bold text-petrol">{{field:categorie}}</span>{{/if}}<span class="ad-hours-status" data-hours="{{field:openingstijden:text}}">{{field:openingstijden:open}}</span></div>
         </div>
         <span class="btn-outline shrink-0">Bekijk bedrijf</span>
       </a>

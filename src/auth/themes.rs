@@ -851,7 +851,7 @@ fn open_now(value: &str, now: &str) -> String {
         else {
             return None;
         };
-        (hour < 24 && minute < 60).then_some(hour * 60 + minute)
+        (hour < 24 && minute < 60 || hour == 24 && minute == 0).then(|| hour * 60 + minute)
     };
     let ranges = |hours: &str| -> Vec<(u32, u32)> {
         hours
@@ -867,7 +867,8 @@ fn open_now(value: &str, now: &str) -> String {
             if end >= start {
                 t >= start && t < end
             } else {
-                t >= start || t < end
+                // After midnight only yesterday's shift can still be open.
+                t >= start
             }
         })
     };
@@ -880,9 +881,7 @@ fn open_now(value: &str, now: &str) -> String {
                 .into_iter()
                 .any(|(start, end)| start > end && minutes < end)
         });
-    let Some(today) = line(today_name) else {
-        return String::new();
-    };
+    let today = line(today_name).unwrap_or_default();
     let lower = today.to_lowercase();
     let closed_day = lower.contains("gesloten") || lower.contains("closed");
     let all_day =
@@ -897,7 +896,7 @@ fn open_now(value: &str, now: &str) -> String {
     } else {
         ("is-closed", "Gesloten")
     };
-    let detail = if closed_day {
+    let detail = if closed_day || yesterday_open {
         String::new()
     } else {
         format!(" · {}", web::escape(today))
@@ -1892,10 +1891,14 @@ mod tests {
             at("2|1200"),
             r#"<span class="open-now is-open">Nu geopend · 10:00–14:00, 17:00–22:00</span>"#
         );
+        assert!(at("4|90").contains("is-closed"));
+        assert!(open_now("vrijdag: 22:00–02:00", "5|60").contains("is-open"));
+        assert!(open_now("maandag: 09:00-24:00", "0|1439").contains("is-open"));
+        assert!(open_now("vrijdag: Gesloten (Nieuwjaarsdag)", "4|900").contains("is-closed"));
         // Saturday 01:30 is still inside Friday's overnight 22–02 range.
         assert_eq!(
             at("5|90"),
-            r#"<span class="open-now is-open">Nu geopend · 10:00–14:00</span>"#
+            r#"<span class="open-now is-open">Nu geopend</span>"#
         );
         // Saturday 15:00 is outside its own range → closed.
         assert_eq!(

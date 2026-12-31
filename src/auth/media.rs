@@ -1,3 +1,4 @@
+mod alt;
 use super::{AppState, User, web, workspaces};
 use axum::{
     Form, Json, Router,
@@ -87,6 +88,14 @@ pub(super) fn routes() -> Router<AppState> {
         .route(
             "/ord-manage/media/{id}/replace",
             post(replace_image).layer(DefaultBodyLimit::max(MAX_FILE + 16384)),
+        )
+        .route(
+            "/ord-manage/media/alt/preview",
+            post(alt::preview).layer(DefaultBodyLimit::max(16384)),
+        )
+        .route(
+            "/ord-manage/media/alt/save",
+            post(alt::save).layer(DefaultBodyLimit::max(160000)),
         )
         .route("/ord-manage/media/delete", post(bulk_delete))
         .route(
@@ -885,7 +894,7 @@ fn asset_card(asset: &Asset) -> String {
     } else {
         file_icon().into()
     };
-    let kind = if asset.image() && asset.alt.is_empty() {
+    let kind = if asset.image() && asset.alt.trim().is_empty() {
         "No alt text".into()
     } else {
         web::escape(&asset.mime)
@@ -955,13 +964,24 @@ async fn library(
         .bind(ctx.workspace_id).bind(ctx.user.id).fetch_one(&state.pool).await)?;
     let unused_total: i64 = database(sqlx::query_scalar(&crate::db::sql(&format!("SELECT COUNT(*) FROM media_assets m JOIN workspaces w ON w.id = m.workspace_id WHERE m.workspace_id = ? AND w.owner_id = ? AND {UNUSED}")))
         .bind(ctx.workspace_id).bind(ctx.user.id).fetch_one(&state.pool).await)?;
-    let shown = if unused { unused_total } else { total };
+    let missing = value(&query, "filter") == "missing-alt";
+    let missing_total: i64 = database(sqlx::query_scalar(&crate::db::sql(&format!("SELECT COUNT(*) FROM media_assets m JOIN workspaces w ON w.id = m.workspace_id WHERE m.workspace_id = ? AND w.owner_id = ? AND {}", alt::MISSING)))
+        .bind(ctx.workspace_id).bind(ctx.user.id).fetch_one(&state.pool).await)?;
+    let shown = if missing {
+        missing_total
+    } else if unused {
+        unused_total
+    } else {
+        total
+    };
     let pages = (shown as u64).div_ceil(PAGE_SIZE).max(1);
     let current = value(&query, "page")
         .parse::<u64>()
         .unwrap_or(1)
         .clamp(1, pages);
-    let only = if unused {
+    let only = if missing {
+        format!(" AND {}", alt::MISSING)
+    } else if unused {
         format!(" AND {UNUSED}")
     } else {
         String::new()
@@ -973,7 +993,9 @@ async fn library(
         .map(Asset::from_row)
         .map(|asset| asset_card(&asset))
         .collect::<String>();
-    let cards = if cards.is_empty() && unused {
+    let cards = if cards.is_empty() && missing {
+        r#"<section class="col-span-full rounded-xl border border-slate-200 bg-white px-6 py-12 text-center"><h2>No images are missing alt text.</h2></section>"#.to_owned()
+    } else if cards.is_empty() && unused {
         r#"<section class="col-span-full flex flex-col items-center rounded-xl border border-slate-200 bg-white px-6 py-12 text-center"><h2 class="mb-2 mt-5 text-2xl">Everything is in use.</h2><p class="text-slate-500">No unreferenced files found in this workspace.</p></section>"#.to_owned()
     } else if cards.is_empty() {
         format!(
@@ -983,7 +1005,13 @@ async fn library(
     } else {
         cards
     };
-    let filter = if unused { "filter=unused&" } else { "" };
+    let filter = if missing {
+        "filter=missing-alt&"
+    } else if unused {
+        "filter=unused&"
+    } else {
+        ""
+    };
     let mut pagination = String::new();
     if current > 1 {
         pagination.push_str(&format!(
@@ -1015,6 +1043,12 @@ async fn library(
         }
         None => String::new(),
     };
+    let notice = match value(&query, "saved_alt").parse::<u64>() {
+        Ok(0) if missing => "No changes saved.".to_owned(),
+        Ok(1) if missing => "Alt text saved for 1 image.".to_owned(),
+        Ok(n) if missing && n <= PAGE_SIZE => format!("Alt text saved for {n} images."),
+        _ => notice,
+    };
     let message = if notice.is_empty() {
         String::new()
     } else {
@@ -1029,7 +1063,7 @@ async fn library(
         upload
     };
     let hidden = hidden(&ctx);
-    let all_current = if unused {
+    let all_current = if unused || missing {
         ""
     } else {
         r#" aria-current="page""#
@@ -1039,14 +1073,38 @@ async fn library(
     } else {
         ""
     };
-    let heading = if unused { "Unused media" } else { "Your media" };
-    let unused_note = if unused {
+    let missing_current = if missing {
+        r#" aria-current="page""#
+    } else {
+        ""
+    };
+    let heading = if missing {
+        "Images without alt text"
+    } else if unused {
+        "Unused media"
+    } else {
+        "Your media"
+    };
+    let filter_note = if missing && shown > 0 {
+        r#"<p class="mb-5 text-sm text-slate-500">Select images to review alt text in your site language. Ord AI sends selected thumbnails to OpenAI. API charges may apply. Skip decorative images. <a href="/ord-manage/plugins/ord-ai/settings">Ord AI settings</a></p>"#
+    } else if unused {
         r#"<p class="mb-5 text-sm text-slate-500">These files are not referenced by any entry, site field, menu, plugin setting or business import. References inside theme files cannot be detected — check the list before deleting.</p>"#
     } else {
         ""
     };
+    let (endpoint, action) = if missing {
+        (
+            "/ord-manage/media/alt/preview",
+            r#"<button type="submit" class="ml-auto rounded-md bg-brand px-4 py-3 font-semibold text-white hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50" data-media-alt>Generate with Ord AI</button>"#,
+        )
+    } else {
+        (
+            "/ord-manage/media/delete",
+            r#"<button class="ml-auto inline-flex items-center gap-2 rounded-md border border-red-200 bg-white px-3 py-2 text-sm font-semibold text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50" type="submit" data-media-bulk-delete disabled><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg>Delete selected</button>"#,
+        )
+    };
     let body = format!(
-        r#"<section class="w-full"><header class="mb-6 flex flex-wrap items-start justify-between gap-4"><div><h1>Media library</h1><p class="text-slate-500">Your workspace's images, documents, and useful little extras.</p></div><a class="inline-flex shrink-0 items-center gap-2 rounded-md bg-brand px-4 py-3 font-semibold text-white hover:bg-brand-dark hover:text-white" href="/ord-manage/media?upload=1" data-open-media-upload aria-controls="media-upload-dialog" aria-haspopup="dialog"><svg class="size-5" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Upload media</a></header>{message}{upload}<nav class="forms-nav" aria-label="Media filters"><a href="/ord-manage/media"{all_current}>All files ({total})</a><a href="/ord-manage/media?filter=unused"{unused_current}>Unused files ({unused_total})</a></nav>{unused_note}<div class="mb-4 flex items-center justify-between gap-4"><h2 class="m-0 text-xl">{heading}</h2><span class="text-sm text-slate-500">{shown} files · Page {current} of {pages}</span></div><form method="post" action="/ord-manage/media/delete">{hidden}<div class="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3" data-media-bulk><label class="flex cursor-pointer items-center gap-2 text-sm font-semibold"><input class="size-4 accent-brand" type="checkbox" data-media-select-all>Select all</label><span class="text-sm text-slate-500" data-media-bulk-count></span><button class="ml-auto inline-flex items-center gap-2 rounded-md border border-red-200 bg-white px-3 py-2 text-sm font-semibold text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50" type="submit" data-media-bulk-delete disabled><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg>Delete selected</button></div><div class="grid grid-cols-1 gap-5 min-[500px]:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">{cards}</div></form><nav class="mt-6 flex gap-4" aria-label="Media pages">{pagination}</nav><script src="/assets/media.js" defer></script></section>"#
+        r#"<section class="w-full"><header class="mb-6 flex flex-wrap items-start justify-between gap-4"><div><h1>Media library</h1><p class="text-slate-500">Your workspace's images, documents, and useful little extras.</p></div><a class="inline-flex shrink-0 items-center gap-2 rounded-md bg-brand px-4 py-3 font-semibold text-white hover:bg-brand-dark hover:text-white" href="/ord-manage/media?upload=1" data-open-media-upload aria-controls="media-upload-dialog" aria-haspopup="dialog"><svg class="size-5" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Upload media</a></header>{message}{upload}<nav class="forms-nav" aria-label="Media filters"><a href="/ord-manage/media"{all_current}>All files ({total})</a><a href="/ord-manage/media?filter=unused"{unused_current}>Unused files ({unused_total})</a><a href="/ord-manage/media?filter=missing-alt"{missing_current}>Missing alt text ({missing_total})</a></nav>{filter_note}<div class="mb-4 flex items-center justify-between gap-4"><h2 class="m-0 text-xl">{heading}</h2><span class="text-sm text-slate-500">{shown} files · Page {current} of {pages}</span></div><form method="post" action="{endpoint}">{hidden}<div class="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3" data-media-bulk><label class="flex cursor-pointer items-center gap-2 text-sm font-semibold"><input class="size-4 accent-brand" type="checkbox" data-media-select-all>Select all</label><span class="text-sm text-slate-500" data-media-bulk-count></span>{action}</div><div class="grid grid-cols-1 gap-5 min-[500px]:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">{cards}</div></form><nav class="mt-6 flex gap-4" aria-label="Media pages">{pagination}</nav><script src="/assets/media.js?v=alt1" defer></script></section>"#
     );
     Ok(page(&state, &ctx, "Media", &body).await)
 }
@@ -1108,7 +1166,7 @@ fn detail_body(asset: &Asset, ctx: &Context, notice: &str) -> String {
 <label for="media-url-{id}">Media URL</label><input class="text-sm!" id="media-url-{id}" readonly value="{url}" data-media-url="{url}"><button class="mt-3 inline-flex items-center gap-2 rounded-md border border-slate-200 px-3 py-2 text-sm font-semibold text-brand hover:bg-brand/5" type="button" data-copy-media-url aria-controls="media-url-{id}"><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V3H3v13h5"/></svg>Copy URL</button><p class="mt-2 text-sm text-brand" data-copy-status role="status"></p><a class="mt-3 block text-sm" href="{url}" target="_blank" rel="noopener noreferrer">Open original file</a>
 <form method="post" action="/ord-manage/media/{id}" class="mt-5 border-t border-slate-200 pt-1">{hidden}<label for="media-filename">File name</label><input id="media-filename" name="filename" value="{name}" maxlength="180" required aria-describedby="filename-help"><p class="mt-2 text-xs leading-relaxed text-slate-500" id="filename-help">Keep the file type unchanged. Spaces are replaced in the URL, and previous URLs keep working.</p>
 <label for="media-alt">Alt text</label><input id="media-alt" name="alt_text" value="{alt}" maxlength="500" aria-describedby="alt-help"><p class="mt-2 text-xs leading-relaxed text-slate-500" id="alt-help">For images, describe what's shown for screen readers. Leave blank for a purely decorative image.</p><button class="mt-4 rounded-md bg-brand px-4 py-3 font-semibold text-white hover:bg-brand-dark" type="submit">Save</button></form>
-<a class="mt-6 block border-t border-slate-200 pt-4 text-sm font-semibold text-red-700 hover:text-red-800" href="/ord-manage/media/{id}/delete">Delete media</a></aside></div>{replace_dialog}<script src="/assets/media.js" defer></script></section>"#
+<a class="mt-6 block border-t border-slate-200 pt-4 text-sm font-semibold text-red-700 hover:text-red-800" href="/ord-manage/media/{id}/delete">Delete media</a></aside></div>{replace_dialog}<script src="/assets/media.js?v=alt1" defer></script></section>"#
     )
 }
 
@@ -1880,6 +1938,111 @@ mod tests {
             String::from_utf8_lossy(&body).contains(&format!("name=\"csrf\" value=\"{csrf}\""))
         );
         (user, site, format!("{session}; {csrf_cookie}"), csrf)
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a dedicated MySQL database in TEST_DATABASE_URL"]
+    async fn mysql_media_missing_alt_is_workspace_scoped_and_never_overwrites() {
+        let pool = MySqlPoolOptions::new()
+            .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+            .await
+            .unwrap();
+        super::super::initialize(&pool).await.unwrap();
+        let app = super::super::router(pool.clone(), true).await.unwrap();
+        let (_, site, cookies, csrf) = test_user(&app, &pool).await;
+        let (_, other, other_cookies, other_csrf) = test_user(&app, &pool).await;
+        let form = "application/x-www-form-urlencoded";
+        let upload = multipart_many(
+            &[("csrf", &csrf), ("workspace_id", &site.to_string())],
+            &[
+                ("store.png", &image_bytes(ImageFormat::Png)),
+                ("notes.txt", b"notes"),
+                ("tree.png", &image_bytes(ImageFormat::Png)),
+            ],
+        );
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                "/ord-manage/media/upload",
+                upload,
+                &cookies,
+                "multipart/form-data; boundary=ORDMediaTestBoundary"
+            )
+            .await
+            .0,
+            StatusCode::SEE_OTHER
+        );
+        let rows = sqlx::query(&crate::db::sql("SELECT id, SHA2(thumbnail, 256) AS digest FROM media_assets WHERE workspace_id = ? AND thumbnail IS NOT NULL ORDER BY id"))
+            .bind(site).fetch_all(&pool).await.unwrap();
+        let id = rows[0].get::<u64, _>("id");
+        let second = rows[1].get::<u64, _>("id");
+        let hash = rows[0].get::<&str, _>("digest");
+        sqlx::query(&crate::db::sql(
+            "UPDATE media_assets SET alt_text = 'Tree' WHERE id = ?",
+        ))
+        .bind(second)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let url = "/ord-manage/media?filter=missing-alt";
+        let (_, _, html) = request(&app, "GET", url, vec![], &cookies, "").await;
+        let html = String::from_utf8(html).unwrap();
+        assert!(html.contains("Missing alt text (1)") && html.contains("Generate with Ord AI"));
+        assert!(
+            html.contains("store.png") && !html.contains("notes.txt") && !html.contains("tree.png")
+        );
+        let preview = "/ord-manage/media/alt/preview";
+        let body = format!("csrf={csrf}&workspace_id={site}&media_{id}=1");
+        // Plugin inactive: the route must not call OpenAI.
+        assert_eq!(
+            request(&app, "POST", preview, body.into_bytes(), &cookies, form)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        let save = "/ord-manage/media/alt/save";
+        let alt = format!("alt_{id}=Winkel&version_{id}={hash}");
+        let hidden = format!("csrf={csrf}&workspace_id={site}");
+        for (fields, session, status) in [
+            (
+                format!("workspace_id={site}&{alt}"),
+                &cookies,
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                format!("csrf={other_csrf}&workspace_id={other}&{alt}"),
+                &other_cookies,
+                StatusCode::CONFLICT,
+            ),
+            (
+                format!("{hidden}&alt_{id}=New&version_{id}=changed"),
+                &cookies,
+                StatusCode::CONFLICT,
+            ),
+            (
+                format!("{hidden}&{alt}&alt_{second}=Changed&version_{second}={hash}"),
+                &cookies,
+                StatusCode::CONFLICT,
+            ),
+            (format!("{hidden}&{alt}"), &cookies, StatusCode::SEE_OTHER),
+            (format!("{hidden}&{alt}"), &cookies, StatusCode::CONFLICT),
+        ] {
+            assert_eq!(
+                request(&app, "POST", save, fields.into_bytes(), session, form)
+                    .await
+                    .0,
+                status
+            );
+        }
+        assert_eq!(stored_asset(&pool, id).await.alt, "Winkel");
+        assert_eq!(stored_asset(&pool, second).await.alt, "Tree");
+        let (_, _, html) = request(&app, "GET", url, vec![], &cookies, "").await;
+        assert!(
+            String::from_utf8(html)
+                .unwrap()
+                .contains("Missing alt text (0)")
+        );
     }
 
     #[tokio::test]

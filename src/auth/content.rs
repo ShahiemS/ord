@@ -7,7 +7,10 @@ use axum::{
     routing::{get, post},
 };
 use sqlx::{MySqlPool, Row};
-use std::collections::{BTreeSet, HashMap};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::LazyLock,
+};
 
 pub(super) const KINDS: &[(&str, &str)] = &[
     ("text", "Text"),
@@ -3348,10 +3351,19 @@ pub(super) fn valid_blocks(input: &str, defs: &[BlockDef]) -> bool {
     blocks.len() <= 64 && blocks.iter().all(|block| valid_block(block, defs))
 }
 
+fn clean_rich_text(input: &str) -> String {
+    static CLEANER: LazyLock<ammonia::Builder<'static>> = LazyLock::new(|| {
+        let mut builder = ammonia::Builder::default();
+        builder.add_tag_attribute_values("a", "target", ["_blank"]);
+        builder
+    });
+    CLEANER.clean(input).to_string()
+}
+
 fn stored_sub_scalar(kind: &str, value: &serde_json::Value) -> serde_json::Value {
     let input = value.as_str().unwrap_or_default();
     if kind == "rich_text" {
-        ammonia::clean(input).to_string().into()
+        clean_rich_text(input).into()
     } else {
         input.into()
     }
@@ -3416,7 +3428,7 @@ fn stored_blocks(input: &str, defs: &[BlockDef]) -> String {
                     out.insert("text".into(), text("text").into());
                 }
                 "text" => {
-                    out.insert("html".into(), ammonia::clean(&text("html")).into());
+                    out.insert("html".into(), clean_rich_text(&text("html")).into());
                 }
                 "image" => {
                     for key in ["url", "alt", "caption"] {
@@ -3477,7 +3489,7 @@ pub(super) fn field_stored_value(kind: &str, input: &str, defs: &[BlockDef]) -> 
     if kind == "boolean" {
         (input == "true").to_string()
     } else if kind == "rich_text" {
-        ammonia::clean(input).to_string()
+        clean_rich_text(input)
     } else if kind == "blocks" {
         stored_blocks(input, defs)
     } else {
@@ -4819,6 +4831,44 @@ mod tests {
         ] {
             assert!(!valid_blocks(invalid, &[]));
         }
+    }
+
+    #[test]
+    fn rich_text_preserves_blank_links_across_saves() {
+        let input = r#"<p target="_blank"><a href="/news" target="_blank" rel="opener" onclick="bad()">News</a><a href="/home">Home</a><a href="javascript:bad()" target="frame">Bad</a></p>"#;
+        let save = |html| {
+            validate_entry(&[field("rich_text")], &values(html), None).unwrap()["custom"].clone()
+        };
+        let saved = save(input);
+        assert!(saved.contains(r#"<a href="/news" target="_blank" rel="noopener noreferrer">"#));
+        assert_eq!(saved.matches("target=").count(), 1);
+        assert!(!saved.contains("onclick"));
+        assert!(!saved.contains("javascript:"));
+        assert_eq!(save(&saved), saved);
+    }
+
+    #[test]
+    fn rich_text_preserves_blank_links_in_blocks_and_repeaters() {
+        let mut blocks = field("blocks");
+        blocks.config = r#"{"blocks":[{"type":"cards","label":"Cards","fields":[
+            {"key":"body","label":"Body","kind":"rich_text"},
+            {"key":"items","label":"Items","kind":"repeater","fields":[
+                {"key":"body","label":"Body","kind":"rich_text"}
+            ]}
+        ]}]}"#
+            .into();
+        let link = r#"<a href="https://example.com" target="_blank">Go</a>"#;
+        let input = serde_json::json!([
+            {"type": "text", "html": link},
+            {"type": "cards", "body": link, "items": [{"body": link}]}
+        ]);
+        let saved = validate_entry(&[blocks], &values(&input.to_string()), None).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&saved["custom"]).unwrap();
+        let expected =
+            r#"<a href="https://example.com" target="_blank" rel="noopener noreferrer">Go</a>"#;
+        assert_eq!(parsed[0]["html"], expected);
+        assert_eq!(parsed[1]["body"], expected);
+        assert_eq!(parsed[1]["items"][0]["body"], expected);
     }
 
     #[test]

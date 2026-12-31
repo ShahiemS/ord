@@ -289,10 +289,6 @@
           .map((line) => `  <li>${line.replace(/<\/?(li|ul|ol)>/g, '').trim() || 'List item'}</li>`)
           .join('\n');
         source.setRangeText(`<${tag}>\n${items}\n</${tag}>`, start, end, 'select');
-      } else if (cmd === 'createLink') {
-        const url = window.prompt('Link URL (https://...)', 'https://');
-        if (!url || url === 'https://') return;
-        source.setRangeText(`<a href="${url}">${selected || url}</a>`, start, end, 'select');
       } else {
         const [open, close] = codeTags[cmd] || [];
         if (!open) return;
@@ -345,20 +341,124 @@
       expandToggle.title = expanded ? 'Collapse editor' : 'Expand editor';
       expandToggle.setAttribute('aria-label', expandToggle.title);
     });
+    const editLink = () => {
+      const code = editor.hidden;
+      const start = source.selectionStart;
+      const end = source.selectionEnd;
+      const selection = window.getSelection();
+      let range;
+      let current;
+      if (!code) {
+        editor.focus();
+        if (!selection.rangeCount || !editor.contains(selection.anchorNode)
+            || !editor.contains(selection.focusNode)) return;
+        range = selection.getRangeAt(0).cloneRange();
+        const node = range.commonAncestorContainer;
+        current = (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement).closest('a');
+      }
+      const needsLabel = code ? start === end : range.collapsed && !current;
+      const dialog = document.createElement('dialog');
+      dialog.className = 'content-link-dialog';
+      const title = current ? 'Edit link' : 'Insert link';
+      dialog.setAttribute('aria-label', title);
+      dialog.innerHTML = `
+        <form method="dialog">
+          <p class="content-link-dialog-title">${title}</p>
+          <label class="content-link-dialog-field"><span>URL</span>
+            <input name="url" type="text" inputmode="url" placeholder="https://" maxlength="2048" required autofocus>
+          </label>
+          ${needsLabel ? '<label class="content-link-dialog-field"><span>Link text (optional)</span><input name="label" type="text" placeholder="Use the URL"></label>' : ''}
+          <label class="content-link-dialog-field"><span>Open link in</span>
+            <select class="site-select" name="destination">
+              <option value="_self">Same tab</option>
+              <option value="_blank">New tab</option>
+            </select>
+          </label>
+          <div class="content-link-dialog-actions settings-form-actions">
+            <button type="button" class="secondary">Cancel</button>
+            <button type="submit" class="primary" value="apply">Apply link</button>
+          </div>
+        </form>`;
+      const form = dialog.querySelector('form');
+      const { url, destination, label } = form.elements;
+      if (current) {
+        url.value = current.getAttribute('href') || '';
+        destination.value = current.target === '_blank' ? '_blank' : '_self';
+      }
+      url.addEventListener('input', () => url.setCustomValidity(''));
+      form.addEventListener('submit', (event) => {
+        const href = url.value.trim();
+        let protocol;
+        try { protocol = new URL(href, document.baseURI).protocol; } catch {}
+        if (!href || !['http:', 'https:', 'mailto:', 'tel:'].includes(protocol)) {
+          event.preventDefault();
+          url.setCustomValidity('Enter a web address, relative path, email link or phone link.');
+          url.reportValidity();
+        }
+      });
+      form.querySelector('button[type="button"]').addEventListener('click', () => dialog.close());
+      dialog.addEventListener('close', () => {
+        dialog.remove();
+        if (!group.isConnected) return;
+        if (code) {
+          source.focus();
+          source.setSelectionRange(start, end);
+        } else {
+          editor.focus();
+          selection.removeAllRanges();
+          selection.addRange(range);
+        }
+        if (dialog.returnValue !== 'apply') return;
+        const href = url.value.trim();
+        const apply = (link) => {
+          link.setAttribute('href', href);
+          if (destination.value === '_blank') {
+            link.target = '_blank';
+            link.relList.add('noopener', 'noreferrer');
+          } else {
+            link.removeAttribute('target');
+          }
+        };
+        if (current) {
+          apply(current);
+        } else if (code || needsLabel) {
+          const link = document.createElement('a');
+          apply(link);
+          if (needsLabel) link.textContent = label.value.trim() || href;
+          if (code) {
+            // Escape the attributes but leave the selected source markup intact.
+            const html = needsLabel ? link.outerHTML
+              : link.outerHTML.replace('</a>', () => source.value.slice(start, end) + '</a>');
+            source.setRangeText(html, start, end, 'select');
+          } else {
+            document.execCommand('insertHTML', false, link.outerHTML);
+          }
+        } else {
+          // Native linking preserves inline formatting and selections across paragraphs.
+          document.execCommand('createLink', false, href);
+          editor.querySelectorAll('a').forEach((link) => {
+            if (selection.containsNode(link, true) && link.getAttribute('href') === href) apply(link);
+          });
+        }
+        sync();
+      }, { once: true });
+      document.body.append(dialog);
+      dialog.showModal();
+    };
     group.querySelectorAll('[data-rich-cmd]').forEach((button) => {
+      const cmd = button.dataset.richCmd;
+      if (cmd === 'createLink') {
+        button.addEventListener('mousedown', (event) => event.preventDefault());
+        button.addEventListener('click', editLink);
+        return;
+      }
       button.addEventListener('click', () => {
-        const cmd = button.dataset.richCmd;
         if (editor.hidden) {
           codeEdit(cmd);
           return;
         }
         editor.focus();
-        if (cmd === 'createLink') {
-          const url = window.prompt('Link URL (https://...)', 'https://');
-          if (url && url !== 'https://') {
-            document.execCommand('createLink', false, url);
-          }
-        } else if (/^h[1-5]$/.test(cmd)) {
+        if (/^h[1-5]$/.test(cmd)) {
           document.execCommand('formatBlock', false, cmd);
         } else {
           document.execCommand(cmd, false, null);

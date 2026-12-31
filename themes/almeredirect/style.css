@@ -198,3 +198,15 @@ fieldset.ord-form-field{border:0;padding:0}
 .open-now.is-open::before{background:#00916e}
 .open-now.is-closed{color:#8a4a08;background:#fff7e2;border:1px solid #f2e7c7}
 .open-now.is-closed::before{background:#d97706}
+
+.ad-toc[hidden]{display:none}
+.ad-toc ol{margin-top:1rem;list-style:decimal;padding-left:1.55rem;font-size:.925rem;font-weight:600;line-height:1.45;color:#123a3d}
+.ad-toc li{padding:.52rem 0 .52rem .3rem;overflow-wrap:anywhere}
+.ad-toc li+li{border-top:1px solid #e0e8e5}
+.ad-toc li::marker{font-weight:700;color:#007c70}
+.ad-toc a{display:block}
+.ad-toc a:hover,.ad-toc a:focus-visible{color:#007c70;text-decoration:underline;text-underline-offset:3px}
+.ad-toc .ad-subheading{margin-left:1rem;font-size:.875rem;font-weight:400}
+.ad-copy :is(h2,h3,h4)[id]{scroll-margin-top:4rem}
+.ad-hours-status{display:inline-flex;max-width:100%;font-size:13px;font-weight:600;color:#526b67}
+.open-now::before{flex-shrink:0}

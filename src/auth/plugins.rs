@@ -17,6 +17,7 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 #[path = "ai.rs"]
 mod ai;
+pub(super) use ai::suggest_alt_texts;
 #[path = "business_importer.rs"]
 mod business_importer;
 #[path = "forms.rs"]
