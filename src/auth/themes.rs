@@ -361,6 +361,7 @@ pub(super) struct CollectionFilter {
 pub(super) struct CollectionQuery {
     pub(super) slug: String,
     pub(super) alphabetical: bool,
+    pub(super) daily: bool,
     pub(super) limit: u8,
     pub(super) skip: u16,
     pub(super) filter: Option<CollectionFilter>,
@@ -379,6 +380,7 @@ impl CollectionQuery {
         let mut parts = name.strip_prefix("collection:")?.split_whitespace();
         let slug = parts.next()?;
         let mut alphabetical = false;
+        let mut daily = false;
         let mut limit = 50;
         let mut skip = 0;
         let mut filter = None;
@@ -401,7 +403,9 @@ impl CollectionQuery {
                 nonempty = true;
             } else if option == "hidden" && !hidden {
                 hidden = true;
-            } else if option == "sort:title" && !alphabetical {
+            } else if option == "sort:daily" && !daily && !alphabetical {
+                daily = true;
+            } else if option == "sort:title" && !alphabetical && !daily {
                 alphabetical = true;
             } else if let Some(value) = option.strip_prefix("limit:") {
                 let parsed = value.parse::<u8>().ok()?;
@@ -457,12 +461,15 @@ impl CollectionQuery {
                 });
             }
         }
-        if paginated && has_skip {
+        if (paginated && has_skip)
+            || (daily && (paginated || has_skip || !search_fields.is_empty()))
+        {
             return None;
         }
         Some(Self {
             slug: slug.into(),
             alphabetical,
+            daily,
             limit,
             skip,
             filter,
@@ -2687,7 +2694,23 @@ mod tests {
 
     #[test]
     fn collection_sorting_and_limits_are_optional_and_use_fixed_sql() {
+        let daily = CollectionQuery::parse("collection:companies sort:daily limit:3").unwrap();
+        assert!(daily.daily);
+        assert_eq!(daily.limit, 3);
+        for extra in [
+            "sort:title",
+            "sort:daily",
+            "skip:3",
+            "paginate",
+            "search:title",
+        ] {
+            assert!(
+                CollectionQuery::parse(&format!("collection:companies sort:daily {extra}"))
+                    .is_none()
+            );
+        }
         let recent = CollectionQuery::parse("collection:city").unwrap();
+        assert!(!recent.daily);
         let alphabetical = CollectionQuery::parse("collection:city sort:title").unwrap();
         let limited = CollectionQuery::parse("collection:city limit:3 sort:title").unwrap();
         let filtered =

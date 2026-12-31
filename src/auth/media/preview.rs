@@ -1,5 +1,5 @@
 use super::*;
-use image::{DynamicImage, ImageDecoder};
+use image::DynamicImage;
 use sha2::{Digest, Sha256};
 
 // Only these sizes are cacheable. The library uses its stored 360 x 240 PNG
@@ -128,11 +128,55 @@ fn encode(bytes: &[u8], width: u32) -> Option<Vec<u8>> {
     if let Some(orientation) = orientation {
         image.apply_orientation(orientation);
     }
+    encode_resized(&image, width, bytes.len(), format)
+}
+
+// Ord encodes AVIF without a native decoder. Generate the responsive variants
+// from the oriented source before replacing it, in the same transaction.
+pub(super) fn prepare_avif(image: &DynamicImage, len: usize) -> Vec<(u32, Option<Vec<u8>>)> {
+    WIDTHS
+        .into_iter()
+        .map(|width| {
+            let smaller = if image.width().max(image.height()) <= width {
+                None
+            } else {
+                encode_resized(image, width, len, ImageFormat::Avif)
+            };
+            (width, smaller)
+        })
+        .collect()
+}
+
+pub(super) async fn store(
+    tx: &mut Transaction<'_, MySql>,
+    id: u64,
+    previews: Vec<(u32, Option<Vec<u8>>)>,
+) -> Result<(), Response> {
+    for (width, data) in previews {
+        database(
+            sqlx::query(&crate::db::sql(
+                "INSERT INTO media_previews (media_id, width, data) VALUES (?, ?, ?)",
+            ))
+            .bind(id)
+            .bind(width)
+            .bind(data)
+            .execute(&mut **tx)
+            .await,
+        )?;
+    }
+    Ok(())
+}
+
+fn encode_resized(
+    image: &DynamicImage,
+    width: u32,
+    len: usize,
+    format: ImageFormat,
+) -> Option<Vec<u8>> {
     let height = if width == LIBRARY { 240 } else { width };
     let resized = image.width() > width || image.height() > height;
-    if resized {
-        image = image.thumbnail(width, height);
-    }
+    let small = resized.then(|| image.thumbnail(width, height));
+    let image = small.as_ref().unwrap_or(image);
     let mut output = Cursor::new(Vec::new());
     if image.color().has_alpha() && image.to_rgba8().pixels().any(|pixel| pixel[3] != 255) {
         image.write_to(&mut output, ImageFormat::WebP).ok()?;
@@ -149,14 +193,14 @@ fn encode(bytes: &[u8], width: u32) -> Option<Vec<u8>> {
             .ok()?;
     }
     let mut encoded = output.into_inner();
-    if resized && encoded.len() >= bytes.len() && format == ImageFormat::Png {
+    if resized && encoded.len() >= len && format == ImageFormat::Png {
         let mut png = Cursor::new(Vec::new());
         image.write_to(&mut png, ImageFormat::Png).ok()?;
         if png.get_ref().len() < encoded.len() {
             encoded = png.into_inner();
         }
     }
-    (encoded.len() < bytes.len() || resized && bytes.len() > 512 * 1024).then_some(encoded)
+    (encoded.len() < len || resized && len > 512 * 1024).then_some(encoded)
 }
 
 #[cfg(test)]

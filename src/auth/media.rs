@@ -1,4 +1,5 @@
 mod alt;
+mod avif;
 mod preview;
 use super::{AppState, User, web, workspaces};
 use axum::{
@@ -8,7 +9,7 @@ use axum::{
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
-use image::{ImageFormat, ImageReader, Limits};
+use image::{ImageDecoder, ImageFormat, ImageReader, Limits};
 use serde::Serialize;
 use sqlx::{MySql, MySqlPool, Row, Transaction, mysql::MySqlRow};
 use std::{
@@ -23,6 +24,7 @@ const MAX_BATCH: usize = 50 * 1024 * 1024;
 const MAX_ACCOUNT: u64 = 250 * 1024 * 1024;
 const PAGE_SIZE: u64 = 24;
 pub(super) const ACCEPT: &str = ".png,.jpg,.jpeg,.webp,.gif,.pdf,.txt,.csv,.zip,.docx,.xlsx,.pptx";
+const AVIF_OPTION: &str = r#"<label class="mt-5 flex cursor-pointer items-center gap-2 text-sm font-semibold"><input type="checkbox" class="size-4 accent-brand" name="avif" value="1">Convert to AVIF</label><p class="mt-2 text-xs text-slate-500">Stores still JPEG, PNG and WebP images as compressed AVIF files. Keep your originals for editing. Animations and other files stay unchanged.</p>"#;
 const METADATA: &str = "SELECT m.id, CAST(m.public_key AS CHAR CHARACTER SET utf8mb4) AS public_key, m.filename, m.original_name, m.mime_type, m.byte_size, m.width, m.height, m.alt_text FROM media_assets m JOIN workspaces w ON w.id = m.workspace_id";
 
 /// True for assets whose `/uploads/{key}/` URL prefix does not appear in any
@@ -97,6 +99,10 @@ pub(super) fn routes() -> Router<AppState> {
         .route(
             "/ord-manage/media/alt/save",
             post(alt::save).layer(DefaultBodyLimit::max(160000)),
+        )
+        .route(
+            "/ord-manage/media/{id}/avif",
+            post(avif::convert).layer(DefaultBodyLimit::max(16384)),
         )
         .route("/ord-manage/media/delete", post(bulk_delete))
         .route(
@@ -201,7 +207,25 @@ fn valid_alt(alt: &str) -> bool {
     alt.chars().count() <= 500 && !alt.chars().any(char::is_control)
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Processing {
+    Original,
+    Compress,
+    Avif,
+}
+
+impl Processing {
+    fn from_form(values: &Values) -> Self {
+        if value(values, "avif") == "1" {
+            Self::Avif
+        } else {
+            Self::Original
+        }
+    }
+}
+
 struct Prepared {
+    previews: Vec<(u32, Option<Vec<u8>>)>,
     filename: String,
     mime: &'static str,
     width: Option<u32>,
@@ -254,6 +278,7 @@ fn filename_matches_mime(name: &str, mime: &str) -> bool {
     match mime {
         "image/png" => extension == "png",
         "image/jpeg" => matches!(extension, "jpg" | "jpeg"),
+        "image/avif" => extension == "avif",
         "image/webp" => extension == "webp",
         "image/gif" => extension == "gif",
         "application/pdf" => extension == "pdf",
@@ -277,9 +302,13 @@ fn with_extension(name: &str, extension: &str) -> String {
     format!("{stem}.{extension}")
 }
 
-fn prepare_upload(name: &str, data: Vec<u8>, compress: bool) -> Result<Prepared, &'static str> {
+fn prepare_upload(
+    name: &str,
+    data: Vec<u8>,
+    processing: Processing,
+) -> Result<Prepared, &'static str> {
     let filename = normalized_filename(name)?;
-    if compress {
+    if processing == Processing::Compress {
         if let Some(prepared) = compress_image(&filename, &data, MAX_FILE)? {
             if data.len() > MAX_FILE || prepared.data.len() < data.len() {
                 return Ok(prepared);
@@ -296,6 +325,7 @@ fn prepare_upload(name: &str, data: Vec<u8>, compress: bool) -> Result<Prepared,
         .map(|(_, extension)| extension.to_owned())
         .unwrap_or_default();
     let mut prepared = Prepared {
+        previews: Vec::new(),
         filename,
         mime: "",
         width: None,
@@ -319,12 +349,29 @@ fn prepare_upload(name: &str, data: Vec<u8>, compress: bool) -> Result<Prepared,
         limits.max_image_width = Some(8192);
         limits.max_image_height = Some(8192);
         limits.max_alloc = Some(64 * 1024 * 1024);
-        reader.limits(limits);
-        let image = reader
-            .decode()
+        let convert =
+            processing == Processing::Avif && avif::is_static(&prepared.data, format, &limits)?;
+        reader.limits(limits.clone());
+        let mut decoder = reader
+            .into_decoder()
             .map_err(|_| "The image is invalid or too large to process.")?;
-        if u64::from(image.width()) * u64::from(image.height()) > 16_000_000 {
+        let (width, height) = decoder.dimensions();
+        if u64::from(width) * u64::from(height) > 16_000_000 {
             return Err("Images must be 16 megapixels or smaller.");
+        }
+        limits
+            .reserve(decoder.total_bytes())
+            .and_then(|_| decoder.set_limits(limits))
+            .map_err(|_| "The image is too large to process.")?;
+        let orientation = if convert {
+            decoder.orientation().ok()
+        } else {
+            None
+        };
+        let mut image = image::DynamicImage::from_decoder(decoder)
+            .map_err(|_| "The image is invalid or too large to process.")?;
+        if let Some(orientation) = orientation {
+            image.apply_orientation(orientation);
         }
         let mut thumbnail = Cursor::new(Vec::new());
         image
@@ -332,6 +379,12 @@ fn prepare_upload(name: &str, data: Vec<u8>, compress: bool) -> Result<Prepared,
             .write_to(&mut thumbnail, ImageFormat::Png)
             .map_err(|_| "Could not create an image thumbnail.")?;
         prepared.mime = mime;
+        if convert {
+            prepared.data = avif::encode(&image)?;
+            prepared.previews = preview::prepare_avif(&image, prepared.data.len());
+            prepared.mime = "image/avif";
+            prepared.filename = with_extension(&prepared.filename, "avif");
+        }
         prepared.width = Some(image.width());
         prepared.height = Some(image.height());
         prepared.thumbnail = Some(thumbnail.into_inner());
@@ -437,6 +490,7 @@ fn compress_image(
                 .write_to(&mut thumbnail, ImageFormat::Png)
                 .map_err(|_| "Could not create an image thumbnail.")?;
             return Ok(Some(Prepared {
+                previews: Vec::new(),
                 filename: with_extension(filename, "jpg"),
                 mime: "image/jpeg",
                 width: Some(width),
@@ -483,7 +537,7 @@ async fn read_upload_form(
         .map_err(|_| failure(StatusCode::BAD_REQUEST, "Invalid upload form."))?
     {
         let name = field.name().unwrap_or_default().to_owned();
-        if !["csrf", "workspace_id", "alt_text", "file"].contains(&name.as_str())
+        if !["csrf", "workspace_id", "alt_text", "file", "avif"].contains(&name.as_str())
             || (name != "file" && !seen.insert(name.clone()))
         {
             return Err(failure(
@@ -531,7 +585,7 @@ async fn read_upload_form(
 async fn process_upload(
     name: String,
     bytes: Vec<u8>,
-    compress: bool,
+    processing: Processing,
     htmx: bool,
 ) -> Result<Prepared, Response> {
     let fail = |status: StatusCode, message: &str| {
@@ -549,7 +603,7 @@ async fn process_upload(
     })?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        prepare_upload(&name, bytes, compress).map_err(|message| format!("{name}: {message}"))
+        prepare_upload(&name, bytes, processing).map_err(|message| format!("{name}: {message}"))
     })
     .await
     .map_err(|_| {
@@ -612,8 +666,18 @@ async fn upload(
     }
     let mut batch = Vec::with_capacity(files.len());
     for (original_name, bytes) in files {
-        let prepared =
-            process_upload(original_name.clone(), bytes, false, web::is_htmx(&headers)).await?;
+        let prepared = process_upload(
+            original_name.clone(),
+            bytes,
+            Processing::from_form(&values),
+            web::is_htmx(&headers),
+        )
+        .await?;
+        let original_name = if prepared.mime == "image/avif" {
+            with_extension(&original_name, "avif")
+        } else {
+            original_name
+        };
         batch.push((original_name, prepared));
     }
     let mut uploaded = Vec::with_capacity(batch.len());
@@ -658,6 +722,7 @@ async fn upload(
         if result.rows_affected() == 0 {
             return Err(failure(StatusCode::NOT_FOUND, "Workspace not found."));
         }
+        preview::store(&mut tx, result.last_insert_id(), prepared.previews).await?;
         uploaded.push(asset);
     }
     database(tx.commit().await)?;
@@ -722,7 +787,17 @@ pub(super) async fn store_fetched_image(
     };
     let stem = clean_stem(name.rsplit_once('.').map_or(name, |(stem, _)| stem));
     let stem: String = stem.chars().take(179 - extension.len()).collect();
-    let prepared = process_upload(format!("{stem}.{extension}"), data, compress, htmx).await?;
+    let prepared = process_upload(
+        format!("{stem}.{extension}"),
+        data,
+        if compress {
+            Processing::Compress
+        } else {
+            Processing::Original
+        },
+        htmx,
+    )
+    .await?;
     let mut tx = database(pool.begin().await)?;
     database(
         sqlx::query(&crate::db::sql(
@@ -880,6 +955,7 @@ fn upload_form(ctx: &Context) -> String {
 <p class="mt-3 text-sm text-slate-500" id="media-upload-help">PNG, JPEG, WebP, GIF, PDF, TXT, CSV, ZIP, and Office documents. Up to 10 MB per file and 50 MB per upload; images up to 16 megapixels. 250 MB total storage per account.</p>
 <p class="mt-2 text-sm font-semibold text-brand" id="media-file-status" data-media-file-status role="status" aria-live="polite"></p>
 <div class="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3" data-media-preview hidden></div>
+{AVIF_OPTION}
 <label class="mb-2 mt-5 text-sm font-semibold" for="upload-alt">Alt text <span class="font-normal text-slate-500">(optional)</span></label><input id="upload-alt" name="alt_text" maxlength="500" placeholder="Describe the image for someone who cannot see it.">
 <p class="mt-2 text-xs text-slate-500">Used for all selected images. You can edit each file's alt text after uploading.</p>
 <div class="mt-5 flex flex-wrap items-center justify-between gap-4"><p class="max-w-2xl text-sm text-amber-800">Files are public to anyone with their media URL. Do not upload sensitive documents.</p><button class="inline-flex items-center gap-2 rounded-md bg-brand px-4 py-3 font-semibold text-white hover:bg-brand-dark" type="submit"><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5"/></svg><span data-upload-label>Upload files</span></button></div></form></dialog>"#
@@ -904,8 +980,13 @@ fn asset_card(asset: &Asset) -> String {
         web::escape(&asset.mime)
     };
     let size = size_label(asset.size);
+    let avif_id = if avif::supported(&asset.mime) {
+        format!(r#" data-avif-id="{id}""#)
+    } else {
+        String::new()
+    };
     format!(
-        r#"<article class="relative overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm"><label class="absolute left-3 top-3 z-10 grid size-7 cursor-pointer place-items-center rounded-md border border-slate-300 bg-white/95 has-checked:border-brand has-checked:bg-brand" title="Select {name}"><input class="peer sr-only" type="checkbox" name="media_{id}" value="1" data-media-check aria-label="Select {name}"><svg class="size-4 text-transparent peer-checked:text-white" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg></label><a class="flex h-44 items-center justify-center bg-slate-50" href="/ord-manage/media/{id}" aria-label="Edit media: {name}">{preview}</a><div class="p-4"><a class="block truncate font-semibold text-[var(--ink)] hover:text-brand" href="/ord-manage/media/{id}" title="{name}">{name}</a><p class="mt-1 truncate text-xs text-slate-500">{size} · {kind}</p><div class="mt-4 flex items-center justify-between gap-3 text-sm"><a class="font-semibold" href="/ord-manage/media/{id}">Details &amp; URL</a><a class="text-red-700 hover:text-red-800" href="/ord-manage/media/{id}/delete">Delete</a></div></div></article>"#
+        r#"<article class="relative overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm"><label class="absolute left-3 top-3 z-10 grid size-7 cursor-pointer place-items-center rounded-md border border-slate-300 bg-white/95 has-checked:border-brand has-checked:bg-brand" title="Select {name}"><input class="peer sr-only" type="checkbox" name="media_{id}" value="1" data-media-check{avif_id} aria-label="Select {name}"><svg class="size-4 text-transparent peer-checked:text-white" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg></label><a class="flex h-44 items-center justify-center bg-slate-50" href="/ord-manage/media/{id}" aria-label="Edit media: {name}">{preview}</a><div class="p-4"><a class="block truncate font-semibold text-[var(--ink)] hover:text-brand" href="/ord-manage/media/{id}" title="{name}">{name}</a><p class="mt-1 truncate text-xs text-slate-500">{size} · {kind}</p><div class="mt-4 flex items-center justify-between gap-3 text-sm"><a class="font-semibold" href="/ord-manage/media/{id}">Details &amp; URL</a><a class="text-red-700 hover:text-red-800" href="/ord-manage/media/{id}/delete">Delete</a></div></div></article>"#
     )
 }
 
@@ -1053,8 +1134,35 @@ async fn library(
         Ok(n) if missing && n <= PAGE_SIZE => format!("Alt text saved for {n} images."),
         _ => notice,
     };
+    let mut warning = false;
+    let notice = match (
+        value(&query, "converted").parse::<u64>(),
+        value(&query, "skipped").parse::<u64>(),
+        value(&query, "failed").parse::<u64>(),
+    ) {
+        (Ok(done), Ok(skipped), Ok(failed))
+            if done <= PAGE_SIZE && skipped <= PAGE_SIZE && failed <= PAGE_SIZE =>
+        {
+            warning = failed > 0;
+            let mut message = format!("Converted to AVIF: {done}.");
+            if skipped > 0 {
+                message.push_str(&format!(
+                    " Skipped animations or unsupported files: {skipped}."
+                ));
+            }
+            if warning {
+                message.push_str(&format!(" Could not confirm conversion for {failed} file(s). Check the selection before retrying."));
+            }
+            message
+        }
+        _ => notice,
+    };
     let message = if notice.is_empty() {
         String::new()
+    } else if warning {
+        format!(
+            r#"<p class="mb-5 rounded-md bg-slate-50 p-4 text-amber-800" role="alert">{notice}</p>"#
+        )
     } else {
         format!(
             r#"<p class="mb-5 rounded-md bg-emerald-50 p-4 text-emerald-800" role="status">{notice}</p>"#
@@ -1104,11 +1212,11 @@ async fn library(
     } else {
         (
             "/ord-manage/media/delete",
-            r#"<button class="ml-auto inline-flex items-center gap-2 rounded-md border border-red-200 bg-white px-3 py-2 text-sm font-semibold text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50" type="submit" data-media-bulk-delete disabled><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg>Delete selected</button>"#,
+            r#"<button type="button" class="ml-auto rounded-md border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-brand disabled:cursor-not-allowed disabled:opacity-50" data-media-avif disabled>Convert to AVIF</button><button class="inline-flex items-center gap-2 rounded-md border border-red-200 bg-white px-3 py-2 text-sm font-semibold text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50" type="submit" data-media-bulk-delete disabled><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg>Delete selected</button>"#,
         )
     };
     let body = format!(
-        r#"<section class="w-full"><header class="mb-6 flex flex-wrap items-start justify-between gap-4"><div><h1>Media library</h1><p class="text-slate-500">Your workspace's images, documents, and useful little extras.</p></div><a class="inline-flex shrink-0 items-center gap-2 rounded-md bg-brand px-4 py-3 font-semibold text-white hover:bg-brand-dark hover:text-white" href="/ord-manage/media?upload=1" data-open-media-upload aria-controls="media-upload-dialog" aria-haspopup="dialog"><svg class="size-5" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Upload media</a></header>{message}{upload}<nav class="forms-nav" aria-label="Media filters"><a href="/ord-manage/media"{all_current}>All files ({total})</a><a href="/ord-manage/media?filter=unused"{unused_current}>Unused files ({unused_total})</a><a href="/ord-manage/media?filter=missing-alt"{missing_current}>Missing alt text ({missing_total})</a></nav>{filter_note}<div class="mb-4 flex items-center justify-between gap-4"><h2 class="m-0 text-xl">{heading}</h2><span class="text-sm text-slate-500">{shown} files · Page {current} of {pages}</span></div><form method="post" action="{endpoint}">{hidden}<div class="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3" data-media-bulk><label class="flex cursor-pointer items-center gap-2 text-sm font-semibold"><input class="size-4 accent-brand" type="checkbox" data-media-select-all>Select all</label><span class="text-sm text-slate-500" data-media-bulk-count></span>{action}</div><div class="grid grid-cols-1 gap-5 min-[500px]:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">{cards}</div></form><nav class="mt-6 flex gap-4" aria-label="Media pages">{pagination}</nav><script src="/assets/media.js?v=alt1" defer></script></section>"#
+        r#"<section class="w-full"><header class="mb-6 flex flex-wrap items-start justify-between gap-4"><div><h1>Media library</h1><p class="text-slate-500">Your workspace's images, documents, and useful little extras.</p></div><a class="inline-flex shrink-0 items-center gap-2 rounded-md bg-brand px-4 py-3 font-semibold text-white hover:bg-brand-dark hover:text-white" href="/ord-manage/media?upload=1" data-open-media-upload aria-controls="media-upload-dialog" aria-haspopup="dialog"><svg class="size-5" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Upload media</a></header>{message}{upload}<nav class="forms-nav" aria-label="Media filters"><a href="/ord-manage/media"{all_current}>All files ({total})</a><a href="/ord-manage/media?filter=unused"{unused_current}>Unused files ({unused_total})</a><a href="/ord-manage/media?filter=missing-alt"{missing_current}>Missing alt text ({missing_total})</a></nav>{filter_note}<div class="mb-4 flex items-center justify-between gap-4"><h2 class="m-0 text-xl">{heading}</h2><span class="text-sm text-slate-500">{shown} files · Page {current} of {pages}</span></div><form method="post" action="{endpoint}">{hidden}<div class="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3" data-media-bulk><label class="flex cursor-pointer items-center gap-2 text-sm font-semibold"><input class="size-4 accent-brand" type="checkbox" data-media-select-all>Select all</label><span class="text-sm text-slate-500" data-media-bulk-count role="status"></span>{action}</div><div class="grid grid-cols-1 gap-5 min-[500px]:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">{cards}</div></form><nav class="mt-6 flex gap-4" aria-label="Media pages">{pagination}</nav><script src="/assets/media.js?v=avif1" defer></script></section>"#
     );
     Ok(page(&state, &ctx, "Media", &body).await)
 }
@@ -1128,6 +1236,7 @@ fn replacement_form(asset: &Asset, ctx: &Context) -> String {
 <p class="mt-3 text-sm text-slate-500" id="replacement-help">PNG, JPEG, WebP, or GIF. Up to 10 MB and 16 megapixels. The current image is only replaced after a successful upload.</p>
 <p class="mt-2 text-sm font-semibold text-brand" id="replacement-status" data-media-file-status role="status" aria-live="polite"></p>
 <div class="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3" data-media-preview hidden></div>
+{AVIF_OPTION}
 <button class="mt-5 rounded-md bg-brand px-4 py-3 font-semibold text-white hover:bg-brand-dark" type="submit"><span data-upload-label>Replace image</span></button></form></dialog>"#
     )
 }
@@ -1173,7 +1282,7 @@ fn detail_body(asset: &Asset, ctx: &Context, notice: &str) -> String {
 <label for="media-url-{id}">Media URL</label><input class="text-sm!" id="media-url-{id}" readonly value="{url}" data-media-url="{url}"><button class="mt-3 inline-flex items-center gap-2 rounded-md border border-slate-200 px-3 py-2 text-sm font-semibold text-brand hover:bg-brand/5" type="button" data-copy-media-url aria-controls="media-url-{id}"><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V3H3v13h5"/></svg>Copy URL</button><p class="mt-2 text-sm text-brand" data-copy-status role="status"></p><a class="mt-3 block text-sm" href="{url}" target="_blank" rel="noopener noreferrer">Open original file</a>
 <form method="post" action="/ord-manage/media/{id}" class="mt-5 border-t border-slate-200 pt-1">{hidden}<label for="media-filename">File name</label><input id="media-filename" name="filename" value="{name}" maxlength="180" required aria-describedby="filename-help"><p class="mt-2 text-xs leading-relaxed text-slate-500" id="filename-help">Keep the file type unchanged. Spaces are replaced in the URL, and previous URLs keep working.</p>
 <label for="media-alt">Alt text</label><input id="media-alt" name="alt_text" value="{alt}" maxlength="500" aria-describedby="alt-help"><p class="mt-2 text-xs leading-relaxed text-slate-500" id="alt-help">For images, describe what's shown for screen readers. Leave blank for a purely decorative image.</p><button class="mt-4 rounded-md bg-brand px-4 py-3 font-semibold text-white hover:bg-brand-dark" type="submit">Save</button></form>
-<a class="mt-6 block border-t border-slate-200 pt-4 text-sm font-semibold text-red-700 hover:text-red-800" href="/ord-manage/media/{id}/delete">Delete media</a></aside></div>{replace_dialog}<script src="/assets/media.js?v=alt1" defer></script></section>"#
+<a class="mt-6 block border-t border-slate-200 pt-4 text-sm font-semibold text-red-700 hover:text-red-800" href="/ord-manage/media/{id}/delete">Delete media</a></aside></div>{replace_dialog}<script src="/assets/media.js?v=avif1" defer></script></section>"#
     )
 }
 
@@ -1278,7 +1387,7 @@ async fn replace_image(
     verify(&state, &headers, &ctx, &values)?;
     if values
         .keys()
-        .any(|key| !["csrf", "workspace_id"].contains(&key.as_str()))
+        .any(|key| !["csrf", "workspace_id", "avif"].contains(&key.as_str()))
     {
         return Err(failure(
             StatusCode::BAD_REQUEST,
@@ -1291,15 +1400,61 @@ async fn replace_image(
             "Choose an image to replace this file.",
         )
     })?;
-    let prepared = process_upload(name, bytes, false, web::is_htmx(&headers)).await?;
+    let prepared = process_upload(
+        name,
+        bytes,
+        Processing::from_form(&values),
+        web::is_htmx(&headers),
+    )
+    .await?;
     if !prepared.mime.starts_with("image/") {
         return Err(failure(
             StatusCode::BAD_REQUEST,
             "Choose a PNG, JPEG, WebP, or GIF image.",
         ));
     }
+    let updated = save_replacement(&state, &ctx, id, prepared, None).await?;
+    if accepts_json(&headers) {
+        return Ok((
+            StatusCode::OK,
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(serde_json::json!({ "asset": asset_payload(&updated) })),
+        )
+            .into_response());
+    }
+    Ok(web::redirect(
+        &headers,
+        &format!("/ord-manage/media/{id}?replaced=1"),
+    ))
+}
+
+async fn save_replacement(
+    state: &AppState,
+    ctx: &Context,
+    id: u64,
+    prepared: Prepared,
+    source_digest: Option<String>,
+) -> Result<Asset, Response> {
     let mut tx = database(state.pool.begin().await)?;
-    let asset = lock_asset(&mut tx, &ctx, id).await?;
+    let asset = lock_asset(&mut tx, ctx, id).await?;
+    if let Some(digest) = source_digest {
+        // Encoding happens outside the transaction. Don't overwrite a newer replacement.
+        let current: bool = database(
+            sqlx::query_scalar(&crate::db::sql(
+                "SELECT SHA2(data, 256) = ? FROM media_assets WHERE id = ? FOR UPDATE",
+            ))
+            .bind(digest)
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await,
+        )?;
+        if !current {
+            return Err(failure(
+                StatusCode::CONFLICT,
+                "The image changed. Refresh and try again.",
+            ));
+        }
+    }
     let used: u64 = database(sqlx::query_scalar(&crate::db::sql("SELECT CAST(COALESCE(SUM(m.byte_size + COALESCE(OCTET_LENGTH(m.thumbnail), 0)), 0) AS UNSIGNED) FROM media_assets m JOIN workspaces w ON w.id = m.workspace_id WHERE w.owner_id = ? AND m.id <> ?"))
         .bind(ctx.user.id).bind(id).fetch_one(&mut *tx).await)?;
     let added = prepared.data.len() as u64
@@ -1353,19 +1508,9 @@ async fn replace_image(
         .execute(&mut *tx)
         .await,
     )?;
+    preview::store(&mut tx, id, prepared.previews).await?;
     database(tx.commit().await)?;
-    if accepts_json(&headers) {
-        return Ok((
-            StatusCode::OK,
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(serde_json::json!({ "asset": asset_payload(&updated) })),
-        )
-            .into_response());
-    }
-    Ok(web::redirect(
-        &headers,
-        &format!("/ord-manage/media/{id}?replaced=1"),
-    ))
+    Ok(updated)
 }
 
 async fn confirm_delete(
@@ -1534,6 +1679,7 @@ fn thumbnail_response(bytes: Vec<u8>, headers: &HeaderMap) -> Response {
         let mime = match image::guess_format(&bytes) {
             Ok(ImageFormat::Jpeg) => "image/jpeg",
             Ok(ImageFormat::WebP) => "image/webp",
+            Ok(ImageFormat::Avif) => "image/avif",
             Ok(ImageFormat::Gif) => "image/gif",
             _ => "image/png",
         };
@@ -1671,7 +1817,7 @@ mod tests {
             ("photo.gif", ImageFormat::Gif, "image/gif"),
         ] {
             let bytes = image_bytes(format);
-            let media = prepare_upload(name, bytes.clone(), false).unwrap();
+            let media = prepare_upload(name, bytes.clone(), Processing::Original).unwrap();
             assert_eq!(media.mime, mime);
             assert_eq!(media.data, bytes);
             assert_eq!((media.width, media.height), (Some(4), Some(3)));
@@ -1679,17 +1825,39 @@ mod tests {
             assert!(thumb.width() <= 360 && thumb.height() <= 240);
         }
         assert_eq!(
-            prepare_upload("Summer photo.png", image_bytes(ImageFormat::Png), false)
-                .unwrap()
-                .filename,
+            prepare_upload(
+                "Summer photo.png",
+                image_bytes(ImageFormat::Png),
+                Processing::Original
+            )
+            .unwrap()
+            .filename,
             "Summer-photo.png"
         );
-        assert!(prepare_upload("notes.txt", b"Hello\nworld\t!".to_vec(), false).is_ok());
-        assert!(prepare_upload("data.csv", b"name,value\nfirst,42".to_vec(), false).is_ok());
+        assert!(
+            prepare_upload(
+                "notes.txt",
+                b"Hello\nworld\t!".to_vec(),
+                Processing::Original
+            )
+            .is_ok()
+        );
+        assert!(
+            prepare_upload(
+                "data.csv",
+                b"name,value\nfirst,42".to_vec(),
+                Processing::Original
+            )
+            .is_ok()
+        );
         assert_eq!(
-            prepare_upload("guide.pdf", b"%PDF-1.4\nexample".to_vec(), false)
-                .unwrap()
-                .mime,
+            prepare_upload(
+                "guide.pdf",
+                b"%PDF-1.4\nexample".to_vec(),
+                Processing::Original
+            )
+            .unwrap()
+            .mime,
             "application/pdf"
         );
         for (name, bytes) in [
@@ -1702,7 +1870,10 @@ mod tests {
             ("empty.txt", vec![]),
             ("large.txt", vec![b'a'; MAX_FILE + 1]),
         ] {
-            assert!(prepare_upload(name, bytes, false).is_err(), "{name}");
+            assert!(
+                prepare_upload(name, bytes, Processing::Original).is_err(),
+                "{name}"
+            );
         }
         assert!(valid_alt("A blue sky"));
         assert!(valid_alt(&"猫".repeat(500)));
@@ -1938,6 +2109,144 @@ mod tests {
             String::from_utf8_lossy(&body).contains(&format!("name=\"csrf\" value=\"{csrf}\""))
         );
         (user, site, format!("{session}; {csrf_cookie}"), csrf)
+    }
+
+    #[test]
+    fn avif_is_opt_in_and_skips_non_photos() {
+        for (name, format) in [
+            ("store.png", ImageFormat::Png),
+            ("store.jpg", ImageFormat::Jpeg),
+            ("store.webp", ImageFormat::WebP),
+        ] {
+            let bytes = colored_image(format, 32, 24);
+            let image = prepare_upload(name, bytes, Processing::Avif).unwrap();
+            assert_eq!(image.filename, "store.avif");
+            assert!(filename_matches_mime(&image.filename, image.mime));
+            assert_eq!(image::guess_format(&image.data).unwrap(), ImageFormat::Avif);
+            assert_eq!(
+                image::guess_format(image.thumbnail.as_ref().unwrap()).unwrap(),
+                ImageFormat::Png
+            );
+            assert_eq!(image.previews.len(), 4);
+        }
+        for (name, bytes) in [
+            ("animated.gif", image_bytes(ImageFormat::Gif)),
+            ("notes.txt", b"Keep me".to_vec()),
+        ] {
+            let item = prepare_upload(name, bytes.clone(), Processing::Avif).unwrap();
+            assert_eq!(item.filename, name);
+            assert_eq!(item.data, bytes);
+            assert!(item.previews.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a dedicated MySQL database in TEST_DATABASE_URL"]
+    async fn mysql_media_avif_converts_new_and_existing_with_aliases_and_previews() {
+        let pool = MySqlPoolOptions::new()
+            .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+            .await
+            .unwrap();
+        super::super::initialize(&pool).await.unwrap();
+        let app = super::super::router(pool.clone(), true).await.unwrap();
+        let (_, site, cookies, csrf) = test_user(&app, &pool).await;
+        let (_, other, other_cookies, other_csrf) = test_user(&app, &pool).await;
+        let form = "application/x-www-form-urlencoded";
+        let upload_type = "multipart/form-data; boundary=ORDMediaTestBoundary";
+        let photo = colored_image(ImageFormat::Jpeg, 48, 32);
+        for opt_in in [false, true] {
+            let site_str = site.to_string();
+            let mut fields = vec![
+                ("csrf", csrf.as_str()),
+                ("workspace_id", site_str.as_str()),
+                ("alt_text", "Winkel"),
+            ];
+            if opt_in {
+                fields.push(("avif", "1"));
+            }
+            let upload = multipart(&fields, "Winkel foto.jpg", &photo);
+            assert_eq!(
+                request(
+                    &app,
+                    "POST",
+                    "/ord-manage/media/upload",
+                    upload,
+                    &cookies,
+                    upload_type
+                )
+                .await
+                .0,
+                StatusCode::SEE_OTHER
+            );
+            let id: u64 = sqlx::query_scalar(&crate::db::sql(
+                "SELECT id FROM media_assets WHERE workspace_id = ? ORDER BY id DESC LIMIT 1",
+            ))
+            .bind(site)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let initial = stored_asset(&pool, id).await;
+            let path = format!("/ord-manage/media/{id}/avif");
+            let body = format!("csrf={csrf}&workspace_id={site}").into_bytes();
+            if !opt_in {
+                assert_eq!(initial.mime, "image/jpeg");
+                let (_, _, html) =
+                    request(&app, "GET", "/ord-manage/media", vec![], &cookies, "").await;
+                let html = String::from_utf8(html).unwrap();
+                assert!(html.contains(&format!(r#"data-avif-id="{id}""#)));
+                assert!(html.contains(r#"name="avif""#));
+                assert_eq!(
+                    request(
+                        &app,
+                        "POST",
+                        &path,
+                        format!("csrf={other_csrf}&workspace_id={other}").into_bytes(),
+                        &other_cookies,
+                        form
+                    )
+                    .await
+                    .0,
+                    StatusCode::NOT_FOUND
+                );
+                assert_eq!(
+                    request(&app, "POST", &path, vec![], &cookies, form).await.0,
+                    StatusCode::FORBIDDEN
+                );
+                let (status, _, json) =
+                    request(&app, "POST", &path, body.clone(), &cookies, form).await;
+                assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&json));
+                assert_eq!(json, br#"{"converted":true}"#);
+                let (status, headers, _) =
+                    request(&app, "GET", &initial.url(), vec![], "", "").await;
+                assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
+                assert_eq!(
+                    headers[header::LOCATION],
+                    stored_asset(&pool, id).await.url()
+                );
+            }
+            let asset = stored_asset(&pool, id).await;
+            assert_eq!(asset.name, "Winkel foto.avif");
+            assert_eq!(asset.alt, "Winkel");
+            assert_eq!(asset.mime, "image/avif");
+            let cached: i64 = sqlx::query_scalar(&crate::db::sql(
+                "SELECT COUNT(*) FROM media_previews WHERE media_id=?",
+            ))
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(cached, 4);
+            for path in [asset.url(), format!("/uploads/{}/preview/384", asset.key)] {
+                let (status, headers, bytes) = request(&app, "GET", &path, vec![], "", "").await;
+                assert_eq!(status, StatusCode::OK);
+                assert_eq!(headers[header::CONTENT_TYPE], "image/avif");
+                assert_eq!(image::guess_format(&bytes).unwrap(), ImageFormat::Avif);
+            }
+            assert_eq!(
+                request(&app, "POST", &path, body, &cookies, form).await.2,
+                br#"{"converted":false}"#
+            );
+        }
     }
 
     #[tokio::test]
@@ -2446,7 +2755,7 @@ mod tests {
             replacement
         );
         let jpeg = colored_image(ImageFormat::Jpeg, 12, 7);
-        let prepared = prepare_upload("new.jpg", jpeg.clone(), false).unwrap();
+        let prepared = prepare_upload("new.jpg", jpeg.clone(), Processing::Original).unwrap();
         let cost = prepared.data.len() as u64 + prepared.thumbnail.unwrap().len() as u64;
         sqlx::query(&crate::db::sql(
             "UPDATE media_assets SET byte_size = ? WHERE id = ?",

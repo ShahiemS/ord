@@ -2816,7 +2816,7 @@ pub(super) fn field_input(
                     key.len() == 64
                         && key.bytes().all(|c| c.is_ascii_hexdigit())
                         && filename.rsplit_once('.').is_some_and(|(_, extension)| {
-                            matches!(extension, "png" | "jpg" | "jpeg" | "webp" | "gif")
+                            matches!(extension, "png" | "jpg" | "jpeg" | "webp" | "gif" | "avif")
                         })
                 })
                 .map(|(key, _)| format!(r#"src="/uploads/{key}/thumbnail""#))

@@ -7,7 +7,7 @@
   }
 
   function thumbnailUrl(url) {
-    return validMediaUrl(url) && /\.(png|jpe?g|webp|gif)$/i.test(url)
+    return validMediaUrl(url) && /\.(png|jpe?g|webp|gif|avif)$/i.test(url)
       ? `/uploads/${url.split('/')[2]}/thumbnail` : '';
   }
 

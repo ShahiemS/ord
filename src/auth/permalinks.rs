@@ -278,6 +278,7 @@ async fn themed_not_found(
     )
     .await;
     let mut entries: Vec<super::themes::Entry> = Vec::new();
+    let day = local_day(site.get("timezone"), std::time::SystemTime::now());
     for collection in super::themes::not_found_collections(&theme) {
         let mut query = collection_query(
             &collection,
@@ -285,7 +286,7 @@ async fn themed_not_found(
             None,
             "",
             None,
-            CollectionSelect::Entries,
+            CollectionSelect::Entries { day },
         );
         query
             .push(" LIMIT ")
@@ -937,9 +938,16 @@ fn pagination_values(uri: &Uri, page: u32, total: u64, per_page: u8) -> HashMap<
     ])
 }
 
+fn local_day(timezone: &str, instant: std::time::SystemTime) -> i32 {
+    use chrono::Datelike;
+    let now: chrono::DateTime<chrono::Utc> = instant.into();
+    let tz = timezone.parse::<chrono_tz::Tz>().unwrap_or(chrono_tz::UTC);
+    now.with_timezone(&tz).num_days_from_ce()
+}
+
 enum CollectionSelect {
     Count,
-    Entries,
+    Entries { day: i32 },
     Suggestions,
 }
 
@@ -962,7 +970,7 @@ fn collection_query<'a>(
     let columns = match select {
         CollectionSelect::Count => "COUNT(*)",
         CollectionSelect::Suggestions => "e.title, e.slug, t.permalink_pattern, t.permalink_slash",
-        CollectionSelect::Entries => {
+        CollectionSelect::Entries { .. } => {
             "e.title, e.slug, CAST(e.data AS CHAR) AS data, DATE_FORMAT(e.created_at, '%Y-%m-%dT%H:%i:%sZ') AS created, t.permalink_pattern, t.permalink_slash"
         }
     };
@@ -1068,6 +1076,18 @@ fn collection_query<'a>(
     }
     // Both the full results and the suggestion list use this ranking.
     if matches!(select, CollectionSelect::Count) {
+        return query;
+    }
+    // Rotate a stable list of eligible IDs by one batch per local calendar
+    // day. Window functions run after filtering and before LIMIT, so the
+    // final batch wraps around without duplicates or a 50-entry cutoff.
+    if collection.daily
+        && let CollectionSelect::Entries { day } = select
+    {
+        query
+            .push(" ORDER BY MOD(ROW_NUMBER() OVER (ORDER BY e.id) - 1 + ")
+            .push_bind(i64::from(day) * i64::from(collection.limit))
+            .push(", COUNT(*) OVER ())");
         return query;
     }
     // Only the page's paginated results loop follows the ?sort= request param;
@@ -1336,6 +1356,7 @@ async fn public_entry(
                 Err(()) => return axum::http::StatusCode::BAD_REQUEST.into_response(),
             }
         };
+        let day = local_day(row.get("timezone"), std::time::SystemTime::now());
         for collection in collections {
             let skip = if collection.paginated {
                 let total = match collection_query(
@@ -1370,7 +1391,7 @@ async fn public_entry(
                 Some(current),
                 &search,
                 sort,
-                CollectionSelect::Entries,
+                CollectionSelect::Entries { day },
             );
             query
                 .push(" LIMIT ")
@@ -1760,6 +1781,17 @@ mod tests {
             pagination_values(&uri, 3, 31, 15)["pagination_next_url"],
             ""
         );
+    }
+
+    #[test]
+    fn daily_rotation_changes_at_local_midnight_even_on_a_short_day() {
+        let day = |iso: &str| {
+            let time = chrono::DateTime::parse_from_rfc3339(iso).unwrap();
+            local_day("Europe/Amsterdam", time.into())
+        };
+        let first = day("2026-03-28T23:00:00Z");
+        assert_eq!(first, day("2026-03-29T21:59:59Z"));
+        assert_eq!(first + 1, day("2026-03-29T22:00:00Z"));
     }
 
     #[tokio::test]

@@ -153,6 +153,7 @@
     const form = bulk.closest('form');
     const all = bulk.querySelector('[data-media-select-all]');
     const button = bulk.querySelector('[data-media-bulk-delete], [data-media-alt]');
+    const avif = bulk.querySelector('[data-media-avif]');
     const count = bulk.querySelector('[data-media-bulk-count]');
     if (button.hasAttribute('data-media-alt')) {
       form.addEventListener('submit', () => {
@@ -170,9 +171,45 @@
     const update = () => {
       const checked = boxes().filter((box) => box.checked);
       button.disabled = !checked.length || form.hasAttribute('aria-busy');
+      if (avif) avif.disabled = !checked.some((box) => box.dataset.avifId) || form.hasAttribute('aria-busy');
       count.textContent = checked.length ? `${checked.length} selected` : '';
       all.checked = checked.length > 0 && checked.length === boxes().length;
     };
+    avif?.addEventListener('click', async () => {
+      const selected = boxes().filter((box) => box.checked);
+      const ids = selected.map((box) => box.dataset.avifId).filter(Boolean);
+      if (!ids.length || !window.confirm('Replace selected still JPEG, PNG and WebP images with compressed AVIF files? Existing links and alt text will keep working. Animations and other files are skipped. This cannot be undone.')) return;
+      const body = new URLSearchParams({
+        csrf: form.elements.csrf.value,
+        workspace_id: form.elements.workspace_id.value,
+      });
+      form.setAttribute('aria-busy', 'true');
+      all.disabled = button.disabled = avif.disabled = true;
+      boxes().forEach((box) => { box.disabled = true; });
+      let converted = 0;
+      let failed = 0;
+      for (const [index, id] of ids.entries()) {
+        count.textContent = `Converting ${index + 1} of ${ids.length}…`;
+        try {
+          const response = await fetch(`/ord-manage/media/${id}/avif`, {
+            method: 'POST', body, headers: { Accept: 'application/json' }, redirect: 'error',
+          });
+          if (!response.ok) throw new Error('Conversion failed');
+          if ((await response.json()).converted) converted++;
+        } catch {
+          failed++;
+        }
+      }
+      const url = new URL('/ord-manage/media', location.origin);
+      const current = new URLSearchParams(location.search);
+      for (const key of ['page', 'filter']) {
+        if (current.has(key)) url.searchParams.set(key, current.get(key));
+      }
+      url.searchParams.set('converted', converted);
+      url.searchParams.set('failed', failed);
+      url.searchParams.set('skipped', selected.length - converted - failed);
+      location.replace(url);
+    });
     all.addEventListener('change', () => {
       boxes().forEach((box) => {
         box.checked = all.checked;
