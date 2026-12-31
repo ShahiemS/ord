@@ -647,6 +647,28 @@ async fn preview(
 /// time and decode cost are no longer worth it (photos stay ≤ 10 MB without it).
 const MAX_COMPRESS_FETCH: usize = 40 * 1024 * 1024;
 
+/// lh3.googleusercontent.com photo URLs carry a `=…` size suffix such as
+/// `=w4080-h3072-k-no`. Replace it with `=s3072` so Google itself serves a
+/// rendition with the longest edge ≤ 3072 px (~9 MP, a few MB as JPEG) —
+/// originals can exceed every client-side decode limit.
+fn scaled_photo(url: &url::Url) -> url::Url {
+    let mut scaled = url.clone();
+    let mut path = scaled.path().to_owned();
+    if let Some(pos) = path.rfind('=') {
+        path.truncate(pos);
+    }
+    path.push_str("=s3072");
+    scaled.set_path(&path);
+    scaled
+}
+
+async fn download(url: &url::Url, limit: usize) -> Result<Vec<u8>, Response> {
+    tokio::time::timeout(Duration::from_secs(20), fetch_photo(url, limit))
+        .await
+        .map_err(|_| failure(StatusCode::GATEWAY_TIMEOUT, "Foto niet bereikbaar."))?
+        .map_err(|reason| failure(StatusCode::BAD_GATEWAY, reason))
+}
+
 async fn fetch_photo(url: &url::Url, limit: usize) -> Result<Vec<u8>, &'static str> {
     let host = url.host_str().ok_or("Geen host.")?;
     let addresses = tokio::net::lookup_host((host, 443))
@@ -744,10 +766,14 @@ async fn save_photo(
     } else {
         crate::auth::media::MAX_FILE
     };
-    let bytes = tokio::time::timeout(Duration::from_secs(20), fetch_photo(&url, limit))
-        .await
-        .map_err(|_| failure(StatusCode::GATEWAY_TIMEOUT, "Foto niet bereikbaar."))?
-        .map_err(|reason| failure(StatusCode::BAD_GATEWAY, reason))?;
+    let bytes = if compress {
+        match download(&scaled_photo(&url), limit).await {
+            Ok(bytes) => bytes,
+            Err(_) => download(&url, limit).await?,
+        }
+    } else {
+        download(&url, limit).await?
+    };
     let (stored, url) = crate::auth::media::store_fetched_image(
         &state.pool,
         ctx.user.id,
@@ -915,6 +941,24 @@ mod tests {
         assert!(!html.contains("<script>"));
     }
 
+    #[test]
+    fn scaled_photo_replaces_the_size_suffix_and_keeps_the_base() {
+        let url = media_url(
+            "https://lh3.googleusercontent.com/p/AF1QipToken=w4080-h3072-k-no",
+            true,
+        )
+        .unwrap();
+        let scaled = scaled_photo(&url);
+        assert_eq!(
+            scaled.as_str(),
+            "https://lh3.googleusercontent.com/p/AF1QipToken=s3072"
+        );
+        let bare = media_url("https://lh6.googleusercontent.com/p/AF1QipToken", true).unwrap();
+        assert_eq!(
+            scaled_photo(&bare).as_str(),
+            "https://lh6.googleusercontent.com/p/AF1QipToken=s3072"
+        );
+    }
     #[test]
     fn photo_urls_only_accept_googleusercontent_hosts() {
         for good in [
