@@ -9,6 +9,9 @@ use std::{
     time::Duration,
 };
 
+#[path = "serpapi.rs"]
+mod serpapi;
+
 const ID: &str = "business-importer";
 const ROOT: &str = "/ord-manage/plugins/business-importer";
 const OVERPASS: &str = "https://overpass-api.de/api/interpreter";
@@ -105,7 +108,7 @@ const FIELDS: &[(&str, &str, &str)] = &[
     ("website_label", "Websitelabel", "websitelabel"),
     (
         "opening_hours",
-        "Openingstijden (OSM-notatie)",
+        "Openingstijden",
         "openingstijden|openinghours",
     ),
     ("latitude", "Latitude", "latitude|lat|breedtegraad"),
@@ -133,7 +136,18 @@ const FIELDS: &[(&str, &str, &str)] = &[
         "pluginordseoseodescription|metadescription|metabeschrijving|seodescription|pluginordseometadescription",
     ),
     ("sources", "Bron-URL's", "bronnen|sources|bronurls"),
+    ("rating", "Google-sterren", "googlerating|sterren|rating"),
+    (
+        "review_count",
+        "Aantal Google-reviews",
+        "googlereviewcount|reviewcount|aantalreviews",
+    ),
     ("osm_id", "OpenStreetMap-ID", "osmid|osm"),
+    (
+        "google_place_id",
+        "Google Place ID",
+        "googleplaceid|placeid",
+    ),
 ];
 static IMPORTING: LazyLock<Arc<tokio::sync::Semaphore>> =
     LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(1)));
@@ -156,6 +170,8 @@ struct Business {
 #[derive(Serialize, Deserialize)]
 struct Batch {
     #[serde(default)]
+    source: Source,
+    #[serde(default)]
     with_ai: bool,
     businesses: Vec<Business>,
     category: String,
@@ -165,6 +181,26 @@ struct Batch {
 }
 
 pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
+    sqlx::query(&crate::db::sql(
+        "CREATE TABLE IF NOT EXISTS workspace_places_credentials (
+            workspace_plugin_id BIGINT UNSIGNED NOT NULL PRIMARY KEY,
+            api_key VARCHAR(512) CHARACTER SET ascii NOT NULL,
+            enabled TINYINT(1) NOT NULL DEFAULT 0,
+            FOREIGN KEY (workspace_plugin_id) REFERENCES workspace_plugins(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB",
+    ))
+    .execute(pool)
+    .await?;
+    sqlx::query(&crate::db::sql(
+        "CREATE TABLE IF NOT EXISTS workspace_serpapi_credentials (
+            workspace_plugin_id BIGINT UNSIGNED NOT NULL PRIMARY KEY,
+            api_key VARCHAR(512) CHARACTER SET ascii NOT NULL,
+            enabled TINYINT(1) NOT NULL DEFAULT 0,
+            FOREIGN KEY (workspace_plugin_id) REFERENCES workspace_plugins(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB",
+    ))
+    .execute(pool)
+    .await?;
     sqlx::query(&crate::db::sql(
         "CREATE TABLE IF NOT EXISTS business_import_batches (
         id CHAR(64) CHARACTER SET ascii NOT NULL PRIMARY KEY,
@@ -568,17 +604,685 @@ fn parse_overpass(
         .collect())
 }
 
+const PLACES_URL: &str = "https://places.googleapis.com/v1/places:searchText";
+const PLACES_FIELDS: &str = "nextPageToken,places.id,places.displayName,places.businessStatus,places.addressComponents,places.nationalPhoneNumber,places.websiteUri,places.regularOpeningHours,places.googleMapsUri,places.attributions";
+const PLACES_PAGES: usize = 3;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Source {
+    #[default]
+    Osm,
+    Google,
+    #[serde(rename = "serpapi")]
+    SerpApi,
+}
+
+const PLACES_LOAD_ERROR: &str = "De instellingen van Google Places konden niet worden geladen.";
+
+// Workspace credentials must stay out of workspace_plugins.settings (available
+// to WASM). The FK ties their lifetime to this workspace's plugin registration.
+struct PlacesSettings {
+    api_key: String,
+    enabled: bool,
+}
+
+impl PlacesSettings {
+    fn server_key() -> String {
+        // Only inherit an already enabled server configuration. A workspace
+        // cannot opt itself into using an unapproved server-side billing key.
+        if std::env::var("ORD_GOOGLE_PLACES_IMPORT_LICENSED").as_deref() == Ok("true") {
+            std::env::var("GOOGLE_PLACES_API_KEY")
+                .unwrap_or_default()
+                .trim()
+                .to_owned()
+        } else {
+            String::new()
+        }
+    }
+
+    fn key(&self, server: &str) -> Result<reqwest::header::HeaderValue, &'static str> {
+        if !self.enabled {
+            return Err("Google Places staat uit voor deze werkruimte.");
+        }
+        let raw = if self.api_key.is_empty() {
+            server
+        } else {
+            &self.api_key
+        };
+        if raw.is_empty() || !valid_places_key(raw) {
+            return Err("Vul een geldige Google Places API-sleutel in bij de instellingen.");
+        }
+        let mut key = reqwest::header::HeaderValue::from_str(raw)
+            .map_err(|_| "Ongeldige Google Places API-sleutel.")?;
+        key.set_sensitive(true);
+        Ok(key)
+    }
+
+    fn update(&mut self, values: &Values, server: &str) -> Result<(), &'static str> {
+        let input = values.get("api_key").map_or("", String::as_str).trim();
+        if values.contains_key("remove_key") {
+            if !input.is_empty() {
+                return Err("Kies of je de sleutel wilt vervangen of verwijderen.");
+            }
+            self.api_key.clear();
+            self.enabled = false;
+            return Ok(());
+        }
+        if !input.is_empty() {
+            if !valid_places_key(input) {
+                return Err(
+                    "Controleer de API-sleutel. Gebruik alleen letters, cijfers, streepjes en underscores.",
+                );
+            }
+            self.api_key = input.into();
+        }
+        self.enabled = values.get("places_enabled").is_some_and(|v| v == "1");
+        if self.enabled {
+            self.key(server)?;
+        }
+        Ok(())
+    }
+}
+
+fn valid_places_key(raw: &str) -> bool {
+    (1..=512).contains(&raw.len())
+        && raw
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+}
+
+async fn places_settings(
+    pool: &MySqlPool,
+    workspace_id: u64,
+) -> Result<PlacesSettings, &'static str> {
+    let saved = sqlx::query_as::<_, (String, bool)>(&crate::db::sql(
+        "SELECT c.api_key, c.enabled FROM workspace_places_credentials c
+         JOIN workspace_plugins p ON p.id = c.workspace_plugin_id
+         WHERE p.workspace_id = ? AND p.plugin_id = ?",
+    ))
+    .bind(workspace_id)
+    .bind(ID)
+    .fetch_optional(pool)
+    .await
+    .map_err(|_| PLACES_LOAD_ERROR)?;
+    let (api_key, enabled) =
+        saved.unwrap_or_else(|| (String::new(), !PlacesSettings::server_key().is_empty()));
+    Ok(PlacesSettings { api_key, enabled })
+}
+
+async fn places_key(
+    pool: &MySqlPool,
+    workspace_id: u64,
+) -> Result<reqwest::header::HeaderValue, &'static str> {
+    places_settings(pool, workspace_id)
+        .await?
+        .key(&PlacesSettings::server_key())
+}
+
+pub(super) async fn settings_page(state: &AppState, ctx: &Context, query: &Values) -> PageResult {
+    render_settings(
+        state,
+        ctx,
+        query.get("saved").is_some_and(|v| v == "1"),
+        None,
+    )
+    .await
+}
+
+async fn render_settings(
+    state: &AppState,
+    ctx: &Context,
+    saved: bool,
+    test: Option<Result<(), &'static str>>,
+) -> PageResult {
+    let settings = places_settings(&state.pool, ctx.workspace_id)
+        .await
+        .map_err(|reason| failure(StatusCode::INTERNAL_SERVER_ERROR, reason))?;
+    let stored = !settings.api_key.is_empty();
+    let server = PlacesSettings::server_key();
+    let status = if settings.key(&server).is_ok() {
+        "Google Places staat aan"
+    } else {
+        "Google Places staat uit"
+    };
+    let hint = if stored {
+        "Er is een sleutel opgeslagen. Laat dit veld leeg om die te behouden."
+    } else if !server.is_empty() {
+        "Zonder eigen sleutel gebruikt deze werkruimte de ingestelde serversleutel."
+    } else {
+        "Voer een serversleutel voor Places API (New) in. Beperk de sleutel tot deze API en het IP-adres van de server."
+    };
+    let remove = if stored {
+        r#"<label class="ai-checkbox"><input type="checkbox" name="remove_key" value="1"> Opgeslagen sleutel verwijderen en Google Places uitschakelen</label>"#
+    } else {
+        ""
+    };
+    let checked = if settings.enabled { "checked" } else { "" };
+    let notice = if saved {
+        r#"<p class="message success" role="status">Instellingen opgeslagen.</p>"#
+    } else {
+        ""
+    };
+    let (back, label) = if states(&state.pool, ctx.workspace_id)
+        .await
+        .map_err(|_| failure(StatusCode::INTERNAL_SERVER_ERROR, PLACES_LOAD_ERROR))?
+        .get(ID)
+        .is_some_and(|(active, _)| *active)
+    {
+        (ROOT, "Naar Business Importer")
+    } else {
+        ("/ord-manage/plugins", "Naar plugins")
+    };
+    let test_notice = match test {
+        Some(Ok(()))=> r#"<p class="message success" role="status">Verbinding gelukt. Google accepteert de sleutel voor Places API (New). Je kunt nu een nieuwe import starten.</p>"#.to_string(),
+        Some(Err(reason))=>format!(r#"<p class="message error" role="alert">{}</p>"#,web::escape(reason)),
+        None=>String::new(),
+    };
+    let test_form = if back == ROOT && settings.key(&server).is_ok() {
+        format!(
+            r#"<form method="post" action="{ROOT}/test" class="import-actions">
+        <input type="hidden" name="csrf" value="{}"><input type="hidden" name="workspace_id" value="{}">
+        <button class="secondary" type="submit">Verbinding testen</button>
+        <span class="field-hint">Test de opgeslagen sleutel met één zoekopdracht naar alleen een plaats-ID. Er wordt niets geïmporteerd.</span></form>"#,
+            ctx.csrf, ctx.workspace_id
+        )
+    } else {
+        String::new()
+    };
+    let serpapi_card = serpapi::settings_card(&state.pool, ctx, back == ROOT).await?;
+    let body = format!(
+        r#"<section class="dashboard ai-workspace">
+        <div class="dashboard-heading"><div><p class="eyebrow">BUSINESS IMPORTER / INSTELLINGEN</p>
+        <h1>Gegevensbronnen</h1><p class="intro">Stel je sleutels in per werkruimte. OpenStreetMap blijft beschikbaar zonder sleutel.</p></div>
+        <a class="secondary" href="{back}">{label}</a></div>
+        {notice}{test_notice}{serpapi_card}<section class="card ai-compose" id="google"><h2>{status}</h2>{test_form}
+        <details class="import-details"><summary>Toegang controleren in Google Cloud</summary>
+        <p>Open het project van de sleutel. Controleer of Places API (New) en facturering actief zijn en de sleutel deze API toestaat. Ord zoekt vanaf de server. Gebruik bij een IP-beperking het uitgaande publieke IP-adres, ook bij lokaal gebruik.</p>{GOOGLE_HELP}</details>
+        <form method="post" action="{ROOT}/settings" class="ai-form">
+        <input type="hidden" name="csrf" value="{}"><input type="hidden" name="workspace_id" value="{}">
+        <div><label for="places-key">Google Places API-sleutel</label>
+        <input id="places-key" type="password" name="api_key" autocomplete="new-password" maxlength="512" placeholder="Nieuwe API-sleutel" aria-describedby="places-hint">
+        <p id="places-hint" class="field-hint">{hint} Ord bewaart de sleutel in de database. Beveilig ook je back-ups.</p></div>
+        <div><label class="ai-checkbox"><input type="checkbox" name="places_enabled" value="1" {checked}> Google Places beschikbaar maken als gegevensbron</label>
+        <p class="field-hint">Schakel dit alleen in als je overeenkomst opslag, publicatie en het gewenste AI-gebruik toestaat. Google kan kosten rekenen voor zoekopdrachten.</p></div>
+        {remove}<div class="ai-form-footer"><a href="/ord-manage/plugins/ord-ai/settings">OpenAI-sleutel en model</a>
+        <button class="site-action" type="submit">Instellingen opslaan</button></div></form></section></section>"#,
+        ctx.csrf, ctx.workspace_id
+    );
+    Ok(page(
+        state,
+        ctx,
+        Some(ID),
+        "Business Importer · Instellingen",
+        &body,
+    )
+    .await)
+}
+
+pub(super) async fn save_settings(
+    state: &AppState,
+    headers: &HeaderMap,
+    ctx: &Context,
+    values: &Values,
+) -> PageResult {
+    check_workspace(values, ctx)?;
+    let db_error = |_| {
+        failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "De instellingen konden niet worden opgeslagen.",
+        )
+    };
+    let mut tx = state.pool.begin().await.map_err(db_error)?;
+    // Saving credentials must not activate or deactivate the plugin.
+    sqlx::query(&crate::db::sql(
+        "INSERT INTO workspace_plugins (workspace_id, plugin_id, active) VALUES (?, ?, 0)
+         ON DUPLICATE KEY UPDATE plugin_id = VALUES(plugin_id)",
+    ))
+    .bind(ctx.workspace_id)
+    .bind(ID)
+    .execute(&mut *tx)
+    .await
+    .map_err(db_error)?;
+    let plugin_id = sqlx::query_scalar::<_, u64>(&crate::db::sql(
+        "SELECT id FROM workspace_plugins WHERE workspace_id = ? AND plugin_id = ? FOR UPDATE",
+    ))
+    .bind(ctx.workspace_id)
+    .bind(ID)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_error)?;
+    let serp = match values.get("provider").map(String::as_str) {
+        Some("serpapi") => true,
+        None | Some("google") => false,
+        _ => return Err(failure(StatusCode::BAD_REQUEST, "Onbekende gegevensbron.")),
+    };
+    let table = if serp {
+        "workspace_serpapi_credentials"
+    } else {
+        "workspace_places_credentials"
+    };
+    let existing = sqlx::query_scalar::<_, String>(&crate::db::sql(&format!(
+        "SELECT api_key FROM {table} WHERE workspace_plugin_id = ?"
+    )))
+    .bind(plugin_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_error)?
+    .unwrap_or_default();
+    let mut settings = PlacesSettings {
+        api_key: existing,
+        enabled: false,
+    };
+    if serp {
+        serpapi::update(&mut settings, values)
+    } else {
+        settings.update(values, &PlacesSettings::server_key())
+    }
+    .map_err(|reason| failure(StatusCode::BAD_REQUEST, reason))?;
+    sqlx::query(&crate::db::sql(&format!(
+        "INSERT INTO {table} (workspace_plugin_id, api_key, enabled) VALUES (?, ?, ?)
+         ON DUPLICATE KEY UPDATE api_key = VALUES(api_key), enabled = VALUES(enabled)"
+    )))
+    .bind(plugin_id)
+    .bind(&settings.api_key)
+    .bind(settings.enabled)
+    .execute(&mut *tx)
+    .await
+    .map_err(db_error)?;
+    tx.commit().await.map_err(db_error)?;
+    Ok(web::redirect(headers, &format!("{ROOT}/settings?saved=1")))
+}
+
+fn source_options(google: bool, serp: bool) -> String {
+    let serp_attr = if serp { "selected" } else { "disabled" };
+    let google_attr = if !google {
+        "disabled"
+    } else if serp {
+        ""
+    } else {
+        "selected"
+    };
+    let hint = if serp {
+        "SerpApi gebruikt maximaal drie zoekopdrachten per import. Foto’s en reviews haal je per bedrijf apart op."
+    } else {
+        "Voor SerpApi heb je een eigen sleutel nodig. OpenStreetMap werkt zonder sleutel."
+    };
+    let google_hint = if google {
+        " Google Places kan per import maximaal drie betaalde aanvragen doen."
+    } else {
+        ""
+    };
+    format!(
+        r#"<div><label for="import-source">Gegevensbron</label><select id="import-source" name="source"><option value="serpapi" {serp_attr}>SerpApi (Google Maps)</option><option value="google" {google_attr}>Google Places</option><option value="osm">OpenStreetMap (Overpass)</option></select><p class="field-hint">{hint}{google_hint} <a href="{ROOT}/settings#serpapi">SerpApi instellen</a> · <a href="{ROOT}/settings#google">Google Places instellen</a></p></div>"#
+    )
+}
+
+fn places_query(
+    category: &str,
+    district: &str,
+    area: &DistrictArea,
+) -> Result<Value, &'static str> {
+    district_range(district)?;
+    let kind = match category {
+        "bakkerijen" => "bakery",
+        "restaurants" => "restaurant",
+        "cafes" => "cafe",
+        "slagers" => "butcher_shop",
+        "supermarkten" => "supermarket",
+        "kappers" => "hair_salon",
+        "bloemisten" => "florist",
+        "fietsenwinkels" => "bicycle_store",
+        "apotheken" => "pharmacy",
+        "tandartsen" => "dentist",
+        "taxibedrijven" => "taxi_service",
+        _ => return Err("Kies een geldige categorie."),
+    };
+    let (_, label, _, _) = CATEGORIES
+        .iter()
+        .find(|c| c.0 == category)
+        .ok_or("Onbekende categorie.")?;
+    let [west, south, east, north] = area.bbox;
+    Ok(json!({
+        "textQuery":format!("{label} in {district}, Nederland"),
+        "includedType":kind,"strictTypeFiltering":true,
+        "languageCode":"nl","regionCode":"NL","pageSize":20,
+        "locationRestriction":{"rectangle":{
+            "low":{"latitude":south,"longitude":west},
+            "high":{"latitude":north,"longitude":east}
+        }}
+    }))
+}
+
+fn place_component<'a>(place: &'a Value, kind: &str) -> Option<&'a str> {
+    place["addressComponents"].as_array()?.iter().find(|part| {
+        part["types"]
+            .as_array()
+            .is_some_and(|types| types.iter().any(|t| t == kind))
+    })?["longText"]
+        .as_str()
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && v.len() <= 200)
+}
+
+fn maps_identity(id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = format!("{:x}", Sha256::digest(id.as_bytes()));
+    format!("gp/{}", &digest[..61])
+}
+
+fn parse_place(place: &Value, category: &str, district: &str) -> Option<Business> {
+    let (_, label, group, _) = CATEGORIES.iter().find(|c| c.0 == category)?;
+    let id = place["id"].as_str()?.trim();
+    let name = place["displayName"]["text"].as_str()?.trim();
+    if id.is_empty()
+        || id.len() > 2048
+        || name.is_empty()
+        || name.chars().count() > 120
+        || place["businessStatus"] != "OPERATIONAL"
+    {
+        return None;
+    }
+    // Place IDs can exceed the existing 64-byte, case-insensitive SQL column.
+    // Keep the original in evidence and use a namespaced digest for uniqueness.
+    let mut business = Business {
+        source_id: maps_identity(id),
+        name: name.into(),
+        facts: BTreeMap::from([
+            ("google_place_id".into(), id.into()),
+            ("name".into(), name.into()),
+            ("city".into(), "Almere".into()),
+            ("district".into(), district.into()),
+            ("category".into(), (*group).into()),
+            ("subcategory".into(), (*label).into()),
+            ("street".into(), place_component(place, "route")?.into()),
+            (
+                "house_number".into(),
+                place_component(place, "street_number")?.into(),
+            ),
+            (
+                "postcode".into(),
+                dutch_postcode(place_component(place, "postal_code")?)?,
+            ),
+        ]),
+        ..Default::default()
+    };
+    if let Some(url) = place["googleMapsUri"].as_str().and_then(ai::source_url) {
+        business.sources.push(url.to_string());
+    }
+    for attribution in place["attributions"].as_array().into_iter().flatten() {
+        let provider = attribution["provider"].as_str().unwrap_or_default();
+        let uri = attribution["providerUri"].as_str().and_then(ai::source_url);
+        if !provider.is_empty() {
+            business.notes.push(format!("Google Maps · {provider}"));
+        }
+        if let Some(url) = uri {
+            business.sources.push(url.to_string());
+        }
+    }
+    if let Some(url) = place["websiteUri"]
+        .as_str()
+        .filter(|v| v.len() <= 2000)
+        .and_then(ai::source_url)
+    {
+        business.facts.insert("website".into(), url.to_string());
+    }
+    if let Some(phone) = place["nationalPhoneNumber"].as_str().filter(|s| {
+        (6..=30).contains(&s.len())
+            && s.chars()
+                .all(|c| c.is_ascii_digit() || "+()- .".contains(c))
+    }) {
+        business.facts.insert("phone".into(), phone.into());
+        business.facts.insert(
+            "phone_link".into(),
+            phone
+                .chars()
+                .filter(|c| c.is_ascii_digit() || *c == '+')
+                .collect(),
+        );
+    }
+    if let Some(days) = place["regularOpeningHours"]["weekdayDescriptions"].as_array() {
+        let hours = days
+            .iter()
+            .filter_map(Value::as_str)
+            .take(7)
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !hours.is_empty() && hours.len() <= 2000 {
+            business.facts.insert("opening_hours".into(), hours);
+        }
+    }
+    Some(business)
+}
+
+fn places_page(value: &Value) -> Result<(&[Value], Option<&str>), &'static str> {
+    let invalid = "Google Places gaf een ongeldig zoekresultaat.";
+    let obj = value
+        .as_object()
+        .filter(|o| !o.contains_key("error"))
+        .ok_or(invalid)?;
+    let places = match obj.get("places") {
+        Some(list) => list
+            .as_array()
+            .filter(|a| a.len() <= 20)
+            .ok_or(invalid)?
+            .as_slice(),
+        None if obj.is_empty() => &[],
+        None => return Err(invalid),
+    };
+    let token = match obj.get("nextPageToken") {
+        Some(token) => Some(token.as_str().ok_or(invalid)?).filter(|t| !t.is_empty()),
+        None => None,
+    };
+    Ok((places, token))
+}
+
+// Only the centroid of the exact BAG address is used for district filtering.
+// Never request or run polygon analysis on Google coordinates.
+fn in_pdok_district(business: &Business, area: &DistrictArea) -> bool {
+    let coord = |key| business.facts.get(key).and_then(|v| v.parse::<f64>().ok());
+    business.pdok_verified
+        && coord("longitude")
+            .zip(coord("latitude"))
+            .is_some_and(|(lon, lat)| area.contains(lon, lat))
+}
+
+const GOOGLE_HELP: &str = r#"<div class="import-actions"><a href="https://console.cloud.google.com/apis/library/places.googleapis.com" target="_blank" rel="noopener noreferrer">Places API (New)</a><a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener noreferrer">API-sleutels</a><a href="https://console.cloud.google.com/billing" target="_blank" rel="noopener noreferrer">Facturering</a></div>"#;
+
+// Never render or persist Google's raw message, request headers, or metadata.
+fn places_error(status: u16, body: &Value) -> &'static str {
+    let details = body["error"]["details"].as_array().into_iter().flatten();
+    for detail in details {
+        match detail["reason"].as_str().unwrap_or("") {
+            "API_KEY_INVALID" | "API_KEY_EXPIRED" | "API_KEY_NOT_FOUND" => {
+                return "Google Places herkent de API-sleutel niet. Sla een geldige sleutel op en test opnieuw.";
+            }
+            "SERVICE_DISABLED" | "API_DISABLED" => {
+                return "Google Places is niet geactiveerd. Schakel Places API (New) in voor het project van de sleutel.";
+            }
+            "BILLING_DISABLED" | "BILLING_NOT_ACTIVE" => {
+                return "Google Places meldt dat de facturering voor dit project niet actief is.";
+            }
+            "API_KEY_HTTP_REFERRER_BLOCKED" => {
+                return "Google Places weigert de websitebeperking. Gebruik voor Ord een serversleutel met het uitgaande publieke IP-adres van de server.";
+            }
+            "API_KEY_IP_ADDRESS_BLOCKED" => {
+                return "Google Places blokkeert het uitgaande IP-adres van de server. Controleer het toegestane publieke IP-adres bij de sleutel.";
+            }
+            "API_KEY_SERVICE_BLOCKED" => {
+                return "Google Places is uitgesloten door de API-beperkingen van de sleutel. Sta Places API (New) toe.";
+            }
+            "API_KEY_ANDROID_APP_BLOCKED" | "API_KEY_IOS_APP_BLOCKED" => {
+                return "Google Places weigert de mobiele app-sleutel. Gebruik een serversleutel voor Ord.";
+            }
+            _ => {}
+        }
+    }
+    match status {
+        400 => {
+            "Google Places (400) keurt de aanvraag af. Test de opgeslagen sleutel. Werkt de test, controleer dan de zoekcategorie en de aangevraagde velden."
+        }
+        401 => "Google Places (401) accepteert de sleutel niet. Controleer de opgeslagen sleutel.",
+        403 => {
+            "Google Places (403) weigert toegang. Controleer in hetzelfde project of Places API (New) en facturering actief zijn en de sleutel deze API vanaf de server mag gebruiken. Google noemt geen specifieke oorzaak."
+        }
+        429 => "Google Places (429) heeft de aanvraaglimiet bereikt. Controleer het quotum.",
+        _ => "Google Places is momenteel niet beschikbaar. Probeer het later opnieuw.",
+    }
+}
+
+async fn places_request(
+    client: &reqwest::Client,
+    key: &reqwest::header::HeaderValue,
+    fields: &'static str,
+    query: &Value,
+) -> Result<Value, &'static str> {
+    let response = client
+        .post(PLACES_URL)
+        .header("X-Goog-Api-Key", key.clone())
+        .header("X-Goog-FieldMask", fields)
+        .json(query)
+        .send()
+        .await
+        .map_err(|_| "Google Places kon niet worden bereikt.")?;
+    let status = response.status();
+    if !status.is_success() {
+        let body = read_bounded_json(response, 32_768)
+            .await
+            .unwrap_or_default();
+        return Err(places_error(status.as_u16(), &body));
+    }
+    bounded_json(response).await
+}
+
+async fn check_places(pool: &MySqlPool, workspace_id: u64) -> Result<(), &'static str> {
+    let key = places_key(pool, workspace_id).await?;
+    let client = reqwest::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(12))
+        .build()
+        .map_err(|_| "Google Places kon niet worden bereikt.")?;
+    let value=places_request(&client,&key,"places.id",&json!({"textQuery":"Bakkerijen in Almere Buiten, Nederland","languageCode":"nl","regionCode":"NL","pageSize":1})).await?;
+    places_page(&value)?;
+    Ok(())
+}
+
+async fn test_places(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(values): Form<Values>,
+) -> PageResult {
+    let ctx = context(&state, &headers).await?;
+    verify(&state, &headers, &ctx, &values)?;
+    check_workspace(&values, &ctx)?;
+    require_enabled(&state, &ctx).await?;
+    let result = check_places(&state.pool, ctx.workspace_id).await;
+    render_settings(&state, &ctx, false, Some(result)).await
+}
+
+async fn maps_candidates(
+    client: &reqwest::Client,
+    area: &DistrictArea,
+    batch: &mut Batch,
+    pool: &MySqlPool,
+    workspace_id: u64,
+    collection_id: u64,
+    count: usize,
+) -> Result<(), &'static str> {
+    let serp = batch.source == Source::SerpApi;
+    let serp_key = if serp {
+        Some(serpapi::key(pool, workspace_id).await?)
+    } else {
+        None
+    };
+    let google_key = if !serp {
+        Some(places_key(pool, workspace_id).await?)
+    } else {
+        None
+    };
+    let mut query = places_query(&batch.category, &batch.district, area)?;
+    let schema = content::ai_schema(pool, workspace_id, collection_id)
+        .await
+        .map_err(|_| "Doelcollectie niet meer beschikbaar.")?;
+    let mut seen = HashSet::new();
+    let mut total = 0;
+    for page in 1..=PLACES_PAGES {
+        let (mut candidates, more, returned) = if let Some(key) = &serp_key {
+            serpapi::search(client, key, batch, area, page).await?
+        } else {
+            let value = places_request(
+                client,
+                google_key.as_ref().ok_or(PLACES_LOAD_ERROR)?,
+                PLACES_FIELDS,
+                &query,
+            )
+            .await?;
+            let (places, token) = places_page(&value)?;
+            query["pageToken"] = json!(token);
+            (
+                places
+                    .iter()
+                    .filter_map(|place| parse_place(place, &batch.category, &batch.district))
+                    .collect(),
+                token.is_some(),
+                places.len(),
+            )
+        };
+        total += returned;
+        candidates.retain(|b| seen.insert(b.source_id.clone()));
+        // Keep Google's order while limiting concurrent PDOK requests.
+        for chunk in candidates.chunks_mut(3) {
+            let mut rows = chunk.iter_mut();
+            let check = async |row: Option<&mut Business>| {
+                if let Some(row) = row {
+                    enrich_pdok(client, row).await?;
+                }
+                Ok::<_, &'static str>(())
+            };
+            tokio::try_join!(check(rows.next()), check(rows.next()), check(rows.next()))?;
+            batch
+                .businesses
+                .extend(chunk.iter().filter(|b| in_pdok_district(b, area)).cloned());
+        }
+        mark_duplicates(
+            pool,
+            workspace_id,
+            collection_id,
+            &mut batch.businesses,
+            &schema,
+        )
+        .await?;
+        if batch.businesses.iter().filter(|b| !b.duplicate).count() >= count
+            || !more
+            || page == PLACES_PAGES
+        {
+            let source = if serp { "SerpApi" } else { "Google Places" };
+            batch.notes.push(format!("Google Maps via {source}: {total} resultaten op {page} zoekpagina’s. {} unieke locaties met een exact PDOK-adres in dit stadsdeel. Controleer de bedrijfsactiviteit en categorie.",batch.businesses.len()));
+            break;
+        }
+    }
+    Ok(())
+}
+
 async fn bounded_json(response: reqwest::Response) -> Result<Value, &'static str> {
     bounded_json_limit(response, 1_500_000).await
 }
 
 async fn bounded_json_limit(
-    mut response: reqwest::Response,
+    response: reqwest::Response,
     max_bytes: usize,
 ) -> Result<Value, &'static str> {
     if !response.status().is_success() {
         return Err("De externe databron is tijdelijk niet beschikbaar of beperkt verzoeken.");
     }
+    read_bounded_json(response, max_bytes).await
+}
+
+async fn read_bounded_json(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Value, &'static str> {
     let mut bytes = Vec::new();
     while let Some(chunk) = response
         .chunk()
@@ -631,13 +1335,33 @@ fn apply_pdok(business: &mut Business, value: &Value, source: &str) -> bool {
             business.facts.insert(key.into(), value.into());
         }
     }
+    if business.facts.contains_key("google_place_id")
+        || business.facts.contains_key("serpapi_data_id")
+    {
+        let Some((lon, lat)) = doc["centroide_ll"]
+            .as_str()
+            .and_then(|v| {
+                v.strip_prefix("POINT(")
+                    .or_else(|| v.strip_prefix("POINT ("))
+            })
+            .and_then(|v| v.strip_suffix(')'))
+            .and_then(|v| v.trim().split_once(' '))
+        else {
+            return false;
+        };
+        business.facts.insert("longitude".into(), lon.trim().into());
+        business.facts.insert("latitude".into(), lat.trim().into());
+    }
     business.pdok_verified = true;
     business.sources.push(source.into());
     business.notes.push("PDOK/BAG bevestigt het exacte straat-/huisnummeradres; dit bevestigt niet dat het bedrijf daar gevestigd of actief is.".into());
     true
 }
 
-async fn enrich_pdok(client: &reqwest::Client, business: &mut Business) {
+async fn enrich_pdok(
+    client: &reqwest::Client,
+    business: &mut Business,
+) -> Result<(), &'static str> {
     let street = business.facts.get("street").map_or("", String::as_str);
     let number = business
         .facts
@@ -648,7 +1372,7 @@ async fn enrich_pdok(client: &reqwest::Client, business: &mut Business) {
             "Geen compleet OSM-straat-/huisnummeradres: geen nabijgelegen PDOK-adres gegokt."
                 .into(),
         );
-        return;
+        return Ok(());
     }
     let mut url = url::Url::parse(PDOK).expect("PDOK endpoint");
     url.query_pairs_mut()
@@ -660,12 +1384,12 @@ async fn enrich_pdok(client: &reqwest::Client, business: &mut Business) {
         Ok(response) => bounded_json(response).await,
         Err(_) => Err("PDOK kon niet worden bereikt."),
     };
-    if !result
-        .as_ref()
-        .is_ok_and(|value| apply_pdok(business, value, url.as_str()))
-    {
-        business.notes.push("Geen unieke exacte PDOK-adresmatch of PDOK niet bereikbaar. OSM-adres blijft onbevestigd.".into());
+    if !apply_pdok(business, &result?, url.as_str()) {
+        business
+            .notes
+            .push("Geen unieke exacte PDOK-adresmatch. Adres blijft onbevestigd.".into());
     }
+    Ok(())
 }
 
 fn site_host(url: &url::Url) -> String {
@@ -1102,14 +1826,14 @@ async fn enrich_website_inner(business: &mut Business) -> Result<(), &'static st
     let raw = business
         .facts
         .get("website")
-        .ok_or("Geen bedrijfswebsite in OSM; geen domein gegokt.")?
+        .ok_or("Geen bedrijfswebsite in de bron; geen domein gegokt.")?
         .clone();
     let raw = if raw.starts_with("http://") || raw.starts_with("https://") {
         raw
     } else {
         format!("https://{raw}")
     };
-    let mut url = ai::source_url(&raw).ok_or("Ongeldige OSM-website.")?;
+    let mut url = ai::source_url(&raw).ok_or("Ongeldige bedrijfswebsite.")?;
     if [
         "facebook.com",
         "instagram.com",
@@ -1118,7 +1842,7 @@ async fn enrich_website_inner(business: &mut Business) -> Result<(), &'static st
     ]
     .contains(&site_host(&url).as_str())
     {
-        return Err("OSM verwijst naar een platform, niet naar een officiële bedrijfswebsite.");
+        return Err("De bron verwijst naar een platform, niet naar een officiële bedrijfswebsite.");
     }
     url.set_fragment(None);
     let mut robots_url = url.clone();
@@ -1166,7 +1890,7 @@ async fn enrich_website_inner(business: &mut Business) -> Result<(), &'static st
                 .collect(),
         );
     }
-    business.notes.push("Website volgens de OSM-verwijzing opgehaald. Alleen expliciete mailto-/tel-/sociallinks overgenomen; controleer zelf of dit het juiste bedrijf en de juiste vestiging is.".into());
+    business.notes.push("Bedrijfswebsite opgehaald. Bestaande gegevens zijn aangevuld met expliciete mailto-/tel-/sociallinks; controleer zelf of dit het juiste bedrijf en de juiste vestiging is.".into());
     Ok(())
 }
 
@@ -1452,7 +2176,10 @@ async fn mark_duplicates(
         business.duplicate = sources.contains(&business.source_id)
             || existing.iter().any(|other| same_business(business, other));
         if business.duplicate {
-            business.notes.push("Mogelijk duplicaat: OSM-ID, genormaliseerde naam of dezelfde website met hetzelfde adres. Niet selecteerbaar voor import.".into());
+            let note = "Mogelijk duplicaat: bron-ID, genormaliseerde naam of dezelfde website met hetzelfde adres. Niet selecteerbaar voor import.";
+            if !business.notes.iter().any(|n| n == note) {
+                business.notes.push(note.into());
+            }
         }
         existing.push(business.clone());
     }
@@ -1496,7 +2223,7 @@ async fn run_import(
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(35))
-        .user_agent("OrdBusinessImporter/1.0 (OpenStreetMap directory import)")
+        .user_agent("OrdBusinessImporter/1.2 (business directory import)")
         .build()
         .map_err(|_| "Databronclient niet beschikbaar.")?;
     let area = load_district_area(&client, &batch.district).await?;
@@ -1505,31 +2232,45 @@ async fn run_import(
         area.wijk_count
     ));
     store_batch(&state.pool, id, batch).await?;
-    let query = overpass_query(&batch.category, &batch.district, &area)?;
-    let response = client
-        .post(OVERPASS)
-        .form(&[("data", query)])
-        .send()
-        .await
-        .map_err(|_| "Overpass kon niet worden bereikt. Probeer later opnieuw.")?;
-    let mut osm = bounded_json(response).await?;
-    let outside = retain_district_elements(&mut osm, &area)?;
-    batch.businesses = parse_overpass(&osm, &batch.category, &batch.district, MAX_OSM_CANDIDATES)?;
+    if matches!(batch.source, Source::Google | Source::SerpApi) {
+        maps_candidates(
+            &client,
+            &area,
+            batch,
+            &state.pool,
+            workspace_id,
+            collection_id,
+            count,
+        )
+        .await?;
+    } else {
+        let query = overpass_query(&batch.category, &batch.district, &area)?;
+        let response = client
+            .post(OVERPASS)
+            .form(&[("data", query)])
+            .send()
+            .await
+            .map_err(|_| "Overpass kon niet worden bereikt. Probeer later opnieuw.")?;
+        let mut osm = bounded_json(response).await?;
+        let outside = retain_district_elements(&mut osm, &area)?;
+        batch.businesses =
+            parse_overpass(&osm, &batch.category, &batch.district, MAX_OSM_CANDIDATES)?;
+        batch.notes.push(format!("{} bedrijven in het gekozen gebied gevonden. Buiten het gebied of zonder locatie overgeslagen: {outside}.", batch.businesses.len()));
+        let schema = content::ai_schema(&state.pool, workspace_id, collection_id)
+            .await
+            .map_err(|_| "Doelcollectie niet meer beschikbaar.")?;
+        mark_duplicates(
+            &state.pool,
+            workspace_id,
+            collection_id,
+            &mut batch.businesses,
+            &schema,
+        )
+        .await?;
+    }
     for business in &mut batch.businesses {
         business.sources.push(area.source.clone());
     }
-    batch.notes.push(format!("{} bedrijven in het gekozen gebied gevonden. Buiten het gebied of zonder locatie overgeslagen: {outside}.", batch.businesses.len()));
-    let schema = content::ai_schema(&state.pool, workspace_id, collection_id)
-        .await
-        .map_err(|_| "Doelcollectie niet meer beschikbaar.")?;
-    mark_duplicates(
-        &state.pool,
-        workspace_id,
-        collection_id,
-        &mut batch.businesses,
-        &schema,
-    )
-    .await?;
     let duplicates = select_candidates(&mut batch.businesses, count);
     batch.notes.push(format!(
         "{} nieuwe bedrijven worden aangevuld. Mogelijke dubbelen overgeslagen: {duplicates}.",
@@ -1548,7 +2289,13 @@ async fn run_import(
         tasks.spawn(async move {
             let _permit = concurrency.acquire().await.expect("import semaphore");
             let mut business = business;
-            enrich_pdok(&client, &mut business).await;
+            if !business.pdok_verified
+                && let Err(reason) = enrich_pdok(&client, &mut business).await
+            {
+                business
+                    .notes
+                    .push(format!("{reason} Adres niet bevestigd."));
+            }
             enrich_website(&mut business).await;
             if let (Some(street), Some(number)) = (
                 business.facts.get("street"),
@@ -1620,12 +2367,16 @@ async fn index(State(state): State<AppState>, headers: HeaderMap) -> PageResult 
         .iter()
         .map(|district| format!("<option>{district}</option>"))
         .collect::<String>();
+    let sources = source_options(
+        places_key(&state.pool, ctx.workspace_id).await.is_ok(),
+        serpapi::key(&state.pool, ctx.workspace_id).await.is_ok(),
+    );
     let ai_notice = match importer_ai_key(&state.pool, ctx.workspace_id).await {
         Ok(_) => String::new(),
         Err(reason) => format!(r#"<p class="message">{}</p>"#, web::escape(reason)),
     };
     let body = format!(
-        r#"<section class="dashboard ai-workspace"><div class="dashboard-heading"><div><p class="eyebrow">BUSINESS IMPORTER / ALMERE</p><h1>Bedrijven toevoegen</h1><p class="intro">Zoek bedrijven in Almere, controleer de gegevens en sla ze op als concept.</p></div><a class="secondary" href="/ord-manage/plugins/ord-ai/settings">OpenAI-sleutel en model</a></div><section class="card"><h2>Nieuwe import</h2><form method="post" action="{ROOT}/start" class="ai-form"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="workspace_id" value="{}"><div><label for="import-collection">Doelcollectie</label><select id="import-collection" name="collection_id" required><option value="">Kies de bedrijfscollectie</option>{options}</select></div><div><label for="import-category">Categorie</label><select id="import-category" name="category">{categories}</select></div><div><label for="import-district">Stadsdeel</label><select id="import-district" name="district">{districts}</select></div><div><label for="import-count">Aantal bedrijven</label><select id="import-count" name="count"><option value="5">Maximaal 5</option><option value="10">Maximaal 10</option><option value="25">Maximaal 25</option><option value="50">Maximaal 50</option></select><p class="field-hint">Je krijgt alleen gevonden, nieuwe bedrijven. Een grotere import duurt langer.</p></div><label class="ai-checkbox"><input type="checkbox" name="with_ai" value="1"> Laat AI conceptteksten schrijven (OpenAI-kosten)</label>{ai_notice}<p class="field-hint">We vullen openbare gegevens en beschikbare logo’s aan. Controleer na het ophalen de bedrijfsbeschrijving en de veldkoppeling.</p><div class="message"><strong>Controleer de resultaten.</strong> Bronnen kunnen verouderd zijn. Controleer of het bedrijf nog bestaat en op dit adres zit. Wat we niet weten, blijft leeg.</div><button class="site-action" type="submit">Bedrijven ophalen</button></form><p class="field-hint">Bronnen: © OpenStreetMap-bijdragers (ODbL), CBS Wijken en Buurten 2025 via PDOK (CC BY 4.0), PDOK/BAG en openbare bedrijfswebsites. Bronvermeldingen blijven bij de import bewaard; publiceer passende bronvermelding wanneer je OSM-gegevens gebruikt.</p></section></section>"#,
+        r#"<section class="dashboard ai-workspace"><div class="dashboard-heading"><div><p class="eyebrow">BUSINESS IMPORTER / ALMERE</p><h1>Bedrijven toevoegen</h1><p class="intro">Zoek bedrijven in Almere, controleer de gegevens en sla ze op als concept.</p></div><a class="secondary" href="{ROOT}/settings">Instellingen</a></div><section class="card"><h2>Nieuwe import</h2><form method="post" action="{ROOT}/start" class="ai-form"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="workspace_id" value="{}"><div><label for="import-collection">Doelcollectie</label><select id="import-collection" name="collection_id" required><option value="">Kies de bedrijfscollectie</option>{options}</select></div>{sources}<div><label for="import-category">Categorie</label><select id="import-category" name="category">{categories}</select></div><div><label for="import-district">Stadsdeel</label><select id="import-district" name="district">{districts}</select></div><div><label for="import-count">Aantal bedrijven</label><select id="import-count" name="count"><option value="5">Maximaal 5</option><option value="10">Maximaal 10</option><option value="25">Maximaal 25</option><option value="50">Maximaal 50</option></select><p class="field-hint">Je krijgt alleen gevonden, nieuwe bedrijven. Een grotere import duurt langer.</p></div><label class="ai-checkbox"><input type="checkbox" name="with_ai" value="1"> Laat AI conceptteksten schrijven (OpenAI-kosten)</label><a href="/ord-manage/plugins/ord-ai/settings">OpenAI-sleutel en model</a>{ai_notice}<p class="field-hint">We vullen openbare gegevens en beschikbare logo’s aan. Controleer na het ophalen de bedrijfsbeschrijving en de veldkoppeling.</p><div class="message"><strong>Controleer de resultaten.</strong> Bronnen kunnen verouderd zijn. Controleer of het bedrijf nog bestaat en op dit adres zit. Wat we niet weten, blijft leeg.</div><button class="site-action" type="submit">Bedrijven ophalen</button></form><p class="field-hint">Afhankelijk van de gekozen bron gebruiken we Google Maps via SerpApi of Google Places, of © OpenStreetMap-bijdragers (ODbL), CBS Wijken en Buurten 2025 via PDOK (CC BY 4.0), PDOK/BAG en openbare bedrijfswebsites. Bewaar bij publicatie de vereiste bronvermeldingen. Gebruik gegevens van Google Maps alleen als je overeenkomst opslag in de gids, publicatie en eventueel AI-gebruik toestaat.</p></section></section>"#,
         ctx.csrf, ctx.workspace_id
     );
     Ok(page(&state, &ctx, Some(ID), "Business Importer", &body).await)
@@ -1645,6 +2396,27 @@ async fn start(
         .and_then(|value| value.parse::<u64>().ok())
         .ok_or_else(|| failure(StatusCode::BAD_REQUEST, "Kies een collectie."))?;
     content::ai_schema(&state.pool, ctx.workspace_id, collection_id).await?;
+    let source = match values.get("source").map(String::as_str) {
+        Some("serpapi") => {
+            serpapi::key(&state.pool, ctx.workspace_id)
+                .await
+                .map_err(|reason| failure(StatusCode::BAD_REQUEST, reason))?;
+            Source::SerpApi
+        }
+        Some("google") => {
+            places_key(&state.pool, ctx.workspace_id)
+                .await
+                .map_err(|reason| failure(StatusCode::BAD_REQUEST, reason))?;
+            Source::Google
+        }
+        None | Some("osm") => Source::Osm,
+        _ => {
+            return Err(failure(
+                StatusCode::BAD_REQUEST,
+                "Kies een geldige gegevensbron.",
+            ));
+        }
+    };
     let category = values.get("category").cloned().unwrap_or_default();
     let district = values.get("district").cloned().unwrap_or_default();
     district_range(&district).map_err(|error| failure(StatusCode::BAD_REQUEST, error))?;
@@ -1672,6 +2444,7 @@ async fn start(
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
     let mut batch = Batch {
+        source,
         with_ai: values.contains_key("with_ai"),
         businesses: Vec::new(),
         category,
@@ -1747,11 +2520,23 @@ async fn load_batch(
     ))
 }
 
-fn mapping_fields(schema: &Value, show_ai: bool) -> String {
+fn source_field(key: &str, source: Source) -> bool {
+    match key {
+        "rating" | "review_count" => source == Source::SerpApi,
+        "google_place_id" => source != Source::Osm,
+        "osm_id" => source == Source::Osm,
+        _ => true,
+    }
+}
+
+fn mapping_fields(schema: &Value, show_ai: bool, source: Source) -> String {
     let mut address = String::new();
     let mut visible = String::new();
     let mut details = String::new();
     for &(key, label, aliases) in FIELDS {
+        if !source_field(key, source) {
+            continue;
+        }
         let selected = auto_field(schema, key, aliases);
         let options = schema["fields"]
             .as_array()
@@ -1900,7 +2685,8 @@ fn mapped_entries(
         .is_some_and(|target| target == POSTCODE_IN_ADDRESS);
     for (key, _, _) in FIELDS {
         let target = values.get(&format!("map_{key}")).map_or("", String::as_str);
-        if target.is_empty() || (*key == "postcode" && combine) {
+        if !source_field(key, batch.source) || target.is_empty() || (*key == "postcode" && combine)
+        {
             continue;
         }
         let kind = schema["fields"].as_array().into_iter().flatten()
@@ -1970,6 +2756,20 @@ fn progress_panel(batch: &Batch, id: &str, notes: &str) -> String {
         _ => 3,
     };
     let pending = batch.state != "failed";
+    let problem = if !pending
+        && matches!(batch.source, Source::Google | Source::SerpApi)
+        && let Some(message) = batch
+            .notes
+            .last()
+            .filter(|n| n.starts_with("Google Places") || n.starts_with("SerpApi"))
+    {
+        format!(
+            r#"<div class="message error" role="alert"><p>{}</p><a class="secondary" href="{ROOT}/settings">Gegevensbron instellen en testen</a></div>"#,
+            web::escape(message)
+        )
+    } else {
+        String::new()
+    };
     let (title, hint) = match batch.state.as_str() {
         "fetching" => (
             "We zoeken bedrijven",
@@ -2013,7 +2813,7 @@ fn progress_panel(batch: &Batch, id: &str, notes: &str) -> String {
     })
     .collect::<String>();
     format!(
-        "<section class=\"card import-progress\" {}><div class=\"import-progress-head\"><span class=\"import-pulse {}\" aria-hidden=\"true\"></span><div><p class=\"eyebrow\">BUSINESS IMPORTER</p><h1>{title}</h1><p>{hint}</p></div></div><ol class=\"import-steps\">{steps}</ol><p class=\"field-hint\">{} Je controleert de resultaten voordat je iets opslaat.</p><details class=\"import-details\"><summary>Technische details</summary><ul>{notes}</ul></details><div class=\"import-actions\"><a class=\"secondary\" href=\"{ROOT}/batches/{id}\">Status vernieuwen</a><a href=\"{ROOT}\">Nieuwe import</a></div></section>",
+        "<section class=\"card import-progress\" {}><div class=\"import-progress-head\"><span class=\"import-pulse {}\" aria-hidden=\"true\"></span><div><p class=\"eyebrow\">BUSINESS IMPORTER</p><h1>{title}</h1><p>{hint}</p></div></div>{problem}<ol class=\"import-steps\">{steps}</ol><p class=\"field-hint\">{} Je controleert de resultaten voordat je iets opslaat.</p><details class=\"import-details\"><summary>Technische details</summary><ul>{notes}</ul></details><div class=\"import-actions\"><a class=\"secondary\" href=\"{ROOT}/batches/{id}\">Status vernieuwen</a><a href=\"{ROOT}\">Nieuwe import</a></div></section>",
         if pending {
             "data-business-import-pending aria-live=\"polite\""
         } else {
@@ -2051,6 +2851,11 @@ async fn preview(
         let body = progress_panel(&batch, &id, &notes);
         return Ok(page(&state, &ctx, Some(ID), "Business Importer", &body).await);
     }
+    if batch.source == Source::Google {
+        places_key(&state.pool, ctx.workspace_id)
+            .await
+            .map_err(|reason| failure(StatusCode::BAD_REQUEST, reason))?;
+    }
     let schema = content::ai_schema(&state.pool, ctx.workspace_id, collection_id).await?;
     mark_duplicates(
         &state.pool,
@@ -2083,10 +2888,27 @@ async fn preview(
     } else {
         "Vink één of meer categorieën aan voor alle geselecteerde bedrijven. Na publicatie verschijnt elk bedrijf op de gekozen categoriepagina’s. Je kunt de selectie later per bedrijf aanpassen."
     };
-    let fields = mapping_fields(&schema, batch.with_ai);
+    let fields = mapping_fields(&schema, batch.with_ai, batch.source);
     let summary = ai_summary(&batch, &schema);
+    let media_form = if batch.source == Source::SerpApi {
+        format!(
+            r#"<form id="serpapi-preview" method="post" target="_blank" rel="noopener noreferrer"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="workspace_id" value="{}"></form>"#,
+            ctx.csrf, ctx.workspace_id
+        )
+    } else {
+        String::new()
+    };
+    let credit = match batch.source {
+        Source::SerpApi => {
+            "Google Maps via SerpApi · CBS/PDOK (CC BY 4.0). Controleer de gebruiksrechten vóór publicatie."
+        }
+        Source::Google => {
+            "Google Maps · CBS/PDOK (CC BY 4.0). Controleer je licentie en de vereiste bronvermeldingen vóór publicatie."
+        }
+        Source::Osm => "© OpenStreetMap-bijdragers (ODbL), CBS/PDOK (CC BY 4.0).",
+    };
     let cards = batch.businesses.iter().enumerate().map(|(index, business)| {
-        let facts = FIELDS.iter().map(|(key, label, _)| {
+        let facts = FIELDS.iter().filter(|(key,_,_)| source_field(key,batch.source)).map(|(key, label, _)| {
             let value = business.facts.get(*key).map(String::as_str).filter(|value| !value.is_empty()).unwrap_or("Onbekend / leeg");
             format!("<dt>{}</dt><dd><pre>{}</pre></dd>", web::escape(label), web::escape(value))
         }).collect::<String>();
@@ -2096,11 +2918,28 @@ async fn preview(
         }).collect::<String>();
         let logo = business.facts.get("logo").filter(|url| ai::source_url(url).is_some()).map(|url| format!("<div class=\"import-logo\"><img data-import-logo src=\"{ROOT}/batches/{id}/logos/{index}\" alt=\"Gevonden logo, controleer de bron\" loading=\"lazy\" width=\"64\" height=\"64\"><a class=\"import-logo-link\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">Logo controleren</a><label class=\"ai-checkbox\"><input type=\"checkbox\" name=\"use_logo_{index}\" value=\"1\"> Logo-URL overnemen</label></div>", web::escape(url))).unwrap_or_else(|| "<span class=\"field-hint\">Geen logo gevonden</span>".into());
         let ai_text = ai_preview(business, batch.with_ai);
+        let media = if batch.source == Source::SerpApi {
+            serpapi::controls(business, &id, index)
+        } else {
+            String::new()
+        };
+        let provider = match batch.source {
+            Source::SerpApi => "Google Maps via SerpApi".into(),
+            Source::Google => {
+                let mut credit = String::from("Google Maps");
+                for name in business.notes.iter().filter_map(|n| n.strip_prefix("Google Maps · ")) {
+                    credit.push_str(" · ");
+                    credit.push_str(&web::escape(name));
+                }
+                credit
+            }
+            Source::Osm => format!("OSM: {}", web::escape(&business.source_id)),
+        };
         let warnings = business.notes.iter().map(|note| format!("<li>{}</li>", web::escape(note))).collect::<String>();
-        format!("<article class=\"card ai-evidence import-company\"><label class=\"ai-checkbox\"><input type=\"checkbox\" name=\"selected_{index}\" {}> {}{}</label><p class=\"field-hint\">Adres PDOK: {} · Website opgehaald: {} · OSM: {}</p>{ai_text}<details><summary>Gegevens en SEO-tekst bekijken</summary><dl>{facts}</dl></details>{logo}<details><summary>Bronnen bekijken</summary><ul>{links}</ul></details><details><summary>Controlepunten</summary><ul>{warnings}</ul></details></article>", if business.duplicate { "disabled" } else { "checked" }, web::escape(&business.name), if business.duplicate { " — mogelijk duplicaat" } else { "" }, if business.pdok_verified { "exacte match" } else { "onbevestigd" }, if business.website_checked { "ja, controleer identiteit/vestiging" } else { "nee/onvolledig" }, web::escape(&business.source_id))
+        format!("<article class=\"card ai-evidence import-company\"><label class=\"ai-checkbox\"><input type=\"checkbox\" name=\"selected_{index}\" {}> {}{}</label><p class=\"field-hint\">Adres PDOK: {} · Website opgehaald: {} · {}</p>{media}{ai_text}<details><summary>Gegevens en SEO-tekst bekijken</summary><dl>{facts}</dl></details>{logo}<details><summary>Bronnen bekijken</summary><ul>{links}</ul></details><details><summary>Controlepunten</summary><ul>{warnings}</ul></details></article>", if business.duplicate { "disabled" } else { "checked" }, web::escape(&business.name), if business.duplicate { " — mogelijk duplicaat" } else { "" }, if business.pdok_verified { "exacte match" } else { "onbevestigd" }, if business.website_checked { "ja, controleer identiteit/vestiging" } else { "nee/onvolledig" }, provider)
     }).collect::<String>();
     let body = format!(
-        r#"<section class="dashboard ai-workspace"><div class="dashboard-heading"><div><p class="eyebrow">BUSINESS IMPORTER / CONTROLE</p><h1>{} bedrijven gevonden</h1><p class="intro">Bekijk de gevonden gegevens en kies welke bedrijven je wilt toevoegen.</p></div><a class="secondary" href="{ROOT}">Nieuwe import</a></div><section class="card import-summary"><div><span class="ai-status">Klaar om te controleren</span><h2>Je bedrijven staan klaar</h2><p>Kies wat je wilt toevoegen. Ontbrekende gegevens blijven leeg en alles wordt als concept opgeslagen.</p>{summary}</div><details class="import-details"><summary>Bronnen en technische details</summary><ul>{notes}</ul><p>Brongegevens blijven bewaard. Gebruik bij publicatie de passende bronvermelding: © OpenStreetMap-bijdragers (ODbL), CBS/PDOK (CC BY 4.0).</p></details></section><form method="post" action="{ROOT}/batches/{id}/save" class="ai-form"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="workspace_id" value="{}"><section class="card"><h2 id="relation-title">Categorieën en andere pagina’s (optioneel)</h2><p class="field-hint" id="relation-hint">{relation_hint}</p><fieldset class="relation-picker" aria-labelledby="relation-title" aria-describedby="relation-hint"><div class="relation-groups">{relation_options}</div></fieldset></section><section class="card"><h2>Veldkoppeling</h2><p class="field-hint">Kies waar de gegevens worden opgeslagen. Controleer de voorgestelde koppelingen. Gebruik een URL-veld voor het logo; mediavelden worden nog niet automatisch gevuld.</p>{fields}</section>{cards}<section class="card"><label class="ai-checkbox"><input type="checkbox" name="reviewed" value="1" required> Ik heb de bedrijven en veldkoppelingen gecontroleerd.</label><div class="ai-form-footer"><p class="field-hint">{selection_hint}</p><button class="site-action" type="submit" {save_disabled}>Opslaan als concepten</button></div></section></form></section>"#,
+        r#"<section class="dashboard ai-workspace"><div class="dashboard-heading"><div><p class="eyebrow">BUSINESS IMPORTER / CONTROLE</p><h1>{} bedrijven gevonden</h1><p class="intro">Bekijk de gevonden gegevens en kies welke bedrijven je wilt toevoegen.</p></div><a class="secondary" href="{ROOT}">Nieuwe import</a></div><section class="card import-summary"><div><span class="ai-status">Klaar om te controleren</span><h2>Je bedrijven staan klaar</h2><p>Kies wat je wilt toevoegen. Ontbrekende gegevens blijven leeg en alles wordt als concept opgeslagen.</p>{summary}</div><details class="import-details"><summary>Bronnen en technische details</summary><ul>{notes}</ul><p>{credit}</p></details></section>{media_form}<form method="post" action="{ROOT}/batches/{id}/save" class="ai-form"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="workspace_id" value="{}"><section class="card"><h2 id="relation-title">Categorieën en andere pagina’s (optioneel)</h2><p class="field-hint" id="relation-hint">{relation_hint}</p><fieldset class="relation-picker" aria-labelledby="relation-title" aria-describedby="relation-hint"><div class="relation-groups">{relation_options}</div></fieldset></section><section class="card"><h2>Veldkoppeling</h2><p class="field-hint">Kies waar de gegevens worden opgeslagen. Controleer de voorgestelde koppelingen. Gebruik een URL-veld voor het logo; mediavelden worden nog niet automatisch gevuld.</p>{fields}</section>{cards}<section class="card"><label class="ai-checkbox"><input type="checkbox" name="reviewed" value="1" required> Ik heb de bedrijven en veldkoppelingen gecontroleerd.</label><div class="ai-form-footer"><p class="field-hint">{selection_hint}</p><button class="site-action" type="submit" {save_disabled}>Opslaan als concepten</button></div></section></form></section>"#,
         batch.businesses.len(),
         ctx.csrf,
         ctx.workspace_id
@@ -2124,6 +2963,11 @@ async fn save(
             StatusCode::BAD_REQUEST,
             "De import is niet klaar, al opgeslagen of niet bevestigd.",
         ));
+    }
+    if batch.source == Source::Google {
+        places_key(&state.pool, ctx.workspace_id)
+            .await
+            .map_err(|reason| failure(StatusCode::BAD_REQUEST, reason))?;
     }
     let schema = content::ai_schema(&state.pool, ctx.workspace_id, collection_id).await?;
     mark_duplicates(
@@ -2165,8 +3009,10 @@ async fn save(
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
+        .merge(serpapi::routes())
         .route(ROOT, get(index))
         .route(&format!("{ROOT}/start"), post(start))
+        .route(&format!("{ROOT}/test"), post(test_places))
         .route(&format!("{ROOT}/batches/{{id}}"), get(preview))
         .route(&format!("{ROOT}/batches/{{id}}/save"), post(save))
         .route(
@@ -2179,6 +3025,302 @@ pub(super) fn routes() -> Router<AppState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn places_settings_can_enable_replace_disable_and_remove_a_key() {
+        let mut settings = PlacesSettings {
+            api_key: String::new(),
+            enabled: false,
+        };
+        let mut form = Values::from([("places_enabled".into(), "1".into())]);
+        assert!(settings.update(&form, "").is_err());
+        for invalid in ["bad key", "bad\r\nheader", "bad&value", &"x".repeat(513)] {
+            form.insert("api_key".into(), invalid.into());
+            assert!(settings.update(&form, "").is_err());
+        }
+        form.insert("api_key".into(), "test_key-A".into());
+        settings.update(&form, "").unwrap();
+        assert_eq!(settings.key("server").unwrap(), "test_key-A");
+        assert!(settings.key("").unwrap().is_sensitive());
+        form.insert("api_key".into(), " ".into());
+        settings.update(&form, "").unwrap();
+        assert_eq!(settings.key("").unwrap(), "test_key-A");
+        form.insert("api_key".into(), "test_key-B".into());
+        settings.update(&form, "").unwrap();
+        assert_eq!(settings.key("").unwrap(), "test_key-B");
+        settings.update(&Values::new(), "server").unwrap();
+        assert!(settings.key("server").is_err());
+        assert_eq!(settings.api_key, "test_key-B");
+        form.insert("remove_key".into(), "1".into());
+        assert!(settings.update(&form, "server").is_err());
+        form.remove("api_key");
+        settings.update(&form, "server").unwrap();
+        assert!(settings.api_key.is_empty() && settings.key("server").is_err());
+        form.remove("remove_key");
+        settings.update(&form, "server").unwrap();
+        assert_eq!(settings.key("server").unwrap(), "server");
+        assert!(
+            !source_options(settings.key("server").is_ok(), false)
+                .contains("value=\"google\" disabled")
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a disposable TEST_DATABASE_URL ending in _test"]
+    async fn mysql_places_workspace_settings() {
+        let url = std::env::var("TEST_DATABASE_URL").unwrap();
+        assert!(url::Url::parse(&url).unwrap().path().ends_with("_test"));
+        crate::db::set_prefix("ord_places_test_".into());
+        let pool = MySqlPool::connect(&url).await.unwrap();
+        crate::auth::initialize(&pool).await.unwrap();
+        let state = AppState {
+            pool: pool.clone(),
+            secure_cookies: false,
+            dummy_hash: String::new(),
+            hashing: Arc::new(tokio::sync::Semaphore::new(1)),
+            attempts: Arc::new(std::sync::Mutex::new(HashMap::new())),
+        };
+        let workspace_id = OsRng.next_u64() >> 1;
+        let ctx = Context {
+            workspace_id,
+            user: User {
+                id: 1,
+                username: "test".into(),
+                email: "example@example.test".into(),
+                registered_at: String::new(),
+                last_login_at: None,
+            },
+            csrf: String::new(),
+        };
+        let mut values = Values::from([
+            ("workspace_id".into(), workspace_id.to_string()),
+            ("api_key".into(), "test-secret".into()),
+            ("places_enabled".into(), "1".into()),
+        ]);
+        let save = async |values: &Values| {
+            save_settings(&state, &HeaderMap::new(), &ctx, values)
+                .await
+                .unwrap()
+                .status()
+        };
+        assert_eq!(save(&values).await, StatusCode::SEE_OTHER);
+        assert_eq!(
+            places_key(&pool, workspace_id).await.unwrap(),
+            "test-secret"
+        );
+        assert!(
+            places_settings(&pool, workspace_id + 1)
+                .await
+                .unwrap()
+                .api_key
+                .is_empty()
+        );
+        assert!(!states(&pool, workspace_id).await.unwrap()[ID].0);
+        set_active(&pool, workspace_id, ID, true).await.unwrap();
+        values.remove("api_key");
+        assert_eq!(save(&values).await, StatusCode::SEE_OTHER);
+        assert_eq!(
+            places_key(&pool, workspace_id).await.unwrap(),
+            "test-secret"
+        );
+        let (active, settings) = &states(&pool, workspace_id).await.unwrap()[ID];
+        assert!(*active && !settings.to_string().contains("test-secret"));
+        values.insert("remove_key".into(), "1".into());
+        assert_eq!(save(&values).await, StatusCode::SEE_OTHER);
+        assert!(places_key(&pool, workspace_id).await.is_err());
+        assert!(
+            places_settings(&pool, workspace_id)
+                .await
+                .unwrap()
+                .api_key
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn google_errors_are_actionable_and_never_echo_provider_data() {
+        for (status, reason, fragment) in [
+            (403, "ACCESS_DENIED", "403"),
+            (403, "SERVICE_DISABLED", "activeer"),
+            (403, "API_KEY_IP_ADDRESS_BLOCKED", "IP-adres"),
+            (400, "API_KEY_INVALID", "geldige sleutel"),
+            (403, "BILLING_DISABLED", "facturering"),
+            (429, "QUOTA_EXCEEDED", "quotum"),
+        ] {
+            let error = json!({"error":{"message":"secret","details":[{"reason":reason,"metadata":{"key":"secret"}}]}});
+            let hint = places_error(status, &error);
+            assert!(hint.contains(fragment), "{hint}");
+            assert!(!hint.contains("secret"));
+        }
+        let batch = Batch {
+            source: Source::Google,
+            with_ai: false,
+            businesses: vec![],
+            category: "bakkerijen".into(),
+            district: "Almere Buiten".into(),
+            state: "failed".into(),
+            notes: vec!["Google Places weigerde de aanvraag. <input>".into()],
+        };
+        let html = progress_panel(&batch, "id", "");
+        assert!(
+            html.contains("Gegevensbron instellen en testen") && html.contains("&lt;input&gt;")
+        );
+    }
+
+    fn example_place() -> Value {
+        json!({
+            "id": "ChIJExample".repeat(12),
+            "displayName":{"text":"Bakkerij Voorbeeld"},
+            "businessStatus":"OPERATIONAL",
+            "addressComponents":[
+                {"types":["postal_code"],"longText":"1333 AA"},
+                {"types":["street_number"],"longText":"12A"},
+                {"types":["route"],"longText":"Voorbeeldstraat"}
+            ],
+            "nationalPhoneNumber":"036 123 4567",
+            "websiteUri":"https://voorbeeld.example/",
+            "googleMapsUri":"https://maps.google.com/?cid=123",
+            "attributions":[{"provider":"Example","providerUri":"https://source.example/"}],
+            "regularOpeningHours":{"weekdayDescriptions":["maandag: 09:00–17:00","dinsdag: gesloten"]},
+            "location":{"latitude":52.0,"longitude":4.0},
+            "reviews":[{"text":"do not copy"}]
+        })
+    }
+
+    #[test]
+    fn places_queries_are_bounded_and_use_only_supported_inputs() {
+        let area = test_area();
+        for (category, _, _, _) in CATEGORIES {
+            let query = places_query(category, "Almere Buiten", &area).unwrap();
+            assert_eq!(query["pageSize"], 20);
+            assert_eq!(query["strictTypeFiltering"], true);
+            assert_eq!(
+                query["locationRestriction"]["rectangle"]["low"],
+                json!({"latitude":52.3,"longitude":5.2})
+            );
+            assert_ne!(query["includedType"], "taxi_stand");
+            assert!(query.get("pageToken").is_none());
+        }
+        assert!(places_query("bakkerijen", "Den Haag", &area).is_err());
+        assert!(places_query("unknown", "Almere Buiten", &area).is_err());
+        for excluded in ["location", "reviews", "photos", "*"] {
+            assert!(!PLACES_FIELDS.contains(excluded));
+        }
+        let page = json!({"places":[example_place()],"nextPageToken":"next"});
+        let (items, next) = places_page(&page).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(next, Some("next"));
+        assert!(places_page(&json!({})).unwrap().0.is_empty());
+        for bad in [
+            json!({"error":{}}),
+            json!({"places":true}),
+            json!({"places":vec![1;21]}),
+            json!(null),
+        ] {
+            assert!(places_page(&bad).is_err());
+        }
+    }
+
+    #[test]
+    fn places_ids_and_contacts_are_preserved_without_copying_unrequested_fields() {
+        let mut place = example_place();
+        let parse = |v: &Value| parse_place(v, "bakkerijen", "Almere Buiten");
+        let item = parse(&place).unwrap();
+        assert_eq!(item.facts["google_place_id"], place["id"]);
+        assert!(item.source_id.starts_with("gp/") && item.source_id.len() <= 64);
+        assert_eq!(item.source_id, parse(&place).unwrap().source_id);
+        assert_eq!(item.facts["phone_link"], "0361234567");
+        assert_eq!(item.facts["website"], "https://voorbeeld.example/");
+        assert!(item.facts["opening_hours"].contains("dinsdag: gesloten"));
+        assert!(item.sources.contains(&"https://source.example/".into()));
+        assert!(!item.facts.contains_key("latitude"));
+        assert!(!item.facts.contains_key("osm_id"));
+        assert!(
+            !serde_json::to_string(&item)
+                .unwrap()
+                .contains("do not copy")
+        );
+        place["id"] = json!("chijexample".repeat(12));
+        assert_ne!(item.source_id, parse(&place).unwrap().source_id);
+        place["websiteUri"] = json!("javascript:void(0)");
+        assert!(!parse(&place).unwrap().facts.contains_key("website"));
+        for status in ["CLOSED_TEMPORARILY", "CLOSED_PERMANENTLY", ""] {
+            place["businessStatus"] = json!(status);
+            assert!(parse(&place).is_none());
+        }
+        for field in ["addressComponents", "displayName", "id", "businessStatus"] {
+            let mut missing = example_place();
+            missing[field] = Value::Null;
+            assert!(parse(&missing).is_none());
+        }
+    }
+
+    #[test]
+    fn google_places_requires_an_exact_in_district_bag_address_and_supports_ai_drafts() {
+        let mut item = parse_place(&example_place(), "bakkerijen", "Almere Buiten").unwrap();
+        let area = test_area();
+        assert!(!in_pdok_district(&item, &area));
+        let address = |point: &str| json!({"response":{"docs":[{"type":"adres","woonplaatsnaam":"Almere","straatnaam":"Voorbeeldstraat","huis_nlt":"12a","postcode":"1333AA","centroide_ll":point}]}});
+        for outside in ["POINT(5.1 52.3)", "invalid", "POINT(NaN 52.4)"] {
+            let mut other = item.clone();
+            apply_pdok(&mut other, &address(outside), PDOK);
+            assert!(!in_pdok_district(&other, &area));
+        }
+        assert!(apply_pdok(&mut item, &address("POINT(5.3 52.4)"), PDOK));
+        assert!(in_pdok_district(&item, &area));
+        let response = json!({"choices":[{"finish_reason":"stop","message":{"content":json!({"entries":{(item.source_id.clone()):{
+            "description":"Bakkerij Voorbeeld vind je in Almere Buiten.",
+            "short_description":"Bakkerij in Almere Buiten.",
+            "seo_title":"Bakkerij Voorbeeld in Almere Buiten",
+            "meta_description":"Bekijk deze bakkerij in Almere Buiten.",
+            "phone":"bad"
+        }}}).to_string()}}]});
+        apply_seo_response(
+            &serde_json::to_vec(&response).unwrap(),
+            std::slice::from_mut(&mut item),
+            &mut HashSet::new(),
+        )
+        .unwrap();
+        assert_eq!(item.facts["phone"], "036 123 4567");
+        let batch = Batch {
+            source: Source::Google,
+            with_ai: true,
+            businesses: vec![item],
+            category: "bakkerijen".into(),
+            district: "Almere Buiten".into(),
+            notes: vec![],
+            state: "ready".into(),
+        };
+        let schema = json!({"fields":[{"key":"description","kind":"long_text"},{"key":"place_id","kind":"text"}]});
+        let html = mapping_fields(&schema, true, batch.source);
+        assert!(html.contains("map_google_place_id") && !html.contains("map_osm_id"));
+        let values = Values::from([
+            ("selected_0".into(), "1".into()),
+            ("map_description".into(), "description".into()),
+            ("map_google_place_id".into(), "place_id".into()),
+        ]);
+        let (entries, evidence) = mapped_entries(&batch, &values, &schema).unwrap();
+        assert_eq!(entries[0]["status"], "draft");
+        assert_eq!(
+            entries[0]["f_description"],
+            "Bakkerij Voorbeeld vind je in Almere Buiten."
+        );
+        assert_eq!(entries[0]["f_place_id"], example_place()["id"]);
+        assert_eq!(
+            evidence[0]["facts"]["google_place_id"],
+            example_place()["id"]
+        );
+    }
+
+    #[test]
+    fn places_selector_hides_secrets_and_legacy_batches_keep_osm() {
+        let html = source_options(true, false);
+        assert!(!html.contains("test-key"));
+        assert!(html.contains(r#"value="google" selected"#));
+        assert!(source_options(false, false).contains(r#"value="google" disabled"#));
+        let batch:Batch=serde_json::from_value(json!({"state":"ready","category":"bakkerijen","district":"Almere Buiten","notes":[],"businesses":[]})).unwrap();
+        assert!(batch.source == Source::Osm);
+    }
 
     fn scope_fixture() -> Value {
         json!({"type":"FeatureCollection","features":[{
@@ -2235,6 +3377,7 @@ mod tests {
             .facts
             .insert("logo".into(), "https://bedrijf.example/logo.png".into());
         let batch = Batch {
+            source: Source::Osm,
             with_ai: false,
             businesses,
             category: "bakkerijen".into(),
@@ -2261,6 +3404,7 @@ mod tests {
     #[test]
     fn progress_is_clear_without_fake_percentages_and_errors_do_not_spin() {
         let mut batch = Batch {
+            source: Source::Osm,
             with_ai: false,
             businesses: vec![],
             category: "bakkerijen".into(),
@@ -2434,7 +3578,7 @@ mod tests {
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(8))
             .timeout(Duration::from_secs(45))
-            .user_agent("OrdBusinessImporter/1.0 (OpenStreetMap directory import)")
+            .user_agent("OrdBusinessImporter/1.2 (business directory import)")
             .build()
             .unwrap();
         let area = load_district_area(&client, "Almere Buiten").await.unwrap();
@@ -2727,7 +3871,7 @@ mod tests {
     }
 
     fn default_form(schema: &Value, show_ai: bool) -> Values {
-        let doc = Document::parse_fragment(&mapping_fields(schema, show_ai));
+        let doc = Document::parse_fragment(&mapping_fields(schema, show_ai, Source::Osm));
         let mut form = Values::from([("selected_0".into(), "1".into())]);
         for select in doc.select(&Selector::parse("select").unwrap()) {
             if let Some(selected) = select
@@ -2755,6 +3899,7 @@ mod tests {
             .insert("address".into(), "Voorbeeldstraat 12A".into());
         item.facts.insert("city".into(), "Almere".into());
         let mut batch = Batch {
+            source: Source::Osm,
             with_ai: false,
             businesses: vec![item],
             category: "bakkerijen".into(),
@@ -2868,6 +4013,7 @@ mod tests {
             {"key":"plugin_ord_seo_seo_title","label":"Meta title","kind":"text"},
             {"key":"plugin_ord_seo_seo_description","label":"Meta description","kind":"long_text"}]});
         let mut batch = Batch {
+            source: Source::Osm,
             with_ai: true,
             businesses: vec![business()],
             category: "bakkerijen".into(),
@@ -2937,6 +4083,7 @@ mod tests {
     fn mapping_forces_drafts_and_rejects_duplicates_unknown_or_repeated_targets() {
         let schema = json!({"fields":[{"key":"adres","label":"Adres","kind":"text"},{"key":"email","label":"E-mail","kind":"text"}]});
         let mut batch = Batch {
+            source: Source::Osm,
             with_ai: false,
             businesses: vec![business()],
             category: "bakkerijen".into(),
@@ -2969,7 +4116,7 @@ mod tests {
     fn field_mapping_escapes_collection_metadata() {
         let schema =
             json!({"fields":[{"key":"adres","label":"<script>alert(1)</script>","kind":"text"}]});
-        let html = mapping_fields(&schema, false);
+        let html = mapping_fields(&schema, false, Source::Osm);
         assert!(!html.contains("<script>"));
         assert!(html.contains("&lt;script&gt;"));
         assert!(html.contains("value=\"adres\" selected"));
@@ -2988,8 +4135,16 @@ mod tests {
             hashing: Arc::new(tokio::sync::Semaphore::new(1)),
             attempts: Arc::new(std::sync::Mutex::new(HashMap::new())),
         };
-        let app = routes().with_state(state);
+        let app = super::super::routes().with_state(state);
         for (method, path) in [
+            ("GET", format!("{ROOT}/settings")),
+            ("POST", format!("{ROOT}/settings")),
+            ("POST", format!("{ROOT}/test")),
+            ("POST", format!("{ROOT}/serpapi/test")),
+            (
+                "POST",
+                format!("{ROOT}/batches/{}/serpapi/0/photos", "a".repeat(64)),
+            ),
             ("GET", format!("{ROOT}/batches/{}/logos/0", "a".repeat(64))),
             ("GET", ROOT.to_owned()),
             ("POST", format!("{ROOT}/start")),

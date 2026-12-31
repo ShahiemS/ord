@@ -905,6 +905,7 @@ async fn list(State(state): State<AppState>, headers: HeaderMap) -> PageResult {
                         actions.push_str(&format!(r#"<a class="secondary" href="/ord-manage/plugins/{}/generate">Generate</a>"#, plugin.id));
                     }
                     if !plugin.settings_fields.is_empty()
+                        || plugin.native_importer
                         || plugin.native_forms
                         || plugin.native_mail
                     {
@@ -1302,6 +1303,9 @@ async fn settings(
     if plugin.native_ai {
         return ai::settings_page(&state, &ctx, &query).await;
     }
+    if plugin.native_importer {
+        return business_importer::settings_page(&state, &ctx, &query).await;
+    }
     if plugin.native_forms {
         return forms::settings_page(&state, &ctx).await;
     }
@@ -1591,6 +1595,9 @@ async fn save_settings(
     };
     if plugin.native_ai {
         return ai::save_settings(&state, &headers, &ctx, &values).await;
+    }
+    if plugin.native_importer {
+        return business_importer::save_settings(&state, &headers, &ctx, &values).await;
     }
     if plugin.native_forms {
         return forms::save_settings(&state, &headers, &ctx, &values).await;

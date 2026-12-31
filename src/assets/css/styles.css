@@ -16,6 +16,7 @@
 @source "../js/forms-builder.js";
 @source "../../auth/ai.rs";
 @source "../../auth/business_importer.rs";
+@source "../../auth/serpapi.rs";
 @source "../../auth/not_found.rs";
 @source "../../auth/updates.rs";
 @source "../../auth/customizer.rs";
