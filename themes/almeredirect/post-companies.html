@@ -32,7 +32,7 @@
   <div class="grid gap-8 lg:grid-cols-[minmax(0,1fr)_340px] lg:gap-10">
     <div class="min-w-0">
       <div class="relative overflow-hidden rounded-lg">
-        {{#if afbeelding}}<img src="{{field:afbeelding}}" loading="lazy" decoding="async" fetchpriority="high" decoding="async" class="h-64 w-full object-cover sm:h-80" alt="{{title}}">{{/if}}
+        {{#if afbeelding}}<img src="{{field:afbeelding}}" srcset="{{field:afbeelding:srcset:profile}}" sizes="(max-width: 1023px) 100vw, 920px" fetchpriority="high" decoding="async" class="h-64 w-full object-cover sm:h-80" alt="{{title}}">{{/if}}
       </div>
 
       <section class="ad-value mt-8 rounded-lg border border-line p-5 sm:p-6">{{#if beschrijving}}
@@ -114,7 +114,7 @@
   </div>
   <div class="ad-cat-slider ad-comp-slider">
     {{#each collection:companies same:stadsdeel limit:6}}<a href="{{url}}" class="group overflow-hidden rounded-lg border border-line transition hover:border-teal hover:shadow-sm" data-entry="{{slug}}">
-      <div class="relative h-44 bg-mint/35 transition duration-300 group-hover:scale-[1.03]">{{#if afbeelding}}<img src="{{field:afbeelding}}" loading="lazy" decoding="async" class="absolute inset-0 size-full object-cover" alt="" aria-hidden="true"><span class="absolute bottom-3 left-3 flex size-9 items-center justify-center rounded-lg bg-white"><img src="/themes/almeredirect/assets/icons/GridViewIcon.svg" class="icon size-4" alt="" aria-hidden="true"></span>{{else}}<div class="flex h-full items-center justify-center"><img src="/themes/almeredirect/assets/mark.svg" class="size-16" alt="" aria-hidden="true"></div>{{/if}}</div>
+      <div class="relative h-44 bg-mint/35 transition duration-300 group-hover:scale-[1.03]">{{#if afbeelding}}<img src="{{field:afbeelding}}" srcset="{{field:afbeelding:srcset:card}}" sizes="(max-width: 640px) 100vw, 430px" loading="lazy" decoding="async" class="absolute inset-0 size-full object-cover" alt="" aria-hidden="true"><span class="absolute bottom-3 left-3 flex size-9 items-center justify-center rounded-lg bg-white"><img src="/themes/almeredirect/assets/icons/GridViewIcon.svg" class="icon size-4" alt="" aria-hidden="true"></span>{{else}}<div class="flex h-full items-center justify-center"><img src="/themes/almeredirect/assets/mark.svg" class="size-16" alt="" aria-hidden="true"></div>{{/if}}</div>
       <div class="p-5"><h3 class="card-title">{{title}}</h3><p class="mt-1 text-sm text-muted">{{field:stadsdeel}}{{#if adres}} · {{field:adres}}{{/if}}</p><div class="mt-2"><span class="ad-hours-status" data-hours="{{field:openingstijden:text}}">{{field:openingstijden:open}}</span></div></div>
     </a>{{/each}}
   </div>

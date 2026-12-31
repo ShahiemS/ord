@@ -6,7 +6,7 @@
       {{#if link_url}}<a href="{{link_url}}" target="{{link_target}}" class="text-link mt-6">{{link_label}} <img src="/themes/almeredirect/assets/icons/ArrowRight02Icon.svg" class="icon" alt="" aria-hidden="true"></a>{{/if}}
     </div>
     {{#if image}}<div class="ti-media">
-      <img src="{{image}}" class="h-64 w-full rounded-lg object-cover sm:h-80 lg:h-[420px]" alt="{{alt}}">
+      <img src="{{image}}" srcset="{{image:srcset:profile}}" sizes="(max-width: 1023px) 100vw, 640px" loading="lazy" decoding="async" class="h-64 w-full rounded-lg object-cover sm:h-80 lg:h-[420px]" alt="{{alt}}">
     </div>{{/if}}
   </div>
 </section>

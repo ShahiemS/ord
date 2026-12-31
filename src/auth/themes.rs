@@ -731,6 +731,14 @@ fn fill(
         if let Some(id) = token.strip_prefix("form:") {
             output.push_str(&super::plugins::forms::placeholder(id));
         } else if let Some(key) = token.strip_prefix("field:") {
+            if let Some((field, layout)) = key.split_once(":srcset:") {
+                output.push_str(&preview_srcset(
+                    fields.get(field).map_or("", String::as_str),
+                    layout,
+                ));
+                rest = &rest[start + 2 + end + 2..];
+                continue;
+            }
             // `:text` strips markup first — a field key cannot contain a colon.
             let (key, mode) = match key
                 .strip_suffix(":text")
@@ -775,6 +783,32 @@ fn fill(
     }
     output.push_str(rest);
     output
+}
+
+// A width-based srcset replaces the full-size src for supported browsers.
+// Leave external URLs alone, including URLs with signatures or query strings.
+fn preview_srcset(value: &str, layout: &str) -> String {
+    let Some((key, file)) = value
+        .strip_prefix("/uploads/")
+        .and_then(|path| path.split_once('/'))
+    else {
+        return String::new();
+    };
+    if !super::media::valid_key(key) || file.contains('/') || file.is_empty() {
+        return String::new();
+    }
+    let widths: &[u32] = match layout {
+        "mini" => &[160],
+        "list" => &[384, 640],
+        "card" => &[640],
+        "profile" => &[640, 1152],
+        _ => return String::new(),
+    };
+    widths
+        .iter()
+        .map(|width| format!("/uploads/{key}/preview/{width} {width}w"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Opening hours for `{{field:key:hours}}` — imported `day: time` lines become
@@ -1103,6 +1137,13 @@ fn fill_block(
         if let Some(id) = token.strip_prefix("form:") {
             let id = block.get(id).and_then(|v| v.as_str()).unwrap_or(id);
             output.push_str(&super::plugins::forms::placeholder(id));
+            rest = after;
+            continue;
+        }
+        if let Some((field, layout)) = token.split_once(":srcset:") {
+            if let Some(value) = block.get(field).and_then(|v| v.as_str()) {
+                output.push_str(&preview_srcset(value, layout));
+            }
             rest = after;
             continue;
         }
@@ -1999,6 +2040,38 @@ mod tests {
                 &Values::new()
             )
             .contains("style.css")
+        );
+    }
+
+    #[test]
+    fn local_media_srcsets_use_bounded_widths_and_skip_external_urls() {
+        let key = "a".repeat(64);
+        let path = format!("/uploads/{key}/photo.jpg");
+        assert_eq!(
+            preview_srcset(&path, "list"),
+            format!("/uploads/{key}/preview/384 384w, /uploads/{key}/preview/640 640w")
+        );
+        assert!(preview_srcset(&path, "profile").contains("1152w"));
+        assert_eq!(
+            preview_srcset(&path, "mini"),
+            format!("/uploads/{key}/preview/160 160w")
+        );
+        assert!(preview_srcset("https://example.com/image.jpg?size=400", "list").is_empty());
+        assert!(preview_srcset("/uploads/invalid/photo.jpg", "list").is_empty());
+        let html = fill(
+            r#"<img src="{{field:foto}}" srcset="{{field:foto:srcset:card}}">"#,
+            &Values::new(),
+            &Values::from([("foto".into(), path.clone())]),
+            &Default::default(),
+            &[],
+            &Values::new(),
+            &Values::new(),
+            &Default::default(),
+            &Values::new(),
+        );
+        assert_eq!(
+            html,
+            format!(r#"<img src="{path}" srcset="/uploads/{key}/preview/640 640w">"#)
         );
     }
 

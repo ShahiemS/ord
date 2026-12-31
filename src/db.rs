@@ -11,6 +11,7 @@ const TABLES: &[&str] = &[
     "content_entry_relations",
     "menus",
     "media_assets",
+    "media_previews",
     "media_filenames",
     "site_fields",
     "workspace_plugins",

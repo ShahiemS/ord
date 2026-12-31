@@ -21,7 +21,7 @@
       {{#each collection:companies search:title,categorie,stadsdeel,adres,beschrijving sort:title paginate limit:15}}
       <a href="{{url}}" class="group flex flex-col gap-4 rounded-lg border border-line p-4 transition hover:border-teal hover:shadow-sm sm:flex-row sm:items-center sm:p-5" data-entry="{{slug}}">
         <div class="relative flex h-44 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-mint/35 sm:h-36 sm:w-48">
-          {{#if afbeelding}}<img src="{{field:afbeelding}}" class="absolute inset-0 size-full object-cover" loading="lazy" decoding="async" alt="">{{else}}<img src="/themes/almeredirect/assets/mark.svg" class="size-16" alt="" aria-hidden="true">{{/if}}
+          {{#if afbeelding}}<img src="{{field:afbeelding}}" srcset="{{field:afbeelding:srcset:list}}" sizes="(max-width: 639px) 100vw, 192px" class="absolute inset-0 size-full object-cover" loading="lazy" decoding="async" alt="">{{else}}<img src="/themes/almeredirect/assets/mark.svg" class="size-16" alt="" aria-hidden="true">{{/if}}
         </div>
         <div class="min-w-0 flex-1">
           <h3 class="card-title group-hover:text-teal">{{title}}</h3>

@@ -354,7 +354,14 @@
             || !editor.contains(selection.focusNode)) return;
         range = selection.getRangeAt(0).cloneRange();
         const node = range.commonAncestorContainer;
-        current = (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement).closest('a');
+        current = (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement).closest('a[href]');
+        // Selecting a whole link can put the range endpoints in its parent.
+        if (!current && !range.collapsed) {
+          const links = [...editor.querySelectorAll('a[href]')].filter(a => range.intersectsNode(a));
+          if (links.length === 1 && range.toString().trim() === links[0].textContent.trim()) {
+            current = links[0];
+          }
+        }
       }
       const needsLabel = code ? start === end : range.collapsed && !current;
       const dialog = document.createElement('dialog');
@@ -367,7 +374,7 @@
           <label class="content-link-dialog-field"><span>URL</span>
             <input name="url" type="text" inputmode="url" placeholder="https://" maxlength="2048" required autofocus>
           </label>
-          ${needsLabel ? '<label class="content-link-dialog-field"><span>Link text (optional)</span><input name="label" type="text" placeholder="Use the URL"></label>' : ''}
+          ${needsLabel || current ? '<label class="content-link-dialog-field"><span>Link text (optional)</span><input name="label" type="text" placeholder="Use the URL"></label>' : ''}
           <label class="content-link-dialog-field"><span>Open link in</span>
             <select class="site-select" name="destination">
               <option value="_self">Same tab</option>
@@ -383,6 +390,7 @@
       const { url, destination, label } = form.elements;
       if (current) {
         url.value = current.getAttribute('href') || '';
+        label.value = current.textContent;
         destination.value = current.target === '_blank' ? '_blank' : '_self';
       }
       url.addEventListener('input', () => url.setCustomValidity(''));
@@ -421,6 +429,9 @@
         };
         if (current) {
           apply(current);
+          if (label.value !== current.textContent) {
+            current.textContent = label.value.trim() || href;
+          }
         } else if (code || needsLabel) {
           const link = document.createElement('a');
           apply(link);
@@ -445,6 +456,18 @@
       document.body.append(dialog);
       dialog.showModal();
     };
+    editor.addEventListener('contextmenu', (event) => {
+      const link = event.target.closest('a[href]');
+      if (!link || !editor.contains(link)) return;
+      event.preventDefault();
+      editor.focus();
+      const range = document.createRange();
+      range.selectNodeContents(link);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      editLink();
+    });
     group.querySelectorAll('[data-rich-cmd]').forEach((button) => {
       const cmd = button.dataset.richCmd;
       if (cmd === 'createLink') {

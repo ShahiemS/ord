@@ -1,4 +1,5 @@
 mod alt;
+mod preview;
 use super::{AppState, User, web, workspaces};
 use axum::{
     Form, Json, Router,
@@ -68,7 +69,7 @@ pub(super) async fn initialize(pool: &MySqlPool) -> Result<(), sqlx::Error> {
     ))
     .execute(pool)
     .await?;
-    Ok(())
+    preview::initialize(pool).await
 }
 
 pub(super) fn routes() -> Router<AppState> {
@@ -102,7 +103,8 @@ pub(super) fn routes() -> Router<AppState> {
             "/ord-manage/media/{id}/delete",
             get(confirm_delete).post(delete),
         )
-        .route("/uploads/{key}/thumbnail", get(thumbnail))
+        .route("/uploads/{key}/thumbnail", get(preview::thumbnail))
+        .route("/uploads/{key}/preview/{width}", get(preview::resized))
         .route("/uploads/{key}/{filename}", get(download))
 }
 
@@ -326,7 +328,7 @@ fn prepare_upload(name: &str, data: Vec<u8>, compress: bool) -> Result<Prepared,
         }
         let mut thumbnail = Cursor::new(Vec::new());
         image
-            .thumbnail(360, 240)
+            .thumbnail(image.width().min(360), image.height().min(240))
             .write_to(&mut thumbnail, ImageFormat::Png)
             .map_err(|_| "Could not create an image thumbnail.")?;
         prepared.mime = mime;
@@ -427,16 +429,18 @@ fn compress_image(
             .encode_image(&candidate)
             .map_err(|_| "Could not compress the image.")?;
         if encoded.get_ref().len() <= limit {
-            let thumb = image::imageops::thumbnail(&candidate, 360, 240);
+            let (width, height) = candidate.dimensions();
+            let thumb = image::DynamicImage::ImageRgb8(candidate)
+                .thumbnail(width.min(360), height.min(240));
             let mut thumbnail = Cursor::new(Vec::new());
-            image::DynamicImage::ImageRgb8(thumb)
+            thumb
                 .write_to(&mut thumbnail, ImageFormat::Png)
                 .map_err(|_| "Could not create an image thumbnail.")?;
             return Ok(Some(Prepared {
                 filename: with_extension(filename, "jpg"),
                 mime: "image/jpeg",
-                width: Some(candidate.width()),
-                height: Some(candidate.height()),
+                width: Some(width),
+                height: Some(height),
                 thumbnail: Some(thumbnail.into_inner()),
                 data: encoded.into_inner(),
             }));
@@ -1141,7 +1145,10 @@ fn detail_body(asset: &Asset, ctx: &Context, notice: &str) -> String {
         .map(|(w, h)| format!(" · {w} × {h} px"))
         .unwrap_or_default();
     let preview = if asset.image() {
-        format!(r#"<img class="max-h-[520px] w-full object-contain" src="{url}" alt="{alt}">"#)
+        format!(
+            r#"<img class="max-h-[520px] w-full object-contain" src="/uploads/{}/preview/1152" alt="{alt}" decoding="async">"#,
+            asset.key
+        )
     } else {
         format!(
             r#"<div class="grid min-h-64 place-items-center gap-4 p-10">{}<a href="{url}">Download file</a></div>"#,
@@ -1338,6 +1345,14 @@ async fn replace_image(
         .bind(filename).bind(original_name).bind(prepared.mime).bind(byte_size)
         .bind(prepared.width).bind(prepared.height).bind(prepared.data).bind(prepared.thumbnail)
         .bind(id).bind(ctx.workspace_id).execute(&mut *tx).await)?;
+    database(
+        sqlx::query(&crate::db::sql(
+            "DELETE FROM media_previews WHERE media_id = ?",
+        ))
+        .bind(id)
+        .execute(&mut *tx)
+        .await,
+    )?;
     database(tx.commit().await)?;
     if accepts_json(&headers) {
         return Ok((
@@ -1457,7 +1472,7 @@ async fn bulk_delete(
     ))
 }
 
-fn valid_key(key: &str) -> bool {
+pub(super) fn valid_key(key: &str) -> bool {
     key.len() == 64
         && key
             .bytes()
@@ -1502,27 +1517,6 @@ async fn download(
         .into_response())
 }
 
-async fn thumbnail(
-    State(state): State<AppState>,
-    Path(key): Path<String>,
-    headers: HeaderMap,
-) -> PageResult {
-    if !valid_key(&key) {
-        return Err(StatusCode::NOT_FOUND.into_response());
-    }
-    let bytes = database(
-        sqlx::query_scalar::<_, Option<Vec<u8>>>(&crate::db::sql(
-            "SELECT thumbnail FROM media_assets WHERE public_key = ?",
-        ))
-        .bind(key)
-        .fetch_optional(&state.pool)
-        .await,
-    )?
-    .flatten()
-    .ok_or_else(|| StatusCode::NOT_FOUND.into_response())?;
-    Ok(thumbnail_response(bytes, &headers))
-}
-
 fn thumbnail_response(bytes: Vec<u8>, headers: &HeaderMap) -> Response {
     use sha2::{Digest, Sha256};
     // Replacements keep the same URL and may occur within one second.
@@ -1537,7 +1531,13 @@ fn thumbnail_response(bytes: Vec<u8>, headers: &HeaderMap) -> Response {
     let mut response = if unchanged {
         StatusCode::NOT_MODIFIED.into_response()
     } else {
-        ([(header::CONTENT_TYPE, "image/png")], bytes).into_response()
+        let mime = match image::guess_format(&bytes) {
+            Ok(ImageFormat::Jpeg) => "image/jpeg",
+            Ok(ImageFormat::WebP) => "image/webp",
+            Ok(ImageFormat::Gif) => "image/gif",
+            _ => "image/png",
+        };
+        ([(header::CONTENT_TYPE, mime)], bytes).into_response()
     };
     response
         .headers_mut()
@@ -2094,6 +2094,34 @@ mod tests {
         let detail_path = format!("/ord-manage/media/{id}");
         let replace_path = format!("/ord-manage/media/{id}/replace");
         let thumb_url = format!("/uploads/{}/thumbnail", initial.key);
+        let profile_url = format!("/uploads/{}/preview/1152", initial.key);
+        let (_, profile_headers, initial_profile) =
+            request(&app, "GET", &profile_url, vec![], "", "").await;
+        assert!(image::load_from_memory(&initial_profile).is_ok());
+        let cached_previews = || async {
+            sqlx::query_scalar::<_, i64>(&crate::db::sql(
+                "SELECT COUNT(*) FROM media_previews WHERE media_id = ?",
+            ))
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        assert_eq!(cached_previews().await, 1);
+        let recheck_profile = Request::builder()
+            .uri(&profile_url)
+            .header(header::IF_NONE_MATCH, &profile_headers[header::ETAG])
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(recheck_profile).await.unwrap().status(),
+            StatusCode::NOT_MODIFIED
+        );
+        let invalid = format!("/uploads/{}/preview/9999", initial.key);
+        assert_eq!(
+            request(&app, "GET", &invalid, vec![], "", "").await.0,
+            StatusCode::NOT_FOUND
+        );
         let (_, headers, initial_thumb) = request(&app, "GET", &thumb_url, vec![], "", "").await;
         assert_eq!(headers[header::CACHE_CONTROL], "private, no-cache");
         let recheck = Request::builder()
@@ -2243,7 +2271,11 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(bytes, replacement);
         assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+        assert_eq!(cached_previews().await, 0);
         let new_thumb = request(&app, "GET", &thumb_url, vec![], "", "").await.2;
+        let (_, _, new_profile) = request(&app, "GET", &profile_url, vec![], "", "").await;
+        assert_ne!(initial_profile, new_profile);
+        assert_eq!(image::load_from_memory(&new_profile).unwrap().width(), 8);
         assert_ne!(initial_thumb, new_thumb);
         assert!(image::load_from_memory(&new_thumb).is_ok());
         for (name, bytes) in [
@@ -2465,12 +2497,19 @@ mod tests {
             .0,
             StatusCode::SEE_OTHER
         );
-        for url in [&original_url, &renamed_url, &final_url, &thumb_url] {
+        for url in [
+            &original_url,
+            &renamed_url,
+            &final_url,
+            &thumb_url,
+            &profile_url,
+        ] {
             assert_eq!(
                 request(&app, "GET", url, vec![], "", "").await.0,
                 StatusCode::NOT_FOUND
             );
         }
+        assert_eq!(cached_previews().await, 0);
         let aliases: i64 = sqlx::query_scalar(&crate::db::sql(
             "SELECT COUNT(*) FROM media_filenames WHERE media_id = ?",
         ))
