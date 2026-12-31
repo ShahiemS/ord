@@ -105,6 +105,11 @@ const FIELDS: &[(&str, &str, &str)] = &[
     ("email", "E-mailadres", "email|emailadres"),
     ("website", "Website", "website|url"),
     ("logo", "Logo-URL", "logo|logourl"),
+    (
+        "photo",
+        "Bedrijfsfoto",
+        "foto|photo|afbeelding|image|bedrijfsfoto",
+    ),
     ("website_label", "Websitelabel", "websitelabel"),
     (
         "opening_hours",
@@ -2113,9 +2118,14 @@ fn ai_field(key: &str) -> bool {
 
 fn compatible_field(key: &str, field: &Value) -> bool {
     match field["kind"].as_str() {
-        Some("text" | "long_text" | "rich_text") => true,
+        // A saved photo is a local /uploads path, not a URL or rich text.
+        Some("text" | "long_text") => true,
+        Some("rich_text") => key != "photo",
         Some("blocks") => key == "description",
-        Some("url" | "number") => !ai_field(key) && !matches!(key, "postcode" | "address"),
+        Some("url" | "number") => {
+            !ai_field(key) && !matches!(key, "postcode" | "address" | "photo")
+        }
+        Some("media") => key == "photo",
         _ => false,
     }
 }
@@ -2522,7 +2532,7 @@ async fn load_batch(
 
 fn source_field(key: &str, source: Source) -> bool {
     match key {
-        "rating" | "review_count" => source == Source::SerpApi,
+        "rating" | "review_count" | "photo" => source == Source::SerpApi,
         "google_place_id" => source != Source::Osm,
         "osm_id" => source == Source::Osm,
         _ => true,
@@ -2910,6 +2920,16 @@ async fn preview(
     let cards = batch.businesses.iter().enumerate().map(|(index, business)| {
         let facts = FIELDS.iter().filter(|(key,_,_)| source_field(key,batch.source)).map(|(key, label, _)| {
             let value = business.facts.get(*key).map(String::as_str).filter(|value| !value.is_empty()).unwrap_or("Onbekend / leeg");
+            let photo = (*key == "photo" && value.starts_with("/uploads/")).then(|| {
+                value
+                    .strip_prefix("/uploads/")
+                    .and_then(|rest| rest.split('/').next())
+                    .filter(|key| !key.is_empty() && key.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .map(|key| format!("/uploads/{key}/thumbnail"))
+            }).flatten();
+            if let Some(thumb) = photo {
+                return format!("<dt>{}</dt><dd><img src=\"{}\" alt=\"Opgeslagen bedrijfsfoto\" loading=\"lazy\" width=\"140\"></dd>", web::escape(label), web::escape(&thumb));
+            }
             format!("<dt>{}</dt><dd><pre>{}</pre></dd>", web::escape(label), web::escape(value))
         }).collect::<String>();
         let links = business.sources.iter().filter(|source| ai::source_url(source).is_some()).map(|source| {
@@ -2939,7 +2959,7 @@ async fn preview(
         format!("<article class=\"card ai-evidence import-company\"><label class=\"ai-checkbox\"><input type=\"checkbox\" name=\"selected_{index}\" {}> {}{}</label><p class=\"field-hint\">Adres PDOK: {} · Website opgehaald: {} · {}</p>{media}{ai_text}<details><summary>Gegevens en SEO-tekst bekijken</summary><dl>{facts}</dl></details>{logo}<details><summary>Bronnen bekijken</summary><ul>{links}</ul></details><details><summary>Controlepunten</summary><ul>{warnings}</ul></details></article>", if business.duplicate { "disabled" } else { "checked" }, web::escape(&business.name), if business.duplicate { " — mogelijk duplicaat" } else { "" }, if business.pdok_verified { "exacte match" } else { "onbevestigd" }, if business.website_checked { "ja, controleer identiteit/vestiging" } else { "nee/onvolledig" }, provider)
     }).collect::<String>();
     let body = format!(
-        r#"<section class="dashboard ai-workspace"><div class="dashboard-heading"><div><p class="eyebrow">BUSINESS IMPORTER / CONTROLE</p><h1>{} bedrijven gevonden</h1><p class="intro">Bekijk de gevonden gegevens en kies welke bedrijven je wilt toevoegen.</p></div><a class="secondary" href="{ROOT}">Nieuwe import</a></div><section class="card import-summary"><div><span class="ai-status">Klaar om te controleren</span><h2>Je bedrijven staan klaar</h2><p>Kies wat je wilt toevoegen. Ontbrekende gegevens blijven leeg en alles wordt als concept opgeslagen.</p>{summary}</div><details class="import-details"><summary>Bronnen en technische details</summary><ul>{notes}</ul><p>{credit}</p></details></section>{media_form}<form method="post" action="{ROOT}/batches/{id}/save" class="ai-form"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="workspace_id" value="{}"><section class="card"><h2 id="relation-title">Categorieën en andere pagina’s (optioneel)</h2><p class="field-hint" id="relation-hint">{relation_hint}</p><fieldset class="relation-picker" aria-labelledby="relation-title" aria-describedby="relation-hint"><div class="relation-groups">{relation_options}</div></fieldset></section><section class="card"><h2>Veldkoppeling</h2><p class="field-hint">Kies waar de gegevens worden opgeslagen. Controleer de voorgestelde koppelingen. Gebruik een URL-veld voor het logo; mediavelden worden nog niet automatisch gevuld.</p>{fields}</section>{cards}<section class="card"><label class="ai-checkbox"><input type="checkbox" name="reviewed" value="1" required> Ik heb de bedrijven en veldkoppelingen gecontroleerd.</label><div class="ai-form-footer"><p class="field-hint">{selection_hint}</p><button class="site-action" type="submit" {save_disabled}>Opslaan als concepten</button></div></section></form></section>"#,
+        r#"<section class="dashboard ai-workspace"><div class="dashboard-heading"><div><p class="eyebrow">BUSINESS IMPORTER / CONTROLE</p><h1>{} bedrijven gevonden</h1><p class="intro">Bekijk de gevonden gegevens en kies welke bedrijven je wilt toevoegen.</p></div><a class="secondary" href="{ROOT}">Nieuwe import</a></div><section class="card import-summary"><div><span class="ai-status">Klaar om te controleren</span><h2>Je bedrijven staan klaar</h2><p>Kies wat je wilt toevoegen. Ontbrekende gegevens blijven leeg en alles wordt als concept opgeslagen.</p>{summary}</div><details class="import-details"><summary>Bronnen en technische details</summary><ul>{notes}</ul><p>{credit}</p></details></section>{media_form}<form method="post" action="{ROOT}/batches/{id}/save" class="ai-form"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="workspace_id" value="{}"><section class="card"><h2 id="relation-title">Categorieën en andere pagina’s (optioneel)</h2><p class="field-hint" id="relation-hint">{relation_hint}</p><fieldset class="relation-picker" aria-labelledby="relation-title" aria-describedby="relation-hint"><div class="relation-groups">{relation_options}</div></fieldset></section><section class="card"><h2>Veldkoppeling</h2><p class="field-hint">Kies waar de gegevens worden opgeslagen. Controleer de voorgestelde koppelingen. Gebruik een URL-veld voor het logo. Een opgeslagen SerpApi-foto (Bedrijfsfoto) kun je aan een mediaveld koppelen.</p>{fields}</section>{cards}<section class="card"><label class="ai-checkbox"><input type="checkbox" name="reviewed" value="1" required> Ik heb de bedrijven en veldkoppelingen gecontroleerd.</label><div class="ai-form-footer"><p class="field-hint">{selection_hint}</p><button class="site-action" type="submit" {save_disabled}>Opslaan als concepten</button></div></section></form></section>"#,
         batch.businesses.len(),
         ctx.csrf,
         ctx.workspace_id
@@ -4110,6 +4130,47 @@ mod tests {
         form.insert("map_email".into(), "email".into());
         batch.businesses[0].duplicate = true;
         assert!(mapped_entries(&batch, &form, &schema).is_err());
+    }
+
+    #[test]
+    fn saved_photo_maps_to_a_media_field_but_not_to_url_fields() {
+        let schema = json!({"fields":[{"key":"afbeelding","label":"Afbeelding","kind":"media"},{"key":"link","label":"Link","kind":"url"},{"key":"omschrijving","label":"Omschrijving","kind":"rich_text"}]});
+        let mut item = business();
+        item.facts.insert(
+            "photo".into(),
+            format!("/uploads/{}/bakkerij-voorbeeld-1.jpg", "a".repeat(64)),
+        );
+        let batch = Batch {
+            source: Source::SerpApi,
+            with_ai: false,
+            businesses: vec![item],
+            category: "bakkerijen".into(),
+            district: "Almere Buiten".into(),
+            notes: vec![],
+            state: "ready".into(),
+        };
+        // The media field auto-matches the photo aliases.
+        assert_eq!(
+            auto_field(&schema, "photo", "foto|photo|afbeelding|image|bedrijfsfoto"),
+            Some("afbeelding")
+        );
+        let mut form = Values::from([
+            ("selected_0".into(), "1".into()),
+            ("map_photo".into(), "afbeelding".into()),
+        ]);
+        let (entries, _) = mapped_entries(&batch, &form, &schema).unwrap();
+        let url = entries[0]["f_afbeelding"].clone();
+        assert!(url.starts_with("/uploads/"));
+        assert!(content::valid_field_value("media", &url, &[]));
+        // A local /uploads path is not a valid url or rich_text field value, so
+        // those kinds cannot be selected as photo targets.
+        form.insert("map_photo".into(), "link".into());
+        assert!(mapped_entries(&batch, &form, &schema).is_err());
+        form.insert("map_photo".into(), "omschrijving".into());
+        assert!(mapped_entries(&batch, &form, &schema).is_err());
+        // Non-SerpApi sources never expose the photo mapping.
+        assert!(!source_field("photo", Source::Osm));
+        assert!(!source_field("photo", Source::Google));
     }
 
     #[test]

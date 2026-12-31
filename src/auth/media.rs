@@ -557,7 +557,7 @@ pub(super) async fn store_fetched_image(
     name: &str,
     alt: &str,
     data: Vec<u8>,
-) -> Result<u64, Response> {
+) -> Result<(u64, String), Response> {
     if name.is_empty() || name.chars().count() > 150 || name.chars().any(char::is_control) {
         return Err(failure(
             StatusCode::BAD_REQUEST,
@@ -608,6 +608,7 @@ pub(super) async fn store_fetched_image(
         ));
     }
     let key = super::new_token();
+    let url = format!("/uploads/{key}/{}", prepared.filename);
     let result = database(sqlx::query(&crate::db::sql("INSERT INTO media_assets (workspace_id, public_key, filename, original_name, mime_type, byte_size, width, height, alt_text, data, thumbnail, created_at, updated_at) SELECT id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP() FROM workspaces WHERE id = ? AND owner_id = ?"))
     .bind(key).bind(&prepared.filename).bind(&prepared.filename).bind(prepared.mime).bind(prepared.data.len() as u64)
     .bind(prepared.width).bind(prepared.height).bind(alt).bind(prepared.data).bind(prepared.thumbnail)
@@ -617,7 +618,7 @@ pub(super) async fn store_fetched_image(
     }
     let id = result.last_insert_id();
     database(tx.commit().await)?;
-    Ok(id)
+    Ok((id, url))
 }
 
 struct Asset {

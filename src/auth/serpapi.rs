@@ -439,6 +439,13 @@ pub(super) fn controls(item: &Business, batch_id: &str, index: usize) -> String 
         html.push_str(&format!(r#"<button type="submit" form="serpapi-preview" formaction="{ROOT}/batches/{batch_id}/serpapi/{index}/{kind}" class="secondary">{label}</button>"#));
     }
     html.push_str(r#"</div><p class="field-hint">Elke knop opent een nieuw tabblad en gebruikt één SerpApi-aanvraag. Reviews en foto’s worden niet opgeslagen of naar AI gestuurd.</p>"#);
+    if item
+        .facts
+        .get("photo")
+        .is_some_and(|value| !value.is_empty())
+    {
+        html.push_str(r#"<p class="field-hint"><strong>Foto opgeslagen</strong> in de mediabibliotheek. Koppel “Bedrijfsfoto” aan een mediaveld om hem mee te importeren.</p>"#);
+    }
     html
 }
 
@@ -709,7 +716,7 @@ async fn save_photo(
         .await
         .map_err(|_| failure(StatusCode::GATEWAY_TIMEOUT, "Foto niet bereikbaar."))?
         .map_err(|reason| failure(StatusCode::BAD_GATEWAY, reason))?;
-    let stored = crate::auth::media::store_fetched_image(
+    let (stored, url) = crate::auth::media::store_fetched_image(
         &state.pool,
         ctx.user.id,
         ctx.workspace_id,
@@ -718,10 +725,34 @@ async fn save_photo(
         bytes,
     )
     .await?;
-    Ok(web::redirect(
-        &headers,
-        &format!("/ord-manage/media/{stored}?uploaded=1"),
-    ))
+    // Link the saved photo into the batch so Veldkoppeling can map it to a
+    // media field. One atomic JSON_SET: no read-modify-write between saves.
+    let linked = sqlx::query(&crate::db::sql(&format!(
+        "UPDATE business_import_batches SET payload = JSON_SET(payload, '$.businesses[{index}].facts.photo', ?) WHERE id = ? AND workspace_id = ? AND user_id = ? AND consumed = 0"
+    )))
+    .bind(&url)
+    .bind(&id)
+    .bind(ctx.workspace_id)
+    .bind(ctx.user.id)
+    .execute(&state.pool)
+    .await
+    .map_err(|_| {
+        failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "De foto is opgeslagen, maar koppelen aan de import lukte niet.",
+        )
+    })?;
+    if linked.rows_affected() == 0 {
+        return Err(failure(
+            StatusCode::CONFLICT,
+            "De foto staat in je mediabibliotheek, maar de import is inmiddels opgeslagen of verlopen. Koppel de foto handmatig in de entry-editor.",
+        ));
+    }
+    let body = format!(
+        r#"<section class="card ai-compose"><h1>Foto opgeslagen</h1><p>De foto staat in je mediabibliotheek en is gekoppeld aan <strong>{}</strong>. Koppel bij Veldkoppeling “Bedrijfsfoto” aan een mediaveld om hem mee te importeren.</p><div class="import-actions"><a class="secondary" href="/ord-manage/media/{stored}">Bekijk in mediabibliotheek</a><a href="{ROOT}/batches/{id}">Terug naar je import</a></div></section>"#,
+        web::escape(&item.name)
+    );
+    Ok(page(&state, &ctx, Some(ID), "Foto opgeslagen", &body).await)
 }
 
 pub(super) fn routes() -> Router<AppState> {
