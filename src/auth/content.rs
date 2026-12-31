@@ -287,7 +287,7 @@ fn value<'a>(values: &'a Values, key: &str) -> &'a str {
 
 /// Valid `?status=` filter for the entries list — active entries are only ever
 /// `published` or `draft`, and the Trash view already scopes on its own status.
-fn status_filter<'a>(trash: bool, status: &'a str) -> &'a str {
+fn status_filter(trash: bool, status: &str) -> &str {
     if !trash && matches!(status, "published" | "draft") {
         status
     } else {
