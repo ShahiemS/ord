@@ -293,6 +293,7 @@
   .photo-save { display: grid; gap: 4px; }
   .photo-save label { margin: 4px 0 0; font-size: 13px; font-weight: 600; }
   .photo-save input { height: 42px; font-size: 14px; }
+  .photo-save .ai-checkbox { display: flex; align-items: center; gap: 8px; font-weight: 400; }
   .photo-save button { margin-top: 10px; }
   @media (max-width: 700px) { .import-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; } .import-progress { padding: 24px; } .import-progress-head { gap: 14px; } }
   .import-mapping { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; margin-top: 20px; }

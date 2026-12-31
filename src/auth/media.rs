@@ -22,6 +22,13 @@ const MAX_ACCOUNT: u64 = 250 * 1024 * 1024;
 const PAGE_SIZE: u64 = 24;
 pub(super) const ACCEPT: &str = ".png,.jpg,.jpeg,.webp,.gif,.pdf,.txt,.csv,.zip,.docx,.xlsx,.pptx";
 const METADATA: &str = "SELECT m.id, CAST(m.public_key AS CHAR CHARACTER SET utf8mb4) AS public_key, m.filename, m.original_name, m.mime_type, m.byte_size, m.width, m.height, m.alt_text FROM media_assets m JOIN workspaces w ON w.id = m.workspace_id";
+
+/// True for assets whose `/uploads/{key}/` URL prefix does not appear in any
+/// workspace content: entries (all statuses — Trash restores would break),
+/// site fields, menus, plugin settings and business import batches. The key
+/// prefix is checked rather than the filename so renamed files stay "used"
+/// through their `media_filenames` aliases.
+const UNUSED: &str = "NOT EXISTS (SELECT 1 FROM content_entries e JOIN content_types t ON t.id = e.content_type_id WHERE t.workspace_id = m.workspace_id AND LOCATE(CONCAT('/uploads/', m.public_key, '/'), CAST(e.data AS CHAR)) > 0) AND NOT EXISTS (SELECT 1 FROM site_fields s WHERE s.workspace_id = m.workspace_id AND LOCATE(CONCAT('/uploads/', m.public_key, '/'), s.field_value) > 0) AND NOT EXISTS (SELECT 1 FROM menus n WHERE n.workspace_id = m.workspace_id AND LOCATE(CONCAT('/uploads/', m.public_key, '/'), n.items) > 0) AND NOT EXISTS (SELECT 1 FROM business_import_batches b WHERE b.workspace_id = m.workspace_id AND LOCATE(CONCAT('/uploads/', m.public_key, '/'), CAST(b.payload AS CHAR)) > 0) AND NOT EXISTS (SELECT 1 FROM workspace_plugins p WHERE p.workspace_id = m.workspace_id AND LOCATE(CONCAT('/uploads/', m.public_key, '/'), CAST(p.settings AS CHAR)) > 0)";
 static IMAGE_JOBS: Semaphore = Semaphore::const_new(2);
 type Values = HashMap<String, String>;
 type PageResult = Result<Response, Response>;
@@ -259,10 +266,18 @@ fn with_extension(name: &str, extension: &str) -> String {
     format!("{stem}.{extension}")
 }
 
-fn prepare_upload(name: &str, data: Vec<u8>) -> Result<Prepared, &'static str> {
+fn prepare_upload(name: &str, data: Vec<u8>, compress: bool) -> Result<Prepared, &'static str> {
     let filename = normalized_filename(name)?;
-    if data.is_empty() || data.len() > MAX_FILE {
+    if data.is_empty() {
         return Err("Choose a non-empty file of 10 MB or smaller.");
+    }
+    if data.len() > MAX_FILE {
+        return if compress {
+            compress_image(&filename, &data, MAX_FILE)?
+                .ok_or("The image could not be compressed to 10 MB or smaller.")
+        } else {
+            Err("Choose a non-empty file of 10 MB or smaller.")
+        };
     }
     let extension = filename
         .rsplit_once('.')
@@ -345,6 +360,73 @@ fn prepare_upload(name: &str, data: Vec<u8>) -> Result<Prepared, &'static str> {
     Ok(prepared)
 }
 
+/// Re-encode an oversized flat image as a downscaled JPEG until it fits
+/// `limit`. Returns `None` for bytes that are not a PNG/JPEG/WebP image
+/// (a GIF would lose its frames, so it is never compressed).
+fn compress_image(
+    filename: &str,
+    data: &[u8],
+    limit: usize,
+) -> Result<Option<Prepared>, &'static str> {
+    let format = match image::guess_format(data) {
+        Ok(format @ (ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP)) => format,
+        _ => return Ok(None),
+    };
+    let mut reader = ImageReader::with_format(Cursor::new(data), format);
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader
+        .decode()
+        .map_err(|_| "The image is invalid or too large to process.")?;
+    // JPEG has no alpha channel — flatten transparency onto white.
+    let mut flat = image::RgbaImage::from_pixel(
+        image.width(),
+        image.height(),
+        image::Rgba([255, 255, 255, 255]),
+    );
+    image::imageops::overlay(&mut flat, &image.to_rgba8(), 0, 0);
+    let image = image::DynamicImage::ImageRgba8(flat);
+    for (scale, quality) in [
+        (1.0f64, 82u8),
+        (0.8, 80),
+        (0.62, 78),
+        (0.45, 75),
+        (0.32, 72),
+        (0.22, 70),
+    ] {
+        let width = ((f64::from(image.width()) * scale).round() as u32).max(1);
+        let height = ((f64::from(image.height()) * scale).round() as u32).max(1);
+        let candidate = if scale >= 1.0 {
+            image.clone()
+        } else {
+            image.resize(width, height, image::imageops::FilterType::Triangle)
+        };
+        let mut encoded = Cursor::new(Vec::new());
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, quality)
+            .encode_image(&candidate.to_rgb8())
+            .map_err(|_| "Could not compress the image.")?;
+        if encoded.get_ref().len() <= limit {
+            let mut thumbnail = Cursor::new(Vec::new());
+            candidate
+                .thumbnail(360, 240)
+                .write_to(&mut thumbnail, ImageFormat::Png)
+                .map_err(|_| "Could not create an image thumbnail.")?;
+            return Ok(Some(Prepared {
+                filename: with_extension(filename, "jpg"),
+                mime: "image/jpeg",
+                width: Some(candidate.width()),
+                height: Some(candidate.height()),
+                thumbnail: Some(thumbnail.into_inner()),
+                data: encoded.into_inner(),
+            }));
+        }
+    }
+    Ok(None)
+}
+
 async fn read_field(mut field: Field<'_>, limit: usize) -> Result<Vec<u8>, Response> {
     let mut bytes = Vec::new();
     while let Some(chunk) = field.chunk().await.map_err(|_| {
@@ -424,7 +506,11 @@ async fn read_upload_form(
     Ok((values, files))
 }
 
-async fn process_upload(name: String, bytes: Vec<u8>) -> Result<Prepared, Response> {
+async fn process_upload(
+    name: String,
+    bytes: Vec<u8>,
+    compress: bool,
+) -> Result<Prepared, Response> {
     let permit = IMAGE_JOBS.acquire().await.map_err(|_| {
         failure(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -433,7 +519,7 @@ async fn process_upload(name: String, bytes: Vec<u8>) -> Result<Prepared, Respon
     })?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        prepare_upload(&name, bytes).map_err(|message| format!("{name}: {message}"))
+        prepare_upload(&name, bytes, compress).map_err(|message| format!("{name}: {message}"))
     })
     .await
     .map_err(|_| {
@@ -496,7 +582,7 @@ async fn upload(
     }
     let mut batch = Vec::with_capacity(files.len());
     for (original_name, bytes) in files {
-        let prepared = process_upload(original_name.clone(), bytes).await?;
+        let prepared = process_upload(original_name.clone(), bytes, false).await?;
         batch.push((original_name, prepared));
     }
     let mut uploaded = Vec::with_capacity(batch.len());
@@ -557,6 +643,7 @@ pub(super) async fn store_fetched_image(
     name: &str,
     alt: &str,
     data: Vec<u8>,
+    compress: bool,
 ) -> Result<(u64, String), Response> {
     if name.is_empty() || name.chars().count() > 150 || name.chars().any(char::is_control) {
         return Err(failure(
@@ -584,7 +671,7 @@ pub(super) async fn store_fetched_image(
     };
     let stem = clean_stem(name.rsplit_once('.').map_or(name, |(stem, _)| stem));
     let stem: String = stem.chars().take(179 - extension.len()).collect();
-    let prepared = process_upload(format!("{stem}.{extension}"), data).await?;
+    let prepared = process_upload(format!("{stem}.{extension}"), data, compress).await?;
     let mut tx = database(pool.begin().await)?;
     database(
         sqlx::query(&crate::db::sql(
@@ -825,21 +912,32 @@ async fn library(
     Query(query): Query<Values>,
 ) -> PageResult {
     let ctx = context(&state, &headers).await?;
+    let unused = value(&query, "filter") == "unused";
     let total: i64 = database(sqlx::query_scalar(&crate::db::sql("SELECT COUNT(*) FROM media_assets m JOIN workspaces w ON w.id = m.workspace_id WHERE m.workspace_id = ? AND w.owner_id = ?"))
         .bind(ctx.workspace_id).bind(ctx.user.id).fetch_one(&state.pool).await)?;
-    let pages = (total as u64).div_ceil(PAGE_SIZE).max(1);
+    let unused_total: i64 = database(sqlx::query_scalar(&crate::db::sql(&format!("SELECT COUNT(*) FROM media_assets m JOIN workspaces w ON w.id = m.workspace_id WHERE m.workspace_id = ? AND w.owner_id = ? AND {UNUSED}")))
+        .bind(ctx.workspace_id).bind(ctx.user.id).fetch_one(&state.pool).await)?;
+    let shown = if unused { unused_total } else { total };
+    let pages = (shown as u64).div_ceil(PAGE_SIZE).max(1);
     let current = value(&query, "page")
         .parse::<u64>()
         .unwrap_or(1)
         .clamp(1, pages);
-    let rows = database(sqlx::query(&crate::db::sql(&format!("{METADATA} WHERE m.workspace_id = ? AND w.owner_id = ? ORDER BY m.created_at DESC, m.id DESC LIMIT ? OFFSET ?")))
+    let only = if unused {
+        format!(" AND {UNUSED}")
+    } else {
+        String::new()
+    };
+    let rows = database(sqlx::query(&crate::db::sql(&format!("{METADATA} WHERE m.workspace_id = ? AND w.owner_id = ?{only} ORDER BY m.created_at DESC, m.id DESC LIMIT ? OFFSET ?")))
         .bind(ctx.workspace_id).bind(ctx.user.id).bind(PAGE_SIZE).bind((current - 1) * PAGE_SIZE).fetch_all(&state.pool).await)?;
     let cards = rows
         .into_iter()
         .map(Asset::from_row)
         .map(|asset| asset_card(&asset))
         .collect::<String>();
-    let cards = if cards.is_empty() {
+    let cards = if cards.is_empty() && unused {
+        r#"<section class="col-span-full flex flex-col items-center rounded-xl border border-slate-200 bg-white px-6 py-12 text-center"><h2 class="mb-2 mt-5 text-2xl">Everything is in use.</h2><p class="text-slate-500">No unreferenced files found in this workspace.</p></section>"#.to_owned()
+    } else if cards.is_empty() {
         format!(
             r#"<section class="col-span-full flex flex-col items-center rounded-xl border border-slate-200 bg-white px-6 py-12 text-center">{}<h2 class="mb-2 mt-5 text-2xl">A home for your images and files.</h2><p class="text-slate-500">Choose Upload media to add your first image or file.</p></section>"#,
             file_icon()
@@ -847,16 +945,17 @@ async fn library(
     } else {
         cards
     };
+    let filter = if unused { "filter=unused&" } else { "" };
     let mut pagination = String::new();
     if current > 1 {
         pagination.push_str(&format!(
-            r#"<a href="/ord-manage/media?page={}">Previous</a>"#,
+            r#"<a href="/ord-manage/media?{filter}page={}">Previous</a>"#,
             current - 1
         ));
     }
     if current < pages {
         pagination.push_str(&format!(
-            r#"<a class="ml-auto" href="/ord-manage/media?page={}">Next</a>"#,
+            r#"<a class="ml-auto" href="/ord-manage/media?{filter}page={}">Next</a>"#,
             current + 1
         ));
     }
@@ -892,8 +991,24 @@ async fn library(
         upload
     };
     let hidden = hidden(&ctx);
+    let all_current = if unused {
+        ""
+    } else {
+        r#" aria-current="page""#
+    };
+    let unused_current = if unused {
+        r#" aria-current="page""#
+    } else {
+        ""
+    };
+    let heading = if unused { "Unused media" } else { "Your media" };
+    let unused_note = if unused {
+        r#"<p class="mb-5 text-sm text-slate-500">These files are not referenced by any entry, site field, menu, plugin setting or business import. References inside theme files cannot be detected — check the list before deleting.</p>"#
+    } else {
+        ""
+    };
     let body = format!(
-        r#"<section class="w-full"><header class="mb-6 flex flex-wrap items-start justify-between gap-4"><div><h1>Media library</h1><p class="text-slate-500">Your workspace's images, documents, and useful little extras.</p></div><a class="inline-flex shrink-0 items-center gap-2 rounded-md bg-brand px-4 py-3 font-semibold text-white hover:bg-brand-dark hover:text-white" href="/ord-manage/media?upload=1" data-open-media-upload aria-controls="media-upload-dialog" aria-haspopup="dialog"><svg class="size-5" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Upload media</a></header>{message}{upload}<div class="mb-4 flex items-center justify-between gap-4"><h2 class="m-0 text-xl">Your media</h2><span class="text-sm text-slate-500">{total} files · Page {current} of {pages}</span></div><form method="post" action="/ord-manage/media/delete">{hidden}<div class="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3" data-media-bulk><label class="flex cursor-pointer items-center gap-2 text-sm font-semibold"><input class="size-4 accent-brand" type="checkbox" data-media-select-all>Select all</label><span class="text-sm text-slate-500" data-media-bulk-count></span><button class="ml-auto inline-flex items-center gap-2 rounded-md border border-red-200 bg-white px-3 py-2 text-sm font-semibold text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50" type="submit" data-media-bulk-delete disabled><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg>Delete selected</button></div><div class="grid grid-cols-1 gap-5 min-[500px]:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">{cards}</div></form><nav class="mt-6 flex gap-4" aria-label="Media pages">{pagination}</nav><script src="/assets/media.js" defer></script></section>"#
+        r#"<section class="w-full"><header class="mb-6 flex flex-wrap items-start justify-between gap-4"><div><h1>Media library</h1><p class="text-slate-500">Your workspace's images, documents, and useful little extras.</p></div><a class="inline-flex shrink-0 items-center gap-2 rounded-md bg-brand px-4 py-3 font-semibold text-white hover:bg-brand-dark hover:text-white" href="/ord-manage/media?upload=1" data-open-media-upload aria-controls="media-upload-dialog" aria-haspopup="dialog"><svg class="size-5" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Upload media</a></header>{message}{upload}<nav class="forms-nav" aria-label="Media filters"><a href="/ord-manage/media"{all_current}>All files ({total})</a><a href="/ord-manage/media?filter=unused"{unused_current}>Unused files ({unused_total})</a></nav>{unused_note}<div class="mb-4 flex items-center justify-between gap-4"><h2 class="m-0 text-xl">{heading}</h2><span class="text-sm text-slate-500">{shown} files · Page {current} of {pages}</span></div><form method="post" action="/ord-manage/media/delete">{hidden}<div class="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3" data-media-bulk><label class="flex cursor-pointer items-center gap-2 text-sm font-semibold"><input class="size-4 accent-brand" type="checkbox" data-media-select-all>Select all</label><span class="text-sm text-slate-500" data-media-bulk-count></span><button class="ml-auto inline-flex items-center gap-2 rounded-md border border-red-200 bg-white px-3 py-2 text-sm font-semibold text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50" type="submit" data-media-bulk-delete disabled><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg>Delete selected</button></div><div class="grid grid-cols-1 gap-5 min-[500px]:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">{cards}</div></form><nav class="mt-6 flex gap-4" aria-label="Media pages">{pagination}</nav><script src="/assets/media.js" defer></script></section>"#
     );
     Ok(page(&state, &ctx, "Media", &body).await)
 }
@@ -1073,7 +1188,7 @@ async fn replace_image(
             "Choose an image to replace this file.",
         )
     })?;
-    let prepared = process_upload(name, bytes).await?;
+    let prepared = process_upload(name, bytes, false).await?;
     if !prepared.mime.starts_with("image/") {
         return Err(failure(
             StatusCode::BAD_REQUEST,
@@ -1460,7 +1575,7 @@ mod tests {
             ("photo.gif", ImageFormat::Gif, "image/gif"),
         ] {
             let bytes = image_bytes(format);
-            let media = prepare_upload(name, bytes.clone()).unwrap();
+            let media = prepare_upload(name, bytes.clone(), false).unwrap();
             assert_eq!(media.mime, mime);
             assert_eq!(media.data, bytes);
             assert_eq!((media.width, media.height), (Some(4), Some(3)));
@@ -1468,15 +1583,15 @@ mod tests {
             assert!(thumb.width() <= 360 && thumb.height() <= 240);
         }
         assert_eq!(
-            prepare_upload("Summer photo.png", image_bytes(ImageFormat::Png))
+            prepare_upload("Summer photo.png", image_bytes(ImageFormat::Png), false)
                 .unwrap()
                 .filename,
             "Summer-photo.png"
         );
-        assert!(prepare_upload("notes.txt", b"Hello\nworld\t!".to_vec()).is_ok());
-        assert!(prepare_upload("data.csv", b"name,value\nfirst,42".to_vec()).is_ok());
+        assert!(prepare_upload("notes.txt", b"Hello\nworld\t!".to_vec(), false).is_ok());
+        assert!(prepare_upload("data.csv", b"name,value\nfirst,42".to_vec(), false).is_ok());
         assert_eq!(
-            prepare_upload("guide.pdf", b"%PDF-1.4\nexample".to_vec())
+            prepare_upload("guide.pdf", b"%PDF-1.4\nexample".to_vec(), false)
                 .unwrap()
                 .mime,
             "application/pdf"
@@ -1491,7 +1606,7 @@ mod tests {
             ("empty.txt", vec![]),
             ("large.txt", vec![b'a'; MAX_FILE + 1]),
         ] {
-            assert!(prepare_upload(name, bytes).is_err(), "{name}");
+            assert!(prepare_upload(name, bytes, false).is_err(), "{name}");
         }
         assert!(valid_alt("A blue sky"));
         assert!(valid_alt(&"猫".repeat(500)));
@@ -1505,6 +1620,55 @@ mod tests {
         assert!(!super::super::permalinks::valid_pattern(
             "/ord-manage/media/{slug}"
         ));
+    }
+
+    #[test]
+    fn compression_downscales_images_to_fit_and_never_touches_other_types() {
+        // High-entropy pixels keep even the first JPEG encode above 8 KB, so
+        // the scale/quality steps are guaranteed to downscale before fitting.
+        let mut seed = 0x9e3779b9u32;
+        let noise = image::RgbImage::from_fn(640, 480, |_, _| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            image::Rgb([(seed >> 24) as u8, (seed >> 16) as u8, (seed >> 8) as u8])
+        });
+        let mut png = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(noise)
+            .write_to(&mut png, ImageFormat::Png)
+            .unwrap();
+        let prepared = compress_image("photo.png", png.get_ref(), 8000)
+            .unwrap()
+            .unwrap();
+        assert_eq!(prepared.mime, "image/jpeg");
+        assert_eq!(prepared.filename, "photo.jpg");
+        assert!(prepared.data.len() <= 8000);
+        assert!(prepared.width.unwrap() < 640);
+        assert_eq!(
+            image::guess_format(&prepared.data).unwrap(),
+            ImageFormat::Jpeg
+        );
+        let decoded = image::load_from_memory(&prepared.data).unwrap();
+        assert_eq!(
+            (decoded.width(), decoded.height()),
+            (prepared.width.unwrap(), prepared.height.unwrap())
+        );
+        assert!(prepared.thumbnail.is_some());
+        // Only flat PNG/JPEG/WebP bytes are compressed — GIF keeps its frames.
+        assert!(
+            compress_image("anim.gif", &image_bytes(ImageFormat::Gif), 1)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            compress_image("notes.txt", b"hello".as_slice(), 1)
+                .unwrap()
+                .is_none()
+        );
+        // An impossible limit still reports failure instead of looping forever.
+        assert!(
+            compress_image("photo.png", png.get_ref(), 1)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -2049,7 +2213,7 @@ mod tests {
             replacement
         );
         let jpeg = colored_image(ImageFormat::Jpeg, 12, 7);
-        let prepared = prepare_upload("new.jpg", jpeg.clone()).unwrap();
+        let prepared = prepare_upload("new.jpg", jpeg.clone(), false).unwrap();
         let cost = prepared.data.len() as u64 + prepared.thumbnail.unwrap().len() as u64;
         sqlx::query(&crate::db::sql(
             "UPDATE media_assets SET byte_size = ? WHERE id = ?",
@@ -2423,6 +2587,47 @@ mod tests {
         );
         let (_, _, body) = request(&app, "GET", "/ord-manage/media", vec![], &cookies, "").await;
         assert!(String::from_utf8_lossy(&body).contains("Summer photo.png"));
+        // The unused filter lists files not referenced by workspace content.
+        let (_, _, body) = request(
+            &app,
+            "GET",
+            "/ord-manage/media?filter=unused",
+            vec![],
+            &cookies,
+            "",
+        )
+        .await;
+        let html = String::from_utf8_lossy(&body);
+        assert!(html.contains("Summer photo.png"));
+        assert!(html.contains("Unused files (1)"));
+        assert!(html.contains("Unused media"));
+        // A reference inside entry data keeps the file out of the list.
+        let collection = sqlx::query(&crate::db::sql(
+            "INSERT INTO content_types (workspace_id, name, slug, description, permalink_pattern, created_at) VALUES (?, 'Articles', 'articles', '', '/articles/{slug}', UTC_TIMESTAMP())",
+        )).bind(site).execute(&pool).await.unwrap().last_insert_id();
+        sqlx::query(&crate::db::sql(
+            "INSERT INTO content_entries (content_type_id, title, slug, status, data, created_at, updated_at) VALUES (?, 'Uses photo', 'uses-photo', 'draft', ?, UTC_TIMESTAMP(), UTC_TIMESTAMP())",
+        )).bind(collection).bind(format!(r#"{{"hero":"{url}"}}"#)).execute(&pool).await.unwrap();
+        let (_, _, body) = request(
+            &app,
+            "GET",
+            "/ord-manage/media?filter=unused",
+            vec![],
+            &cookies,
+            "",
+        )
+        .await;
+        let html = String::from_utf8_lossy(&body);
+        assert!(!html.contains("Summer photo.png"));
+        assert!(html.contains("Unused files (0)"));
+        assert!(html.contains("Everything is in use."));
+        sqlx::query(&crate::db::sql(
+            "DELETE FROM content_entries WHERE content_type_id = ?",
+        ))
+        .bind(collection)
+        .execute(&pool)
+        .await
+        .unwrap();
         let (_, _, body) =
             request(&app, "GET", "/ord-manage/media", vec![], &bob_cookies, "").await;
         assert!(!String::from_utf8_lossy(&body).contains("Summer photo.png"));

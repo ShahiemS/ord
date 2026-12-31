@@ -500,7 +500,7 @@ fn media_html(data: &Value, kind: &str, save: Option<&PhotoSave>) -> String {
             html.push_str(&format!(r#"<a target="_blank" rel="noopener noreferrer" href="{full}"><img width="220" height="160" loading="lazy" referrerpolicy="no-referrer" src="{url}" alt="Bedrijfsfoto op Google Maps"></a>"#));
             if let Some(save) = save {
                 html.push_str(&format!(
-                    r#"<form method="post" action="{ROOT}/batches/{}/serpapi/{}/photo" class="photo-save"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="workspace_id" value="{}"><input type="hidden" name="image" value="{full}"><label>Bestandsnaam<input name="filename" value="{}-{}.jpg" maxlength="150" required></label><label>Alt-tekst<input name="alt_text" value="{}" maxlength="500"></label><button class="secondary" type="submit">Opslaan in mediabibliotheek</button></form>"#,
+                    r#"<form method="post" action="{ROOT}/batches/{}/serpapi/{}/photo" class="photo-save"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="workspace_id" value="{}"><input type="hidden" name="image" value="{full}"><label>Bestandsnaam<input name="filename" value="{}-{}.jpg" maxlength="150" required></label><label>Alt-tekst<input name="alt_text" value="{}" maxlength="500"></label><label class="ai-checkbox"><input type="checkbox" name="compress" value="1"> Grote foto’s verkleinen naar max. 10 MB</label><button class="secondary" type="submit">Opslaan in mediabibliotheek</button></form>"#,
                     save.batch_id,
                     save.index,
                     save.csrf,
@@ -625,7 +625,11 @@ async fn preview(
 // Saving a chosen photo is an explicit, authenticated one-off download of a
 // Google-hosted image. The robots handling exists for business websites;
 // googleusercontent serves these assets for display purposes.
-async fn fetch_photo(url: &url::Url) -> Result<Vec<u8>, &'static str> {
+/// Fetch cap for photos the user asked to compress: beyond this, download
+/// time and decode cost are no longer worth it (photos stay ≤ 10 MB without it).
+const MAX_COMPRESS_FETCH: usize = 40 * 1024 * 1024;
+
+async fn fetch_photo(url: &url::Url, limit: usize) -> Result<Vec<u8>, &'static str> {
     let host = url.host_str().ok_or("Geen host.")?;
     let addresses = tokio::net::lookup_host((host, 443))
         .await
@@ -666,8 +670,12 @@ async fn fetch_photo(url: &url::Url) -> Result<Vec<u8>, &'static str> {
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| "Foto onleesbaar.")? {
-        if bytes.len() + chunk.len() > crate::auth::media::MAX_FILE {
-            return Err("Foto is te groot (maximaal 10 MB).");
+        if bytes.len() + chunk.len() > limit {
+            return Err(if limit > crate::auth::media::MAX_FILE {
+                "Foto is te groot om te verkleinen (maximaal 40 MB download)."
+            } else {
+                "Foto is te groot (maximaal 10 MB). Vink verkleinen aan en probeer opnieuw."
+            });
         }
         bytes.extend_from_slice(&chunk);
     }
@@ -706,13 +714,19 @@ async fn save_photo(
         .ok_or_else(|| failure(StatusCode::BAD_REQUEST, "Ongeldige foto-URL."))?;
     let name = values.get("filename").map_or("", String::as_str).trim();
     let alt = values.get("alt_text").map_or("", String::as_str).trim();
+    let compress = values.get("compress").is_some_and(|v| v == "1");
     static PHOTO_JOBS: LazyLock<tokio::sync::Semaphore> =
         LazyLock::new(|| tokio::sync::Semaphore::new(2));
     let _permit = PHOTO_JOBS
         .acquire()
         .await
         .map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE, "Probeer opnieuw."))?;
-    let bytes = tokio::time::timeout(Duration::from_secs(20), fetch_photo(&url))
+    let limit = if compress {
+        MAX_COMPRESS_FETCH
+    } else {
+        crate::auth::media::MAX_FILE
+    };
+    let bytes = tokio::time::timeout(Duration::from_secs(20), fetch_photo(&url, limit))
         .await
         .map_err(|_| failure(StatusCode::GATEWAY_TIMEOUT, "Foto niet bereikbaar."))?
         .map_err(|reason| failure(StatusCode::BAD_GATEWAY, reason))?;
@@ -723,6 +737,7 @@ async fn save_photo(
         name,
         alt,
         bytes,
+        compress,
     )
     .await?;
     // Link the saved photo into the batch so Veldkoppeling can map it to a
