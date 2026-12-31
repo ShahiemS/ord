@@ -1187,13 +1187,21 @@ async fn entries(
         .copied()
         .collect();
     let trash = value(&flags, "view") == "trash";
+    let search = value(&flags, "q").trim();
+    if search.chars().count() > 100 || search.chars().any(char::is_control) {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "Use a shorter title to search.",
+        ));
+    }
     let counts = database(sqlx::query(&crate::db::sql(
         "SELECT COUNT(CASE WHEN status <> 'trash' THEN 1 END) AS active_count, COUNT(CASE WHEN status = 'trash' THEN 1 END) AS trash_count FROM content_entries WHERE content_type_id = ?",
     )).bind(id).fetch_one(&state.pool).await)?;
     let active_count: i64 = counts.get("active_count");
     let trash_count: i64 = counts.get("trash_count");
-    let rows = database(sqlx::query(&crate::db::sql("SELECT e.id, e.title, e.status, e.slug, e.hidden, CAST(e.data AS CHAR) AS data, DATE_FORMAT(e.updated_at, '%Y-%m-%d %H:%i:%s') AS updated, w.timezone, w.date_format, w.time_format, w.homepage_entry_id FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE t.id = ? AND w.id = ? AND w.owner_id = ? AND (e.status = 'trash') = ? ORDER BY e.updated_at DESC, e.id DESC"))
-        .bind(id).bind(ctx.workspace_id).bind(ctx.user.id).bind(trash).fetch_all(&state.pool).await)?;
+    let rows = database(sqlx::query(&crate::db::sql("SELECT e.id, e.title, e.status, e.slug, e.hidden, CAST(e.data AS CHAR) AS data, DATE_FORMAT(e.updated_at, '%Y-%m-%d %H:%i:%s') AS updated, w.timezone, w.date_format, w.time_format, w.homepage_entry_id FROM content_entries e JOIN content_types t ON t.id = e.content_type_id JOIN workspaces w ON w.id = t.workspace_id WHERE t.id = ? AND w.id = ? AND w.owner_id = ? AND (e.status = 'trash') = ? AND (? = '' OR LOCATE(?, CONCAT(e.title, '\\n', IFNULL(e.slug, ''))) > 0) ORDER BY e.updated_at DESC, e.id DESC"))
+        .bind(id).bind(ctx.workspace_id).bind(ctx.user.id).bind(trash).bind(search).bind(search).fetch_all(&state.pool).await)?;
+    let result_count = rows.len();
     let mut cards = String::new();
     let mut restore_forms = String::new();
     for row in rows {
@@ -1312,7 +1320,13 @@ async fn entries(
         ));
     }
     let has_entries = !cards.is_empty();
-    if !has_entries && trash {
+    let view_query = if trash { "?view=trash" } else { "" };
+    if !has_entries && !search.is_empty() {
+        cards = format!(
+            r#"<section class="card text-center"><h2>No entries match &ldquo;{}&rdquo;</h2><p class="text-slate-500">Try a different search term or <a class="font-semibold text-brand underline-offset-4 hover:underline" href="/ord-manage/content-types/{id}/entries{view_query}">show all entries</a>.</p></section>"#,
+            web::escape(search)
+        );
+    } else if !has_entries && trash {
         cards = r#"<section class="card text-center"><h2>Trash is empty</h2><p class="text-slate-500">Entries you move to Trash will appear here. Restore them as drafts or delete them permanently.</p></section>"#.to_owned();
     } else if !has_entries {
         cards = format!(
@@ -1387,8 +1401,30 @@ async fn entries(
     } else {
         ""
     };
+    let view_input = if trash {
+        r#"<input type="hidden" name="view" value="trash">"#
+    } else {
+        ""
+    };
+    let search_form = format!(
+        r#"<form class="mb-5 flex flex-wrap items-center gap-2" method="get" action="/ord-manage/content-types/{id}/entries" role="search">{view_input}<label class="sr-only" for="entry-search">Search entries</label><input id="entry-search" class="h-11 w-full min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-3 text-sm sm:max-w-sm" type="search" name="q" value="{}" maxlength="100" placeholder="Search by title or slug" autocomplete="off"><button class="inline-flex h-11 shrink-0 items-center gap-2 rounded-md border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-600 transition-colors hover:border-slate-300 hover:text-slate-800" type="submit"><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4.5-4.5"/></svg>Search</button></form>"#,
+        web::escape(search)
+    );
+    let search_note = if search.is_empty() {
+        String::new()
+    } else {
+        let word = if result_count == 1 {
+            "entry"
+        } else {
+            "entries"
+        };
+        format!(
+            r#"<p class="mb-5 text-sm text-slate-500">{result_count} {word} found for <strong>&ldquo;{}&rdquo;</strong>. <a class="font-semibold text-brand underline-offset-4 hover:underline" href="/ord-manage/content-types/{id}/entries{view_query}">Clear search</a></p>"#,
+            web::escape(search)
+        )
+    };
     let body = format!(
-        r#"<section class="w-full"><div class="mb-6 flex flex-col items-start justify-between gap-6 sm:flex-row"><div><p class="mb-2 text-xs font-bold tracking-[.12em] text-slate-500">COLLECTION ENTRIES</p><h1>{name}</h1><a class="text-sm font-semibold text-brand underline-offset-4 hover:underline" href="/ord-manage/content-types/{id}">Fields &amp; settings</a></div><div class="flex shrink-0 flex-wrap items-center gap-2">{column_picker}<a class="inline-flex items-center gap-2 rounded-md border border-slate-200 px-4 py-3 text-sm font-semibold text-slate-600 no-underline transition-colors hover:border-slate-300 hover:text-slate-800" href="/ord-manage/content-types/{id}/import"><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 16v5h16v-5"/></svg>Import CSV</a><a class="inline-flex items-center gap-2 rounded-md bg-brand px-4 py-3 text-sm font-semibold text-white no-underline transition-colors hover:bg-brand-dark hover:text-white" href="/ord-manage/content-types/{id}/entries/new"><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add entry</a></div></div><nav class="forms-nav" aria-label="Entry views"><a href="/ord-manage/content-types/{id}/entries"{active_current}>All entries ({active_count})</a><a href="/ord-manage/content-types/{id}/entries?view=trash"{trash_current}>Trash ({trash_count})</a></nav>{message}{trash_note}{list}<script src="/assets/content.js" defer></script></section>"#
+        r#"<section class="w-full"><div class="mb-6 flex flex-col items-start justify-between gap-6 sm:flex-row"><div><p class="mb-2 text-xs font-bold tracking-[.12em] text-slate-500">COLLECTION ENTRIES</p><h1>{name}</h1><a class="text-sm font-semibold text-brand underline-offset-4 hover:underline" href="/ord-manage/content-types/{id}">Fields &amp; settings</a></div><div class="flex shrink-0 flex-wrap items-center gap-2">{column_picker}<a class="inline-flex items-center gap-2 rounded-md border border-slate-200 px-4 py-3 text-sm font-semibold text-slate-600 no-underline transition-colors hover:border-slate-300 hover:text-slate-800" href="/ord-manage/content-types/{id}/import"><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 16v5h16v-5"/></svg>Import CSV</a><a class="inline-flex items-center gap-2 rounded-md bg-brand px-4 py-3 text-sm font-semibold text-white no-underline transition-colors hover:bg-brand-dark hover:text-white" href="/ord-manage/content-types/{id}/entries/new"><svg class="size-4" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add entry</a></div></div><nav class="forms-nav" aria-label="Entry views"><a href="/ord-manage/content-types/{id}/entries"{active_current}>All entries ({active_count})</a><a href="/ord-manage/content-types/{id}/entries?view=trash"{trash_current}>Trash ({trash_count})</a></nav>{message}{trash_note}{search_form}{search_note}{list}<script src="/assets/content.js" defer></script></section>"#
     );
     Ok(page(
         &state,

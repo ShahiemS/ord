@@ -192,6 +192,25 @@ struct Prepared {
     data: Vec<u8>,
 }
 
+fn clean_stem(stem: &str) -> String {
+    let stem: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let stem = stem.trim_matches('-');
+    if stem.is_empty() {
+        "file".into()
+    } else {
+        stem.into()
+    }
+}
+
 fn normalized_filename(name: &str) -> Result<String, &'static str> {
     if name.is_empty()
         || name.chars().count() > 180
@@ -206,22 +225,7 @@ fn normalized_filename(name: &str) -> Result<String, &'static str> {
         .rsplit_once('.')
         .ok_or("Choose a supported file type.")?;
     let extension = extension.to_ascii_lowercase();
-    let stem: String = stem
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    let stem = stem.trim_matches('-');
-    Ok(format!(
-        "{}.{}",
-        if stem.is_empty() { "file" } else { stem },
-        extension
-    ))
+    Ok(format!("{}.{}", clean_stem(stem), extension))
 }
 
 fn filename_matches_mime(name: &str, mime: &str) -> bool {
@@ -541,6 +545,79 @@ async fn upload(
     }
     database(tx.commit().await)?;
     Ok(upload_response(&headers, uploaded))
+}
+
+// Store an image fetched server-side (for example a Google Maps photo chosen in
+// Business Importer) in the workspace media library. The extension always comes
+// from the sniffed image format, never from the requested name.
+pub(super) async fn store_fetched_image(
+    pool: &MySqlPool,
+    user_id: u64,
+    workspace_id: u64,
+    name: &str,
+    alt: &str,
+    data: Vec<u8>,
+) -> Result<u64, Response> {
+    if name.is_empty() || name.chars().count() > 150 || name.chars().any(char::is_control) {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "Choose a file name of 1-150 characters, without control characters.",
+        ));
+    }
+    if !valid_alt(alt) {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "Alt text must be 500 characters or fewer, without control characters.",
+        ));
+    }
+    let extension = match image::guess_format(&data) {
+        Ok(ImageFormat::Png) => "png",
+        Ok(ImageFormat::Jpeg) => "jpg",
+        Ok(ImageFormat::WebP) => "webp",
+        Ok(ImageFormat::Gif) => "gif",
+        _ => {
+            return Err(failure(
+                StatusCode::BAD_REQUEST,
+                "The fetched file is not a PNG, JPEG, WebP or GIF image.",
+            ));
+        }
+    };
+    let stem = clean_stem(name.rsplit_once('.').map_or(name, |(stem, _)| stem));
+    let stem: String = stem.chars().take(179 - extension.len()).collect();
+    let prepared = process_upload(format!("{stem}.{extension}"), data).await?;
+    let mut tx = database(pool.begin().await)?;
+    database(
+        sqlx::query(&crate::db::sql(
+            "SELECT id FROM users WHERE id = ? FOR UPDATE",
+        ))
+        .bind(user_id)
+        .fetch_one(&mut *tx)
+        .await,
+    )?;
+    let used: u64 = database(sqlx::query_scalar(&crate::db::sql("SELECT CAST(COALESCE(SUM(m.byte_size + COALESCE(OCTET_LENGTH(m.thumbnail), 0)), 0) AS UNSIGNED) FROM media_assets m JOIN workspaces w ON w.id = m.workspace_id WHERE w.owner_id = ?"))
+        .bind(user_id).fetch_one(&mut *tx).await)?;
+    let added = prepared.data.len() as u64
+        + prepared
+            .thumbnail
+            .as_ref()
+            .map_or(0, |data| data.len() as u64);
+    if used.saturating_add(added) > MAX_ACCOUNT {
+        return Err(failure(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Your account's 250 MB media storage limit has been reached. Delete unused media before uploading.",
+        ));
+    }
+    let key = super::new_token();
+    let result = database(sqlx::query(&crate::db::sql("INSERT INTO media_assets (workspace_id, public_key, filename, original_name, mime_type, byte_size, width, height, alt_text, data, thumbnail, created_at, updated_at) SELECT id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP() FROM workspaces WHERE id = ? AND owner_id = ?"))
+    .bind(key).bind(&prepared.filename).bind(&prepared.filename).bind(prepared.mime).bind(prepared.data.len() as u64)
+    .bind(prepared.width).bind(prepared.height).bind(alt).bind(prepared.data).bind(prepared.thumbnail)
+    .bind(workspace_id).bind(user_id).execute(&mut *tx).await)?;
+    if result.rows_affected() == 0 {
+        return Err(failure(StatusCode::NOT_FOUND, "Workspace not found."));
+    }
+    let id = result.last_insert_id();
+    database(tx.commit().await)?;
+    Ok(id)
 }
 
 struct Asset {

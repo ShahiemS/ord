@@ -4145,6 +4145,10 @@ mod tests {
                 "POST",
                 format!("{ROOT}/batches/{}/serpapi/0/photos", "a".repeat(64)),
             ),
+            (
+                "POST",
+                format!("{ROOT}/batches/{}/serpapi/0/photo", "a".repeat(64)),
+            ),
             ("GET", format!("{ROOT}/batches/{}/logos/0", "a".repeat(64))),
             ("GET", ROOT.to_owned()),
             ("POST", format!("{ROOT}/start")),

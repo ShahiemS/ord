@@ -442,7 +442,7 @@ pub(super) fn controls(item: &Business, batch_id: &str, index: usize) -> String 
     html
 }
 
-fn media_link(raw: &str, photo: bool) -> Option<String> {
+fn media_url(raw: &str, photo: bool) -> Option<url::Url> {
     let url = ai::source_url(raw)?;
     if url.scheme() != "https" || url.port().is_some() || raw.len() > 4096 {
         return None;
@@ -460,11 +460,25 @@ fn media_link(raw: &str, photo: bool) -> Option<String> {
         matches!(host, "www.google.com" | "maps.google.com" | "www.google.nl")
             && url.path().starts_with("/maps/")
     };
-    allowed.then(|| web::escape(url.as_str()))
+    allowed.then_some(url)
 }
 
-fn media_html(data: &Value, kind: &str) -> String {
+fn media_link(raw: &str, photo: bool) -> Option<String> {
+    media_url(raw, photo).map(|url| web::escape(url.as_str()))
+}
+
+struct PhotoSave<'a> {
+    csrf: &'a str,
+    workspace_id: u64,
+    batch_id: &'a str,
+    index: usize,
+    filename: String,
+    alt: String,
+}
+
+fn media_html(data: &Value, kind: &str, save: Option<&PhotoSave>) -> String {
     let mut html = String::new();
+    let mut photos = 0usize;
     for row in data[kind].as_array().into_iter().flatten().take(12) {
         if kind == "photos" {
             let Some(url) = row["thumbnail"].as_str().and_then(|v| media_link(v, true)) else {
@@ -474,7 +488,22 @@ fn media_html(data: &Value, kind: &str) -> String {
                 .as_str()
                 .and_then(|v| media_link(v, true))
                 .unwrap_or_else(|| url.clone());
+            photos += 1;
+            html.push_str(r#"<div class="photo-option">"#);
             html.push_str(&format!(r#"<a target="_blank" rel="noopener noreferrer" href="{full}"><img width="220" height="160" loading="lazy" referrerpolicy="no-referrer" src="{url}" alt="Bedrijfsfoto op Google Maps"></a>"#));
+            if let Some(save) = save {
+                html.push_str(&format!(
+                    r#"<form method="post" action="{ROOT}/batches/{}/serpapi/{}/photo" class="photo-save"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="workspace_id" value="{}"><input type="hidden" name="image" value="{full}"><label>Bestandsnaam<input name="filename" value="{}-{}.jpg" maxlength="150" required></label><label>Alt-tekst<input name="alt_text" value="{}" maxlength="500"></label><button class="secondary" type="submit">Opslaan in mediabibliotheek</button></form>"#,
+                    save.batch_id,
+                    save.index,
+                    save.csrf,
+                    save.workspace_id,
+                    web::escape(&save.filename),
+                    photos,
+                    web::escape(&save.alt)
+                ));
+            }
+            html.push_str("</div>");
         } else {
             let Some(text) = row["snippet"].as_str().filter(|v| !v.is_empty()) else {
                 continue;
@@ -492,6 +521,9 @@ fn media_html(data: &Value, kind: &str) -> String {
     }
     if html.is_empty() {
         return "<p>Geen resultaten beschikbaar voor deze vestiging.</p>".into();
+    }
+    if kind == "photos" {
+        return format!(r#"<div class="photo-grid">{html}</div>"#);
     }
     html
 }
@@ -541,11 +573,35 @@ async fn preview(
     }
     .await;
     let html = match result {
-        Ok(data) => media_html(&data, &kind),
+        Ok(data) => {
+            let save = (kind == "photos").then(|| {
+                let district = item.facts.get("district").map_or("", String::as_str);
+                PhotoSave {
+                    csrf: &ctx.csrf,
+                    workspace_id: ctx.workspace_id,
+                    batch_id: &id,
+                    index,
+                    filename: crate::auth::permalinks::slugify(
+                        format!("{} {}", item.name, district).trim(),
+                    ),
+                    alt: if district.is_empty() {
+                        item.name.clone()
+                    } else {
+                        format!("{} in {}", item.name, district)
+                    },
+                }
+            });
+            media_html(&data, &kind, save.as_ref())
+        }
         Err(reason) => format!(r#"<p class="message error">{}</p>"#, web::escape(reason)),
     };
+    let hint = if kind == "photos" {
+        r#"<p class="field-hint">Opslaan downloadt de foto eenmalig naar je mediabibliotheek en gebruikt geen extra SerpApi-aanvraag. Controleer zelf of je de foto mag gebruiken.</p>"#
+    } else {
+        ""
+    };
     let body = format!(
-        r#"<section class="dashboard ai-workspace"><div class="dashboard-heading"><div><p class="eyebrow">GOOGLE MAPS VIA SERPAPI</p><h1>{label} · {}</h1><p class="intro">Alleen ter controle. Sluit dit tabblad om verder te gaan met je import.</p></div></div><div class="import-actions">{html}</div></section>"#,
+        r#"<section class="dashboard ai-workspace"><div class="dashboard-heading"><div><p class="eyebrow">GOOGLE MAPS VIA SERPAPI</p><h1>{label} · {}</h1><p class="intro">Alleen ter controle. Sluit dit tabblad om verder te gaan met je import.</p></div></div><div class="import-actions">{html}</div>{hint}</section>"#,
         web::escape(&item.name)
     );
     let mut response = page(&state, &ctx, Some(ID), label, &body).await;
@@ -559,12 +615,125 @@ async fn preview(
     Ok(response)
 }
 
+// Saving a chosen photo is an explicit, authenticated one-off download of a
+// Google-hosted image. The robots handling exists for business websites;
+// googleusercontent serves these assets for display purposes.
+async fn fetch_photo(url: &url::Url) -> Result<Vec<u8>, &'static str> {
+    let host = url.host_str().ok_or("Geen host.")?;
+    let addresses = tokio::net::lookup_host((host, 443))
+        .await
+        .map_err(|_| "DNS-opzoeking mislukt.")?
+        .collect::<Vec<_>>();
+    if addresses.is_empty() || addresses.iter().any(|a| !ai::public_ip(a.ip())) {
+        return Err("Niet-openbaar netwerkadres geblokkeerd.");
+    }
+    let client = reqwest::Client::builder()
+        .https_only(true)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve_to_addrs(host, &addresses)
+        .connect_timeout(Duration::from_secs(4))
+        .timeout(Duration::from_secs(15))
+        .user_agent("OrdBusinessImporter/1.0")
+        .build()
+        .map_err(|_| "Foto-client niet beschikbaar.")?;
+    let mut response = client
+        .get(url.clone())
+        .send()
+        .await
+        .map_err(|_| "Foto niet bereikbaar.")?;
+    if !response.status().is_success() {
+        return Err("Foto niet beschikbaar; redirects worden niet gevolgd.");
+    }
+    let kind = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim();
+    if !kind.starts_with("image/") {
+        return Err("De bron gaf geen afbeelding terug.");
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "Foto onleesbaar.")? {
+        if bytes.len() + chunk.len() > crate::auth::media::MAX_FILE {
+            return Err("Foto is te groot (maximaal 10 MB).");
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if bytes.is_empty() {
+        return Err("Foto is leeg.");
+    }
+    Ok(bytes)
+}
+
+async fn save_photo(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, index)): Path<(String, usize)>,
+    Form(values): Form<Values>,
+) -> PageResult {
+    let ctx = context(&state, &headers).await?;
+    verify(&state, &headers, &ctx, &values)?;
+    check_workspace(&values, &ctx)?;
+    require_enabled(&state, &ctx).await?;
+    let (_, batch, used) = load_batch(&state.pool, &ctx, &id).await?;
+    let missing = || failure(StatusCode::NOT_FOUND, "Dit voorbeeld is niet beschikbaar.");
+    if used || batch.state != "ready" || batch.source != Source::SerpApi {
+        return Err(missing());
+    }
+    let item = batch.businesses.get(index).ok_or_else(missing)?;
+    if !item
+        .facts
+        .get("serpapi_data_id")
+        .is_some_and(|value| data_id(value))
+    {
+        return Err(missing());
+    }
+    let url = values
+        .get("image")
+        .and_then(|raw| media_url(raw, true))
+        .ok_or_else(|| failure(StatusCode::BAD_REQUEST, "Ongeldige foto-URL."))?;
+    let name = values.get("filename").map_or("", String::as_str).trim();
+    let alt = values.get("alt_text").map_or("", String::as_str).trim();
+    static PHOTO_JOBS: LazyLock<tokio::sync::Semaphore> =
+        LazyLock::new(|| tokio::sync::Semaphore::new(2));
+    let _permit = PHOTO_JOBS
+        .acquire()
+        .await
+        .map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE, "Probeer opnieuw."))?;
+    let bytes = tokio::time::timeout(Duration::from_secs(20), fetch_photo(&url))
+        .await
+        .map_err(|_| failure(StatusCode::GATEWAY_TIMEOUT, "Foto niet bereikbaar."))?
+        .map_err(|reason| failure(StatusCode::BAD_GATEWAY, reason))?;
+    let stored = crate::auth::media::store_fetched_image(
+        &state.pool,
+        ctx.user.id,
+        ctx.workspace_id,
+        name,
+        alt,
+        bytes,
+    )
+    .await?;
+    Ok(web::redirect(
+        &headers,
+        &format!("/ord-manage/media/{stored}?uploaded=1"),
+    ))
+}
+
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route(&format!("{ROOT}/serpapi/test"), post(test))
         .route(
             &format!("{ROOT}/batches/{{id}}/serpapi/{{index}}/{{kind}}"),
             post(preview),
+        )
+        .route(
+            &format!("{ROOT}/batches/{{id}}/serpapi/{{index}}/photo"),
+            post(save_photo),
         )
 }
 
@@ -635,15 +804,66 @@ mod tests {
     fn media_is_escaped_and_limited_to_expected_origins() {
         let value = json!({"reviews":[{"user":{"name":"<b>Jan</b>"},"snippet":"<script>alert(1)</script>","link":"javascript:x","rating":4}],
           "photos":[{"thumbnail":"https://lh3.googleusercontent.com/p/ok","image":"https://example.org/bad"},{"thumbnail":"https://lh3.googleusercontent.com.example.org/bad"}]});
-        let reviews = media_html(&value, "reviews");
+        let reviews = media_html(&value, "reviews", None);
         assert!(
             !reviews.contains("<script>")
                 && !reviews.contains("javascript:")
                 && reviews.contains("&lt;b&gt;Jan")
         );
-        let photos = media_html(&value, "photos");
+        let photos = media_html(&value, "photos", None);
         assert_eq!(photos.matches("<img ").count(), 1);
         assert!(!photos.contains("example.org"));
+        assert!(!photos.contains("photo-save"));
+    }
+
+    #[test]
+    fn photo_save_forms_post_prefilled_details_to_the_media_route() {
+        let value = json!({"photos":[{"thumbnail":"https://lh3.googleusercontent.com/p/thumb","image":"https://lh5.googleusercontent.com/p/full?w=800"},{"thumbnail":"https://lh4.googleusercontent.com/p/second"}]});
+        let batch = "b".repeat(64);
+        let save = PhotoSave {
+            csrf: "csrf-token",
+            workspace_id: 7,
+            batch_id: &batch,
+            index: 3,
+            filename: "bakkerij-<script>".into(),
+            alt: "Foto \"gevaarlijk\"".into(),
+        };
+        let html = media_html(&value, "photos", Some(&save));
+        assert_eq!(html.matches("photo-save").count(), 2);
+        assert_eq!(html.matches("serpapi/3/photo\"").count(), 2);
+        assert!(html.contains(r#"name="workspace_id" value="7""#));
+        assert!(html.contains(r#"name="csrf" value="csrf-token""#));
+        assert!(
+            html.contains(r#"name="image" value="https://lh5.googleusercontent.com/p/full?w=800""#)
+        );
+        // A photo without a full-size URL falls back to its thumbnail.
+        assert!(
+            html.contains(r#"name="image" value="https://lh4.googleusercontent.com/p/second""#)
+        );
+        assert!(html.contains("bakkerij-&lt;script&gt;-1.jpg"));
+        assert!(html.contains("bakkerij-&lt;script&gt;-2.jpg"));
+        assert!(html.contains("Foto &quot;gevaarlijk&quot;"));
+        assert!(!html.contains("<script>"));
+    }
+
+    #[test]
+    fn photo_urls_only_accept_googleusercontent_hosts() {
+        for good in [
+            "https://lh3.googleusercontent.com/p/ABC",
+            "https://lh6.googleusercontent.com/photo=w1200",
+        ] {
+            assert!(media_url(good, true).is_some());
+        }
+        for bad in [
+            "https://lh7.googleusercontent.com/p/ABC",
+            "https://lh3.googleusercontent.com.evil.example/x",
+            "http://lh3.googleusercontent.com/x",
+            "https://lh3.googleusercontent.com:8443/x",
+            "javascript:alert(1)",
+            "https://example.org/x",
+        ] {
+            assert!(media_url(bad, true).is_none(), "{bad}");
+        }
     }
     #[test]
     fn keys_are_independent_and_serpapi_takes_priority() {
