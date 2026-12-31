@@ -2964,7 +2964,11 @@ async fn preview(
         ctx.csrf,
         ctx.workspace_id
     );
-    Ok(page(&state, &ctx, Some(ID), "Business Importer", &body).await)
+    let mut response = page(&state, &ctx, Some(ID), "Business Importer", &body).await;
+    if batch.source == Source::SerpApi {
+        response.extensions_mut().insert(web::MapsPhotoPreview);
+    }
+    Ok(response)
 }
 
 async fn save(

@@ -429,6 +429,7 @@ pub(super) fn controls(item: &Business, batch_id: &str, index: usize) -> String 
         html.push_str(&format!("<p>{} Google-reviews</p>", web::escape(count)));
     }
     html.push_str(r#"<div class="import-actions">"#);
+    let mut slots = Vec::new();
     for (kind, label) in [
         ("reviews", "Reviews bekijken"),
         ("photos", "Foto’s bekijken"),
@@ -436,9 +437,15 @@ pub(super) fn controls(item: &Business, batch_id: &str, index: usize) -> String 
         if kind == "photos" && !item.facts.contains_key("serpapi_data_id") {
             continue;
         }
-        html.push_str(&format!(r#"<button type="submit" form="serpapi-preview" formaction="{ROOT}/batches/{batch_id}/serpapi/{index}/{kind}" class="secondary">{label}</button>"#));
+        let url = format!("{ROOT}/batches/{batch_id}/serpapi/{index}/{kind}");
+        html.push_str(&format!(r##"<button type="submit" form="serpapi-preview" formaction="{url}" hx-post="{url}" hx-include="#serpapi-preview" hx-target="#serpapi-preview-{index}-{kind}" hx-swap="innerHTML" hx-indicator="#serpapi-loading-{index}-{kind}" hx-disabled-elt="this" class="secondary">{label}</button>"##));
+        slots.push((kind, label));
     }
-    html.push_str(r#"</div><p class="field-hint">Elke knop opent een nieuw tabblad en gebruikt één SerpApi-aanvraag. Reviews en foto’s worden niet opgeslagen of naar AI gestuurd.</p>"#);
+    html.push_str(r#"</div>"#);
+    for (kind, label) in slots {
+        html.push_str(&format!(r##"<div class="serpapi-slot" id="serpapi-preview-{index}-{kind}"><span class="serpapi-loading" id="serpapi-loading-{index}-{kind}" role="status">{label} ophalen…</span></div>"##));
+    }
+    html.push_str(r#"<p class="field-hint">Elke knop laadt hieronder en gebruikt één SerpApi-aanvraag. Reviews en foto’s worden niet opgeslagen of naar AI gestuurd.</p>"#);
     if item
         .facts
         .get("photo")
@@ -607,6 +614,17 @@ async fn preview(
     } else {
         ""
     };
+    if web::is_htmx(&headers) {
+        let fragment = format!(
+            r#"<details class="serpapi-open" open><summary>{label} verbergen</summary>{html}{hint}</details>"#
+        );
+        let mut response = axum::response::Html(fragment).into_response();
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("private, no-store"),
+        );
+        return Ok(response);
+    }
     let body = format!(
         r#"<section class="dashboard ai-workspace"><div class="dashboard-heading"><div><p class="eyebrow">GOOGLE MAPS VIA SERPAPI</p><h1>{label} · {}</h1><p class="intro">Alleen ter controle. Sluit dit tabblad om verder te gaan met je import.</p></div></div><div class="import-actions">{html}</div>{hint}</section>"#,
         web::escape(&item.name)
@@ -836,9 +854,14 @@ mod tests {
         assert!(!serde_json::to_string(&b).unwrap().contains("SECRET"));
         let actions = controls(&b, "batch", 2);
         assert!(actions.contains("2/photos") && actions.contains("2/reviews"));
+        assert!(
+            actions.contains("hx-post=") && actions.contains(r#"id="serpapi-preview-2-photos""#)
+        );
+        assert!(actions.contains(r#"id="serpapi-loading-2-reviews""#));
         row["data_id"] = Value::Null;
         let actions = controls(&parse_row(&row).unwrap(), "batch", 2);
         assert!(!actions.contains("2/photos") && actions.contains("2/reviews"));
+        assert!(!actions.contains(r#"id="serpapi-preview-2-photos""#));
         row["open_state"] = json!("Tijdelijk gesloten");
         assert!(parse_row(&row).is_none());
         row["open_state"] = json!("Gesloten ⋅ Opent morgen");

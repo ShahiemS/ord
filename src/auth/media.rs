@@ -268,16 +268,17 @@ fn with_extension(name: &str, extension: &str) -> String {
 
 fn prepare_upload(name: &str, data: Vec<u8>, compress: bool) -> Result<Prepared, &'static str> {
     let filename = normalized_filename(name)?;
-    if data.is_empty() {
-        return Err("Choose a non-empty file of 10 MB or smaller.");
+    if compress {
+        if let Some(prepared) = compress_image(&filename, &data, MAX_FILE)? {
+            if data.len() > MAX_FILE || prepared.data.len() < data.len() {
+                return Ok(prepared);
+            }
+        } else if data.len() > MAX_FILE {
+            return Err("The image could not be compressed to 10 MB or smaller.");
+        }
     }
-    if data.len() > MAX_FILE {
-        return if compress {
-            compress_image(&filename, &data, MAX_FILE)?
-                .ok_or("The image could not be compressed to 10 MB or smaller.")
-        } else {
-            Err("Choose a non-empty file of 10 MB or smaller.")
-        };
+    if data.is_empty() || data.len() > MAX_FILE {
+        return Err("Choose a non-empty file of 10 MB or smaller.");
     }
     let extension = filename
         .rsplit_once('.')
@@ -360,9 +361,10 @@ fn prepare_upload(name: &str, data: Vec<u8>, compress: bool) -> Result<Prepared,
     Ok(prepared)
 }
 
-/// Re-encode an oversized flat image as a downscaled JPEG until it fits
-/// `limit`. Returns `None` for bytes that are not a PNG/JPEG/WebP image
-/// (a GIF would lose its frames, so it is never compressed).
+/// Re-encode a flat image as a downscaled JPEG until it fits `limit`. Returns
+/// `None` for bytes that are not a PNG/JPEG/WebP image (a GIF would lose its
+/// frames, so it is never compressed). Decode limits are wider than regular
+/// uploads — the point of compressing is shrinking very large source photos.
 fn compress_image(
     filename: &str,
     data: &[u8],
@@ -374,21 +376,25 @@ fn compress_image(
     };
     let mut reader = ImageReader::with_format(Cursor::new(data), format);
     let mut limits = Limits::default();
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
-    limits.max_alloc = Some(64 * 1024 * 1024);
+    limits.max_image_width = Some(16384);
+    limits.max_image_height = Some(16384);
+    limits.max_alloc = Some(256 * 1024 * 1024);
     reader.limits(limits);
     let image = reader
         .decode()
-        .map_err(|_| "The image is invalid or too large to process.")?;
+        .map_err(|_| "The image is invalid or too large to compress.")?;
     // JPEG has no alpha channel — flatten transparency onto white.
-    let mut flat = image::RgbaImage::from_pixel(
-        image.width(),
-        image.height(),
-        image::Rgba([255, 255, 255, 255]),
-    );
-    image::imageops::overlay(&mut flat, &image.to_rgba8(), 0, 0);
-    let image = image::DynamicImage::ImageRgba8(flat);
+    let rgb = if image.color().has_alpha() {
+        let mut flat = image::RgbaImage::from_pixel(
+            image.width(),
+            image.height(),
+            image::Rgba([255, 255, 255, 255]),
+        );
+        image::imageops::overlay(&mut flat, &image.to_rgba8(), 0, 0);
+        image::DynamicImage::ImageRgba8(flat).to_rgb8()
+    } else {
+        image.to_rgb8()
+    };
     for (scale, quality) in [
         (1.0f64, 82u8),
         (0.8, 80),
@@ -397,21 +403,24 @@ fn compress_image(
         (0.32, 72),
         (0.22, 70),
     ] {
-        let width = ((f64::from(image.width()) * scale).round() as u32).max(1);
-        let height = ((f64::from(image.height()) * scale).round() as u32).max(1);
         let candidate = if scale >= 1.0 {
-            image.clone()
+            rgb.clone()
         } else {
-            image.resize(width, height, image::imageops::FilterType::Triangle)
+            image::imageops::resize(
+                &rgb,
+                ((f64::from(rgb.width()) * scale).round() as u32).max(1),
+                ((f64::from(rgb.height()) * scale).round() as u32).max(1),
+                image::imageops::FilterType::Triangle,
+            )
         };
         let mut encoded = Cursor::new(Vec::new());
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, quality)
-            .encode_image(&candidate.to_rgb8())
+            .encode_image(&candidate)
             .map_err(|_| "Could not compress the image.")?;
         if encoded.get_ref().len() <= limit {
+            let thumb = image::imageops::thumbnail(&candidate, 360, 240);
             let mut thumbnail = Cursor::new(Vec::new());
-            candidate
-                .thumbnail(360, 240)
+            image::DynamicImage::ImageRgb8(thumb)
                 .write_to(&mut thumbnail, ImageFormat::Png)
                 .map_err(|_| "Could not create an image thumbnail.")?;
             return Ok(Some(Prepared {
