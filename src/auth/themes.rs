@@ -736,6 +736,7 @@ fn fill(
                 .strip_suffix(":text")
                 .map(|key| (key, "text"))
                 .or_else(|| key.strip_suffix(":hours").map(|key| (key, "hours")))
+                .or_else(|| key.strip_suffix(":open").map(|key| (key, "open")))
             {
                 Some((key, mode)) => (key, mode),
                 None => (key, ""),
@@ -745,6 +746,8 @@ fn fill(
                 output.push_str(&web::escape(&plain_text(value)));
             } else if mode == "hours" {
                 output.push_str(&opening_hours(value));
+            } else if mode == "open" {
+                output.push_str(&open_now(value, vars.get("now").map_or("", String::as_str)));
             } else if html_fields.contains(key) {
                 output.push_str(value);
             } else {
@@ -802,6 +805,104 @@ fn opening_hours(value: &str) -> String {
     } else {
         format!(r#"<dl class="field-hours">{rows}</dl>"#)
     }
+}
+
+/// "Nu geopend"/"Gesloten" badge for `{{field:key:open}}` — `now` is the
+/// caller's `"weekday|minutes"` marker in the workspace timezone (0 =
+/// maandag). Evaluates the imported `day: time` lines; renders nothing when
+/// today's schedule cannot be determined (OSM rules, notes, missing day).
+fn open_now(value: &str, now: &str) -> String {
+    const DAYS: [&str; 7] = [
+        "maandag",
+        "dinsdag",
+        "woensdag",
+        "donderdag",
+        "vrijdag",
+        "zaterdag",
+        "zondag",
+    ];
+    let Some((day, minutes)) = now.split_once('|') else {
+        return String::new();
+    };
+    let (Ok(day), Ok(minutes)) = (day.parse::<usize>(), minutes.parse::<u32>()) else {
+        return String::new();
+    };
+    let Some(today_name) = DAYS.get(day) else {
+        return String::new();
+    };
+    let line = |day: &str| {
+        value
+            .split(['\n', ';'])
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .find_map(|line| {
+                line.split_once(": ").and_then(|(name, hours)| {
+                    name.trim_end_matches(':')
+                        .trim()
+                        .eq_ignore_ascii_case(day)
+                        .then(|| hours.trim())
+                })
+            })
+    };
+    let clock = |text: &str| -> Option<u32> {
+        let text = text.trim();
+        let (hour, minute) = text.split_once(':').map_or((text, "0"), |(h, m)| (h, m));
+        let (Ok(hour), Ok(minute)) = (hour.trim().parse::<u32>(), minute.trim().parse::<u32>())
+        else {
+            return None;
+        };
+        (hour < 24 && minute < 60).then_some(hour * 60 + minute)
+    };
+    let ranges = |hours: &str| -> Vec<(u32, u32)> {
+        hours
+            .split(',')
+            .filter_map(|part| {
+                let (start, end) = part.trim().split_once(&['–', '—', '-'][..])?;
+                Some((clock(start)?, clock(end)?))
+            })
+            .collect()
+    };
+    let open_at = |spans: &[(u32, u32)], t: u32| {
+        spans.iter().any(|&(start, end)| {
+            if end >= start {
+                t >= start && t < end
+            } else {
+                t >= start || t < end
+            }
+        })
+    };
+    // An overnight range from yesterday may still be running.
+    let yesterday_open = DAYS
+        .get((day + 6) % 7)
+        .and_then(|d| line(d))
+        .is_some_and(|hours| {
+            ranges(hours)
+                .into_iter()
+                .any(|(start, end)| start > end && minutes < end)
+        });
+    let Some(today) = line(today_name) else {
+        return String::new();
+    };
+    let lower = today.to_lowercase();
+    let closed_day = lower.contains("gesloten") || lower.contains("closed");
+    let all_day =
+        lower.contains("24 uur") || lower.contains("24 hours") || lower.contains("altijd open");
+    let spans = ranges(today);
+    let open = yesterday_open || all_day || (!closed_day && open_at(&spans, minutes));
+    if !open && !closed_day && spans.is_empty() && !all_day {
+        return String::new();
+    }
+    let (class, label) = if open {
+        ("is-open", "Nu geopend")
+    } else {
+        ("is-closed", "Gesloten")
+    };
+    let detail = if closed_day {
+        String::new()
+    } else {
+        format!(" · {}", web::escape(today))
+    };
+    format!(r#"<span class="open-now {class}">{label}{detail}</span>"#)
 }
 
 /// Plain-text content of an HTML fragment for `{{field:key:text}}` — tags are
@@ -1561,7 +1662,7 @@ async fn show(
     let body = format!(
         r#"<section class="dashboard menu-overview">
 <div class="menu-overview-heading"><div><p class="eyebrow">THEME</p><h1>{name}{badge}</h1><p class="menu-overview-description"><code>{path}</code></p></div><div class="menu-overview-actions"><a class="collection-secondary-action" href="/ord-manage/customizer">Customizer</a>{activate}</div></div>{notice}
-<div class="menu-overview-layout"><div class="menu-editor-main"><section class="card"><h2>Files</h2><ul class="content-fields">{files}</ul><p class="field-hint mt-4">Edit these files on disk to change the theme. Use <code>post-collection-slug.html</code> to give one collection its own entry template, or <code>post-collection-slug-entry-slug.html</code> for a single entry; <code>post.html</code> remains the fallback. Use <code>block-text.html</code>, <code>block-heading.html</code>, <code>block-image.html</code>, <code>block-quote.html</code>, <code>block-button.html</code>, or <code>block-divider.html</code> to style each Content blocks type; their values fill <code>{{{{type}}}}</code>, <code>{{{{text}}}}</code>, <code>{{{{html}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{alt}}}}</code>, <code>{{{{caption}}}}</code>, <code>{{{{cite}}}}</code>, <code>{{{{label}}}}</code>, and <code>{{{{level}}}}</code>. A field's custom block types render with <code>blocks/&lt;your-slug&gt;.html</code> (or the flat <code>block-&lt;slug&gt;.html</code>); its fields fill <code>{{{{key}}}}</code> tokens (<code>{{{{key:raw}}}}</code> renders a value unescaped, for sanitized rich text) and repeater fields loop with <code>{{{{#each key}}}}…{{{{/each}}}}</code>. Templates support <code>{{{{title}}}}</code>, <code>{{{{site_title}}}}</code>, <code>{{{{content}}}}</code>, <code>{{{{header}}}}</code>, <code>{{{{footer}}}}</code>, <code>{{{{stylesheet}}}}</code>, <code>{{{{language}}}}</code>, <code>{{{{slug}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{domain}}}}</code>, <code>{{{{robots}}}}</code>, <code>{{{{date}}}}</code> (the entry's creation date in the site's date format), and <code>{{{{field:key}}}}</code>. Render menus with <code>{{{{menu:slug}}}}</code>, loop sibling published entries with <code>{{{{#each entries}}}}…{{{{/each}}}}</code>, or a collection with <code>{{{{#each collection:slug}}}}…{{{{/each}}}}</code>. Add <code>sort:title</code>, <code>limit:3</code>, <code>skip:N</code>, or <code>where:key</code> inside the opening tag to sort, shorten, offset, or only list entries whose <code>key</code> field has a value (a checked checkbox counts; empty, <code>false</code>, and <code>0</code> do not). Use <code>where:!key</code> for the opposite — only entries where <code>key</code> is empty or unchecked. Add <code>hidden</code> to also list entries whose permalink is hidden (their public page stays unavailable). Show markup only when a field or value is truthy with <code>{{{{#if key}}}}…{{{{/if}}}}</code>, with an optional <code>{{{{else}}}}…{{{{/if}}}}</code> branch — for example a sponsored or external-URL card variant. Rich text fields render their saved HTML through <code>{{{{field:key}}}}</code>. Add <code>:text</code> — <code>{{{{field:key:text}}}}</code> — to strip markup and render only the text content, for description fields that contain stored HTML. Add <code>:hours</code> — <code>{{{{field:key:hours}}}}</code> — to render stored opening hours as a styled day/time list (<code>.field-hours</code>). Site values from the <a href="/ord-manage/customizer">Customizer</a> render with <code>{{{{site:key}}}}</code>, such as <code>{{{{site:logo}}}}</code>.</p>{used_by}</section></div>
+<div class="menu-overview-layout"><div class="menu-editor-main"><section class="card"><h2>Files</h2><ul class="content-fields">{files}</ul><p class="field-hint mt-4">Edit these files on disk to change the theme. Use <code>post-collection-slug.html</code> to give one collection its own entry template, or <code>post-collection-slug-entry-slug.html</code> for a single entry; <code>post.html</code> remains the fallback. Use <code>block-text.html</code>, <code>block-heading.html</code>, <code>block-image.html</code>, <code>block-quote.html</code>, <code>block-button.html</code>, or <code>block-divider.html</code> to style each Content blocks type; their values fill <code>{{{{type}}}}</code>, <code>{{{{text}}}}</code>, <code>{{{{html}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{alt}}}}</code>, <code>{{{{caption}}}}</code>, <code>{{{{cite}}}}</code>, <code>{{{{label}}}}</code>, and <code>{{{{level}}}}</code>. A field's custom block types render with <code>blocks/&lt;your-slug&gt;.html</code> (or the flat <code>block-&lt;slug&gt;.html</code>); its fields fill <code>{{{{key}}}}</code> tokens (<code>{{{{key:raw}}}}</code> renders a value unescaped, for sanitized rich text) and repeater fields loop with <code>{{{{#each key}}}}…{{{{/each}}}}</code>. Templates support <code>{{{{title}}}}</code>, <code>{{{{site_title}}}}</code>, <code>{{{{content}}}}</code>, <code>{{{{header}}}}</code>, <code>{{{{footer}}}}</code>, <code>{{{{stylesheet}}}}</code>, <code>{{{{language}}}}</code>, <code>{{{{slug}}}}</code>, <code>{{{{url}}}}</code>, <code>{{{{domain}}}}</code>, <code>{{{{robots}}}}</code>, <code>{{{{date}}}}</code> (the entry's creation date in the site's date format), and <code>{{{{field:key}}}}</code>. Render menus with <code>{{{{menu:slug}}}}</code>, loop sibling published entries with <code>{{{{#each entries}}}}…{{{{/each}}}}</code>, or a collection with <code>{{{{#each collection:slug}}}}…{{{{/each}}}}</code>. Add <code>sort:title</code>, <code>limit:3</code>, <code>skip:N</code>, or <code>where:key</code> inside the opening tag to sort, shorten, offset, or only list entries whose <code>key</code> field has a value (a checked checkbox counts; empty, <code>false</code>, and <code>0</code> do not). Use <code>where:!key</code> for the opposite — only entries where <code>key</code> is empty or unchecked. Add <code>hidden</code> to also list entries whose permalink is hidden (their public page stays unavailable). Show markup only when a field or value is truthy with <code>{{{{#if key}}}}…{{{{/if}}}}</code>, with an optional <code>{{{{else}}}}…{{{{/if}}}}</code> branch — for example a sponsored or external-URL card variant. Rich text fields render their saved HTML through <code>{{{{field:key}}}}</code>. Add <code>:text</code> — <code>{{{{field:key:text}}}}</code> — to strip markup and render only the text content, for description fields that contain stored HTML. Add <code>:hours</code> — <code>{{{{field:key:hours}}}}</code> — to render stored opening hours as a styled day/time list (<code>.field-hours</code>), and <code>:open</code> — <code>{{{{field:key:open}}}}</code> — to render a “Nu geopend”/“Gesloten” badge (<code>.open-now</code>) when the stored day/time lines can be evaluated against the current time. Site values from the <a href="/ord-manage/customizer">Customizer</a> render with <code>{{{{site:key}}}}</code>, such as <code>{{{{site:logo}}}}</code>.</p>{used_by}</section></div>
 <aside class="card menu-overview-theme" aria-labelledby="theme-rename-heading"><span class="menu-overview-theme-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg></span><h2 id="theme-rename-heading">Rename theme</h2><p>Shown in the theme list. Saved as the “Theme Name” header in <code>style.css</code>.</p><form method="post" action="/ord-manage/themes/{slug_escaped}/rename">{hidden}<label for="theme-name">Name</label><input id="theme-name" name="name" value="{name}" maxlength="80" required><button class="site-action mt-4" type="submit">Rename theme</button></form></aside></div></section>"#
     );
     Ok(page(&state, &headers, &ctx, "Theme", &body, StatusCode::OK).await)
@@ -1746,6 +1847,86 @@ mod tests {
             &Values::new(),
         );
         assert_eq!(empty, "xx");
+    }
+
+    #[test]
+    fn field_open_modifier_marks_now_open_or_closed_only_when_determinable() {
+        let fields = Values::from([(
+            "openingstijden".into(),
+            "maandag: 09:00–18:00\ndinsdag: gesloten\nwoensdag: 10:00–14:00, 17:00–22:00\nvrijdag: 22:00–02:00\nzaterdag: 10:00–14:00\nzondag: 24 uur geopend".into(),
+        )]);
+        let at = |now: &str| {
+            fill(
+                "{{field:openingstijden:open}}",
+                &Values::from([("now".into(), now.to_owned())]),
+                &fields,
+                &Default::default(),
+                &[],
+                &Values::new(),
+                &Values::new(),
+                &Default::default(),
+                &Values::new(),
+            )
+        };
+        // Monday 10:00 inside 09:00–18:00 → open with today's hours.
+        assert_eq!(
+            at("0|600"),
+            r#"<span class="open-now is-open">Nu geopend · 09:00–18:00</span>"#
+        );
+        // Monday 18:30 outside the range → closed with today's hours.
+        assert_eq!(
+            at("0|1110"),
+            r#"<span class="open-now is-closed">Gesloten · 09:00–18:00</span>"#
+        );
+        // Tuesday is a closed day — label only.
+        assert_eq!(
+            at("1|600"),
+            r#"<span class="open-now is-closed">Gesloten</span>"#
+        );
+        // Wednesday 15:00 falls in the lunch break of a split day.
+        assert_eq!(
+            at("2|900"),
+            r#"<span class="open-now is-closed">Gesloten · 10:00–14:00, 17:00–22:00</span>"#
+        );
+        assert_eq!(
+            at("2|1200"),
+            r#"<span class="open-now is-open">Nu geopend · 10:00–14:00, 17:00–22:00</span>"#
+        );
+        // Saturday 01:30 is still inside Friday's overnight 22–02 range.
+        assert_eq!(
+            at("5|90"),
+            r#"<span class="open-now is-open">Nu geopend · 10:00–14:00</span>"#
+        );
+        // Saturday 15:00 is outside its own range → closed.
+        assert_eq!(
+            at("5|900"),
+            r#"<span class="open-now is-closed">Gesloten · 10:00–14:00</span>"#
+        );
+        // Sunday is open 24 hours.
+        assert_eq!(
+            at("6|600"),
+            r#"<span class="open-now is-open">Nu geopend · 24 uur geopend</span>"#
+        );
+        // Thursday has no line → no badge.
+        assert_eq!(at("3|600"), "");
+        // A bad marker renders nothing.
+        assert_eq!(at(""), "");
+        // Unparseable schedules (OSM rules, notes) stay silent.
+        let osm = Values::from([("openingstijden".into(), "Mo-Fr 09:00-18:00".into())]);
+        assert_eq!(
+            fill(
+                "{{field:openingstijden:open}}",
+                &Values::from([("now".into(), "0|600".to_owned())]),
+                &osm,
+                &Default::default(),
+                &[],
+                &Values::new(),
+                &Values::new(),
+                &Default::default(),
+                &Values::new(),
+            ),
+            ""
+        );
     }
 
     #[test]

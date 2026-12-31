@@ -755,6 +755,23 @@ fn entry_date_for_row(entry: &sqlx::mysql::MySqlRow, page: &sqlx::mysql::MySqlRo
     .unwrap_or_default()
 }
 
+/// `"weekday|minutes"` marker for `{{field:key:open}}` — the workspace-local
+/// day-of-week (0 = maandag) and minutes since midnight. Empty when the saved
+/// timezone cannot be parsed, which keeps the badge hidden.
+fn now_marker(timezone: &str) -> String {
+    let Ok(tz) = timezone.parse::<chrono_tz::Tz>() else {
+        return String::new();
+    };
+    use chrono::{Datelike, Timelike};
+    let now: chrono::DateTime<chrono::Utc> = std::time::SystemTime::now().into();
+    let now = now.with_timezone(&tz);
+    format!(
+        "{}|{}",
+        now.weekday().num_days_from_monday(),
+        now.hour() * 60 + now.minute()
+    )
+}
+
 /// Maps a `collection_query` result row to a loop entry; `page` supplies the
 /// workspace's timezone/date_format for `{{date}}`.
 fn collection_entry(
@@ -775,6 +792,7 @@ fn collection_entry(
             ("slug".into(), web::escape(slug)),
             ("url".into(), web::escape(&url)),
             ("date".into(), web::escape(&entry_date_for_row(entry, page))),
+            ("now".into(), now_marker(page.get::<&str, _>("timezone"))),
         ]),
         fields,
         collection: Some(collection.clone()),
@@ -1497,6 +1515,7 @@ async fn public_entry(
                             ),
                         ),
                         ("date".into(), web::escape(&entry_date_for_row(entry, &row))),
+                        ("now".into(), now_marker(row.get::<&str, _>("timezone"))),
                     ]),
                     fields,
                     collection: None,
@@ -1526,6 +1545,7 @@ async fn public_entry(
                     .unwrap_or_default(),
                 ),
             ),
+            ("now".into(), now_marker(row.get::<&str, _>("timezone"))),
         ]);
         vars.extend(pagination);
         vars.extend([

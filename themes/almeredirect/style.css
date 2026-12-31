@@ -192,3 +192,9 @@ fieldset.ord-form-field{border:0;padding:0}
 .field-hours dt{font-weight:600;color:rgb(18 58 61)}
 .field-hours dd{text-align:right;color:rgb(61 83 80)}
 .field-hours-note>dd{width:100%;text-align:left;font-size:13px;line-height:1.6}
+.open-now{display:inline-flex;align-items:center;gap:.4rem;border-radius:9999px;padding:.25rem .75rem;font-size:13px;font-weight:700;line-height:1.4}
+.open-now::before{content:"";width:.5rem;height:.5rem;border-radius:50%}
+.open-now.is-open{color:#005d54;background:#d6eee5}
+.open-now.is-open::before{background:#00916e}
+.open-now.is-closed{color:#8a4a08;background:#fff7e2;border:1px solid #f2e7c7}
+.open-now.is-closed::before{background:#d97706}
